@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Security
+
+- Development-only dependency overrides: cross-spawn moves to 7.1.2 (GHSA-ghv9-86vm-4v8m critical, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f high) and minimatch to 11.0.10 (GHSA-cf2h-pxjq-68xw high, two moderate). Neither is a runtime dependency of the published package. glob's moderate advisories, development-only under jest, are left for now.
+
 ### Changed
 
 - The README recipes pin conductor v0.19.1 by commit, and its sample reports show conductor 0.19.1 with vault-guard 1.13.5.
