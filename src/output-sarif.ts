@@ -137,6 +137,7 @@ import {
 } from './gate-runner.js';
 import { NATIVE_CONTRACT_PATH, isLegacyContractPath } from './intent-prepare.js';
 import { INTENT_WARNING } from './normalize.js';
+import { GATE_DID_NOT_COMPLETE } from './rule-ids.js';
 import {
   baseMovedSentences, gateOutcomeWords, intentEmptyChangeSet, intentNothingWording,
   intentCheckedNothing,
@@ -1329,7 +1330,7 @@ function didNotCompleteNotifications(gate: GateOutcome): Notification[] {
   }
   return [
     {
-      id: 'conductor/gate-did-not-complete',
+      id: GATE_DID_NOT_COMPLETE,
       level: 'error',
       message:
         `${gate.product} ran and did not complete (${couldNotRun.reason}), so nothing was verified ` +

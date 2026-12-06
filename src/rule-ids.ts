@@ -42,6 +42,9 @@ export const INTENT_WARNING = 'intent-guard/warning';
 
 // Notifications.
 export const GATE_DEFERRED = 'conductor/gate-deferred';
+// On a gate's own run rather than the umbrella's: the gate ran and did not
+// complete (issue 104).
+export const GATE_DID_NOT_COMPLETE = 'conductor/gate-did-not-complete';
 export const GATE_EXCLUDED = 'conductor/gate-excluded';
 export const GATE_NOT_ENFORCED = 'conductor/gate-not-enforced';
 export const TREE_UNCHANGED = 'conductor/tree-unchanged';
@@ -84,6 +87,7 @@ export const RULE_IDS: ReadonlyArray<{ id: string; class: RuleIdClass }> = [
   { id: REQUIREMENTS_NOT_SCANNED, class: 'diagnostic' },
   { id: INTENT_WARNING, class: 'diagnostic' },
   { id: GATE_DEFERRED, class: 'notification' },
+  { id: GATE_DID_NOT_COMPLETE, class: 'notification' },
   { id: GATE_EXCLUDED, class: 'notification' },
   { id: GATE_NOT_ENFORCED, class: 'notification' },
   { id: TREE_UNCHANGED, class: 'notification' },
