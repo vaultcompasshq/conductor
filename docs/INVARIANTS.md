@@ -3845,6 +3845,28 @@ consulted for whether a frozen contract governs the pull request:
 - A base contract that is a symlink, a directory, a submodule or a missing
   blob is could-not-run at the contract-source step.
 
+A COMMITTED DRAFT IS HANDED TO THE GATE ONLY WHEN THE TRUSTED POLICY SAYS THE
+GATE SCORES ONE (issue 174). With `require-frozen: false` the intent gate is
+run with `--no-require-frozen` and scores an unfrozen contract itself, so the
+umbrella hands it a committed draft in the frozen contract's place instead of
+skipping before the call (`nativeContractSource` in
+src/intent-prepare.ts#nativeContractSource, and the trust-base half in
+src/intent-prepare.ts#frozenContractAtRef). Whether that flag is passed is
+read off the rendered option flags of the policy the run uses
+(src/run.ts#draftAccepted), which on a trust-base run is the base's
+(src/cli.ts#policyForRun), and the draft itself is read from the base ref.
+A frozen contract still comes first. The umbrella judges nothing about the
+draft: any regular file at a contract path counts, and the verdict is the
+gate's. Pinned by tests/intent-run.test.ts ("hands the draft to the gate on
+a --base run and reports the block the gate said", "hands the base draft
+to the gate on a --trust-base run when the BASE policy sets require-frozen:
+false", "does not hand a draft to the gate when only the HEAD policy sets
+require-frozen: false on a --trust-base run" and "does not hand the gate a
+draft that only the head adds, even when the base policy sets
+require-frozen: false"). With require-frozen true or unset nothing changed:
+tests/intent-run.test.ts ("still skips before calling the gate with
+require-frozen %s").
+
 Pinned by tests/intent-prepare.test.ts ("uses the base frozen contract,
 native, when the pull request deletes it"), tests/intent-prepare.test.ts
 ("uses the base contract path when the head carries a different frozen
@@ -6260,6 +6282,14 @@ files a missing contract that BLOCKED as checked nothing" and, for the
 pre-1.10.4 shape with no skipReason and its fallback SARIF sentence,
 "reports an older intent-guard that found no contract with require-frozen
 off, and sends no skipReason, the same way").
+
+The gate's own row in the text report for that state carries the skip reason
+(the gate's, or the same fallback sentence SARIF uses) and none of the drift
+or budget fields, since no scoring ran and the normalizer's drift default
+would otherwise print as a drift verdict (src/output-text.ts#INTENT_SCORING_KEYS,
+issue 174). Pinned by tests/intent-run.test.ts ("prints the skip reason on
+the gate row and no drift fields, since no drift ran (issue 174)" and "keeps
+the drift fields on the row of an intent gate that did score").
 
 THE ONE PLACE A SECOND RUN REMAINS, and why. The action installs whatever
 `conductor-version` says, and a version older than the one that added

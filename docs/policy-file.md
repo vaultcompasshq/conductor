@@ -105,7 +105,13 @@ one flag per entry. A `true` value for a flag the gate spells only in its
 negated form is not passed at all, since true is already that gate's
 default: `require-frozen: true` on the intent gate adds nothing to the
 command line, because intent-guard's `check` accepts `--no-require-frozen`
-and refuses `--require-frozen`. The handful of flags the umbrella supplies itself (the
+and refuses `--require-frozen`. `require-frozen: false` also tells the
+umbrella that the gate scores an unfrozen draft: a committed but unfrozen
+intent contract is then handed to the gate rather than passed over, and
+the run reports what the gate said about it (see
+[intent at a pull request](./intent-at-a-pull-request.md), rule 2). On a
+pull-request run that is read from the base's policy, like every other key.
+The handful of flags the umbrella supplies itself (the
 JSON format flag, `--staged`, and the intent gate's `--project`) are
 rejected if you also set them, rather than being silently overridden. For
 the external gates the umbrella writes `--report-format`, `--report-path`,

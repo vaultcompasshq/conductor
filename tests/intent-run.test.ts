@@ -19,6 +19,7 @@ import {
   NATIVE_CONTRACT_PATH,
   TEMP_PREFIX,
 } from '../src/intent-prepare.js';
+import { policyForRun } from '../src/cli.js';
 import { TRUST_BASE_MIN_VERSION } from '../src/gate-runner.js';
 import { renderSarif } from '../src/output-sarif.js';
 import { INTENT_SPEC_LINES, gateLogLines, renderText, verdictToken } from '../src/output-text.js';
@@ -1905,6 +1906,19 @@ describe('an intent gate that says skipReason on a directly spawned run (issue 1
     ).toContain('intent-guard/no-contract');
   });
 
+  it('prints the skip reason on the gate row and no drift fields, since no drift ran (issue 174)', () => {
+    const text = renderText(pushSkipRun(false), { verbose: true });
+    expect(text).toContain(`  no contract: ${SKIP_REASON}`);
+    expect(text).not.toMatch(/driftAction|driftOverall|budgetAction/);
+    expect(text).toMatch(/contractFound false/);
+  });
+
+  it('keeps the drift fields on the row of an intent gate that did score', () => {
+    const text = renderText(pushSkipRun(false, CHECK_PASSING), { verbose: true });
+    expect(text).toMatch(/driftAction /);
+    expect(text).not.toMatch(/  no contract: /);
+  });
+
   it('accepts a future status skipped the same way, on skipReason alone', () => {
     // contractFound left out, so nothing but the status and skipReason can
     // be what says the gate checked nothing.
@@ -1951,6 +1965,11 @@ describe('an intent gate that says skipReason on a directly spawned run (issue 1
     });
     const result = pushSkipRun(true, older);
     expect(result.gates.find((gate) => gate.role === 'intent')?.run.details.skipReason).toBeUndefined();
+    // The row gives the same fallback sentence as SARIF, and no drift fields
+    // (issue 174).
+    const full = renderText(result, { verbose: true });
+    expect(full).toContain('  no contract: It found no contract to check against.');
+    expect(full).not.toMatch(/driftAction/);
     const summary = renderText(result);
     expect(summary).toMatch(/Nothing to check against: intent \(intent-guard\)\./);
     const log = JSON.parse(renderSarif(result, '0.2.0')) as Sarif;
@@ -2115,5 +2134,212 @@ describe('an intent gate handed an empty change set', () => {
 
     expect(log.match(/"id": "intent-guard\/no-contract"/g)?.length).toBeGreaterThan(0);
     expect(log).not.toMatch(/empty.change.set/);
+  });
+});
+
+/**
+ * Issue 174: with require-frozen: false the gate itself scores a committed
+ * but unfrozen contract, so the umbrella hands it the draft in the frozen
+ * contract's place and reports what the gate said. With require-frozen true
+ * or unset, the draft is passed over exactly as before. On a run with a trust
+ * base the key is read from the BASE's policy, never the head's.
+ */
+describe('a committed unfrozen contract under require-frozen: false (issue 174)', () => {
+  const DRAFT = 'contract_id: ic-draft\nfrozen_by: null\n';
+  const OFF = 'version: 1\ngates:\n  intent:\n    product: intent-guard\n    options:\n      require-frozen: false\n';
+  const ON = 'version: 1\ngates:\n  intent:\n    product: intent-guard\n    options:\n      require-frozen: true\n';
+  const UNSET = 'version: 1\ngates:\n  intent:\n    product: intent-guard\n';
+
+  /**
+   * main carries `basePolicy` and, unless `draftOnBase` is false, the draft;
+   * the branch changes a file, and optionally its own policy and the draft.
+   */
+  function draftRepo(options: {
+    basePolicy: string;
+    headPolicy?: string;
+    draftOnBase?: boolean;
+    draftOnHead?: boolean;
+  }): { root: string; mainSha: string } {
+    const root = tempDir();
+    git(root, ['init', '--quiet', '-b', 'main']);
+    write(root, 'README.md', '# scratch\n');
+    write(root, POLICY_FILE_NAME, options.basePolicy);
+    if (options.draftOnBase !== false) {
+      write(root, NATIVE_CONTRACT_PATH, DRAFT);
+    }
+    commit(root, 'base');
+    const mainSha = git(root, ['rev-parse', 'HEAD']).trim();
+    git(root, ['checkout', '--quiet', '-b', 'feat/widget-cache']);
+    write(root, 'src/widget/cache.ts', 'export const x = 1;\n');
+    if (options.headPolicy !== undefined) {
+      write(root, POLICY_FILE_NAME, options.headPolicy);
+    }
+    if (options.draftOnHead === true) {
+      write(root, NATIVE_CONTRACT_PATH, DRAFT);
+    }
+    commit(root, 'branch work');
+    return { root, mainSha };
+  }
+
+  function stub(check: string, exit = 0): { bin: string; log: string } {
+    const bin = tempDir();
+    const log = path.join(tempDir(), 'argv.log');
+    stubIntentGuard(bin, { check: { stdout: check, exit }, version: '1.10.4', argvLog: log });
+    return { bin, log };
+  }
+
+  function spawned(log: string): string[] {
+    return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter((line) => line !== '') : [];
+  }
+
+  function baseRun(policyText: string, root: string, bin: string): RunResult {
+    return runAll(parsePolicy(policyText, POLICY_FILE_NAME), {
+      repoRoot: root,
+      staged: false,
+      pathValue: bin,
+      env: {},
+      base: 'main',
+    });
+  }
+
+  /** The CLI's own trust-base policy selection, then the run, as `conductor run --trust-base` does. */
+  function trustBaseRun(root: string, ref: string, bin: string): RunResult {
+    const selected = policyForRun(root, ref, {}, undefined, undefined);
+    if (selected.kind !== 'policy' || selected.trustBase === undefined) {
+      throw new Error(`policyForRun did not select a policy: ${JSON.stringify(selected)}`);
+    }
+    return runAll(selected.policy, {
+      repoRoot: root,
+      staged: false,
+      pathValue: bin,
+      env: {},
+      trustBase: selected.trustBase,
+    });
+  }
+
+  it('hands the draft to the gate on a --base run and reports the block the gate said', () => {
+    const { root } = draftRepo({ basePolicy: OFF });
+    const { bin, log } = stub(CHECK_BLOCKING, 1);
+
+    const result = baseRun(OFF, root, bin);
+
+    expect(result.skipped).toEqual([]);
+    expect(result.gates).toHaveLength(1);
+    expect(result.gates[0].intent?.contractSource).toEqual({
+      kind: 'native',
+      path: NATIVE_CONTRACT_PATH,
+      unfrozen: true,
+    });
+    const argv = result.gates[0].argv;
+    expect(argv[argv.indexOf('--project') + 1]).toBe('.');
+    expect(argv).toContain('--no-require-frozen');
+    expect(spawned(log)).toHaveLength(1);
+    expect(result.exitCode).toBe(1);
+    expect(result.findings.map((finding) => finding.ruleId)).toContain('intent-guard/budget.allowed_paths');
+  });
+
+  it('names the contract as an unfrozen draft in the text report, never as frozen', () => {
+    const { root } = draftRepo({ basePolicy: OFF });
+    const text = renderText(baseRun(OFF, root, stub(CHECK_PASSING).bin), { verbose: true });
+
+    expect(text).toContain(
+      `contract: the repository's own unfrozen draft ${NATIVE_CONTRACT_PATH} (require-frozen: false)`
+    );
+    expect(text).not.toContain(`own frozen ${NATIVE_CONTRACT_PATH}`);
+  });
+
+  it.each([
+    ['true', ON],
+    ['unset', UNSET],
+  ])('still skips before calling the gate with require-frozen %s', (_label, policyText) => {
+    const { root } = draftRepo({ basePolicy: policyText });
+    const { bin, log } = stub(CHECK_BLOCKING, 1);
+
+    const result = baseRun(policyText, root, bin);
+
+    expect(result.gates).toEqual([]);
+    expect(result.skipped.map((gate) => gate.reason)).toEqual(['no-contract']);
+    expect(result.exitCode).toBe(0);
+    expect(spawned(log)).toEqual([]);
+  });
+
+  it('records the draft on a run with no preparation too, where the gate reads it from --project .', () => {
+    const { root } = draftRepo({ basePolicy: OFF });
+    const result = runAll(parsePolicy(OFF, POLICY_FILE_NAME), {
+      repoRoot: root,
+      staged: false,
+      pathValue: stub(CHECK_PASSING).bin,
+      env: {},
+    });
+
+    expect(result.gates[0].intent?.contractSource).toEqual({
+      kind: 'native',
+      path: NATIVE_CONTRACT_PATH,
+      unfrozen: true,
+    });
+  });
+
+  it('hands the base draft to the gate on a --trust-base run when the BASE policy sets require-frozen: false', () => {
+    const { root, mainSha } = draftRepo({ basePolicy: OFF });
+    const { bin, log } = stub(CHECK_BLOCKING, 1);
+
+    const result = trustBaseRun(root, mainSha, bin);
+
+    expect(result.gates).toHaveLength(1);
+    expect(result.gates[0].intent?.contractSource).toEqual({
+      kind: 'native',
+      path: NATIVE_CONTRACT_PATH,
+      unfrozen: true,
+    });
+    const argv = result.gates[0].argv;
+    expect(argv[argv.indexOf('--trust-base') + 1]).toBe(mainSha);
+    expect(argv).toContain('--no-require-frozen');
+    expect(spawned(log)).toHaveLength(1);
+    expect(result.exitCode).toBe(1);
+  });
+
+  it('does not hand a draft to the gate when only the HEAD policy sets require-frozen: false on a --trust-base run', () => {
+    // The base policy leaves require-frozen unset; the pull request turns it
+    // off on its own policy file. That is a proposal, and the run is decided
+    // by the base's rules, so the draft is passed over as before and the
+    // gate is never called.
+    const { root, mainSha } = draftRepo({ basePolicy: UNSET, headPolicy: OFF });
+    const { bin, log } = stub(CHECK_BLOCKING, 1);
+
+    const result = trustBaseRun(root, mainSha, bin);
+
+    expect(result.gates).toEqual([]);
+    expect(result.skipped.map((gate) => gate.reason)).toEqual(['no-contract']);
+    expect(result.exitCode).toBe(0);
+    expect(spawned(log)).toEqual([]);
+    expect(result.proposals.map((proposal) => proposal.line).join('\n')).toMatch(/require-frozen/);
+  });
+
+  it('does not hand the gate a draft that only the head adds, even when the base policy sets require-frozen: false', () => {
+    const { root, mainSha } = draftRepo({ basePolicy: OFF, draftOnBase: false, draftOnHead: true });
+    const { bin, log } = stub(CHECK_BLOCKING, 1);
+
+    const result = trustBaseRun(root, mainSha, bin);
+
+    expect(result.gates).toEqual([]);
+    expect(result.skipped.map((gate) => gate.reason)).toEqual(['no-contract']);
+    expect(spawned(log)).toEqual([]);
+    expect(result.proposals.map((proposal) => proposal.line)).toContainEqual(
+      expect.stringMatching(/^\.intent-guard\/intent-contract\.yaml is in this pull request/)
+    );
+  });
+
+  it('reports a frozen contract as frozen under require-frozen: false, with no unfrozen marker', () => {
+    const { root } = draftRepo({ basePolicy: OFF, draftOnBase: false });
+    write(
+      root,
+      NATIVE_CONTRACT_PATH,
+      'contract_id: ic-1\nfrozen_by: user\napproval:\n  approved_by: a person\n'
+    );
+    commit(root, 'frozen contract');
+
+    const result = baseRun(OFF, root, stub(CHECK_PASSING).bin);
+
+    expect(result.gates[0].intent?.contractSource).toEqual({ kind: 'native', path: NATIVE_CONTRACT_PATH });
   });
 });

@@ -48,7 +48,9 @@ judges any edit to it against the base copy. That holds for every
 intent-guard that can run on a pull-request run, since one older than its
 pull-request-mode minimum is could-not-run rather than run without the base
 ref. With no frozen contract on the
-base, nothing in the pull request becomes the contract: a spec on the base,
+base, an unfrozen one on the base is used the same way when the base's own
+policy sets `require-frozen: false` (rule 2 below), and otherwise nothing in
+the pull request becomes the contract: a spec on the base,
 found by rules 1, 3 and 4 below, is imported from its base copy (so on such a
 run `--spec` must be a plain path inside the repository that the base
 carries), and otherwise
@@ -71,6 +73,17 @@ itself and needs an administrator to merge it.
    unfrozen contract is a draft somebody left behind, and running the gate
    against it fails every pull request on "not frozen by user" without
    checking anything.
+
+   The one exception is the policy's: with `require-frozen: false` under the
+   intent gate's `options`, the gate is run with `--no-require-frozen` and
+   scores a draft itself, so a committed but unfrozen contract at either
+   path is handed to it in a frozen contract's place, and the report shows
+   whatever the gate said about it, block included. A frozen contract still
+   comes first, and the contract line names the file as an unfrozen draft.
+   With `require-frozen` true or unset, a draft is passed over as above. On
+   a pull-request run both the key and the draft are read from the base: a
+   pull request that sets `require-frozen: false` on its own policy file, or
+   adds a draft, changes nothing for itself.
 
    The second path is the directory intent-guard used before 1.3.0, which
    renamed it because `.conductor` had become the name of a different product

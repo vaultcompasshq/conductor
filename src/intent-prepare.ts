@@ -23,7 +23,11 @@
 //    fallback for a repository that has not, not a replacement for one that
 //    has. "Exists" is not the test, though: an unfrozen contract is a draft
 //    somebody left behind, and running the gate against it fails every pull
-//    request on "not frozen by user" without checking anything.
+//    request on "not frozen by user" without checking anything. The one
+//    exception is the policy's own: with require-frozen: false the gate is
+//    told --no-require-frozen and scores a draft itself, so the draft is
+//    handed to it in the frozen contract's place (issue 174). Whether the
+//    draft passes is the gate's answer, never this file's.
 //
 // Every step can fail, and every failure NAMES ITS STEP. The gate is
 // could-not-run for the whole run either way, so the only thing that
@@ -119,8 +123,12 @@ export function isLegacyContractPath(contractPath: string): boolean {
 }
 
 export type ContractSource =
-  /** The repository's own frozen contract, used untouched. */
-  | { kind: 'native'; path: string }
+  /**
+   * The repository's own contract, used untouched. Frozen, unless `unfrozen`
+   * is set: a committed draft handed to a gate the policy told
+   * --no-require-frozen (issue 174), which the gate itself then scores.
+   */
+  | { kind: 'native'; path: string; unfrozen?: true }
   /**
    * A spec imported and frozen for this run only. Repository-relative paths.
    * `ref` is set on a run with a trust base: the spec and plan were read from
@@ -363,6 +371,16 @@ export interface IntentPrepareOptions {
    * `process.env` is a copy that never reaches it.
    */
   tempRoot?: string;
+  /**
+   * Whether this run's policy hands the gate --no-require-frozen (issue 174).
+   * Read from the policy the run is using, which on a run with a trust base
+   * is the BASE's (`policyForRun` in src/cli.ts), so a pull request cannot
+   * turn it on for itself. When true, a committed contract that is not
+   * frozen is handed to the gate as the repository's own, where it would
+   * otherwise be passed over: the gate accepts a draft in that mode, and
+   * whether the draft passes is the gate's decision, not this file's.
+   */
+  draftAccepted?: boolean;
 }
 
 /**
@@ -453,6 +471,42 @@ function frozenNativeContracts(repoRoot: string): string[] {
  */
 export function frozenNativeContractPath(repoRoot: string): string | null {
   return frozenNativeContracts(repoRoot)[0] ?? null;
+}
+
+/**
+ * The first contract path holding a regular file, canonical first, whatever
+ * it says. Consulted only when no frozen contract was found and the policy
+ * hands the gate --no-require-frozen, so it is the draft the gate itself
+ * would read from `--project .`. Nothing here judges the file: an unparseable
+ * or half-written draft is the gate's to report.
+ */
+function draftNativeContract(repoRoot: string): string | null {
+  return (
+    NATIVE_CONTRACT_PATHS.find((relative) => {
+      try {
+        return statSync(path.join(repoRoot, relative)).isFile();
+      } catch {
+        return false;
+      }
+    }) ?? null
+  );
+}
+
+/**
+ * The repository's own contract as the gate will read it on a run with no
+ * preparation, or null: the frozen one, else, when the policy hands the gate
+ * --no-require-frozen, a committed draft. The same order as the preparation.
+ */
+export function nativeContractSource(
+  repoRoot: string,
+  draftAccepted: boolean
+): Extract<ContractSource, { kind: 'native' }> | null {
+  const frozen = frozenNativeContractPath(repoRoot);
+  if (frozen !== null) {
+    return { kind: 'native', path: frozen };
+  }
+  const draft = draftAccepted ? draftNativeContract(repoRoot) : null;
+  return draft === null ? null : { kind: 'native', path: draft, unfrozen: true };
 }
 
 /**
@@ -705,13 +759,17 @@ export function prepareIntent(options: IntentPrepareOptions): IntentPrepareResul
   if (stateDirsConflict(repoRoot)) {
     return { kind: 'failed', step: 'contract-source', detail: stateDirsConflictDetail() };
   }
-  const nativeContract = frozenNativeContracts(repoRoot)[0] ?? null;
+  // Frozen first; a draft only when the policy hands the gate
+  // --no-require-frozen, and then in the same place in the order a frozen
+  // contract takes, because the gate run directly in that mode reads the
+  // draft exactly as it would read a frozen one (issue 174).
+  const nativeContract = nativeContractSource(repoRoot, options.draftAccepted === true);
 
   let source: ContractSource;
   if (discovery.kind === 'flag') {
     source = { kind: 'imported', spec: discovery.spec, plan: discovery.plan };
   } else if (nativeContract !== null) {
-    source = { kind: 'native', path: nativeContract };
+    source = nativeContract;
   } else if (discovery.kind === 'waived') {
     // BELOW the native check, and the order is the whole meaning of the
     // token: "Spec: none" says there is no spec to import, not that this
@@ -1115,6 +1173,8 @@ function toRepoRelative(repoRoot: string, candidate: string): string {
 type FrozenAtRef =
   | { kind: 'none' }
   | { kind: 'frozen'; path: string }
+  /** A file at a contract path that is not frozen; only when drafts are accepted. */
+  | { kind: 'draft'; path: string }
   | { kind: 'error'; path: string; detail: string };
 
 /**
@@ -1124,7 +1184,8 @@ type FrozenAtRef =
  * contract": a base contract that could not be read must not let the pull
  * request decide what it is judged against.
  */
-function frozenContractAtRef(repoRoot: string, ref: string): FrozenAtRef {
+function frozenContractAtRef(repoRoot: string, ref: string, draftAccepted: boolean): FrozenAtRef {
+  let draft: string | null = null;
   for (const relative of NATIVE_CONTRACT_PATHS) {
     const read = readFileAtRef(repoRoot, ref, relative);
     if (read.kind === 'error') {
@@ -1133,8 +1194,14 @@ function frozenContractAtRef(repoRoot: string, ref: string): FrozenAtRef {
     if (read.kind === 'file' && contractTextIsFrozen(read.text)) {
       return { kind: 'frozen', path: relative };
     }
+    if (read.kind === 'file' && draft === null) {
+      draft = relative;
+    }
   }
-  return { kind: 'none' };
+  // A draft ON THE REF, never on the head, and only when the policy this run
+  // took from the same ref hands the gate --no-require-frozen (issue 174).
+  // A frozen contract at either path still outranks it.
+  return draftAccepted && draft !== null ? { kind: 'draft', path: draft } : { kind: 'none' };
 }
 
 /** Markdown files directly under `dir` at a ref, sorted. */
@@ -1359,6 +1426,10 @@ function importedFileProposals(
  *    handed the trust base. That outranks --spec, a "Spec:" line and the
  *    convention. A pull request that edits or deletes the contract is judged
  *    against the base's copy, and the gate itself reports the change.
+ *  - The base has an unfrozen contract and the run's policy, which on this
+ *    path is the base's own, hands the gate --no-require-frozen: the same,
+ *    with the draft (issue 174). A head that only sets require-frozen: false
+ *    on its own policy file does not reach here.
  *  - The base has none: nothing on the head may become the contract. A spec
  *    on the base (found the usual way, read from the base) is imported from
  *    its base copy. Otherwise the gate is skipped with "no contract on the
@@ -1375,7 +1446,7 @@ function prepareAgainstTrustBase(options: IntentPrepareOptions, trustBase: strin
     return { kind: 'failed', step: 'contract-source', detail: stateDirsConflictDetail() };
   }
 
-  const baseContract = frozenContractAtRef(repoRoot, trustBase);
+  const baseContract = frozenContractAtRef(repoRoot, trustBase, options.draftAccepted === true);
   if (baseContract.kind === 'error') {
     return {
       kind: 'failed',
@@ -1386,15 +1457,25 @@ function prepareAgainstTrustBase(options: IntentPrepareOptions, trustBase: strin
         `checked by this gate. ${unreadableBaseRemedy(baseContract.path)}`,
     };
   }
-  if (baseContract.kind === 'frozen') {
+  if (baseContract.kind === 'frozen' || baseContract.kind === 'draft') {
     // Said in one line, so the person who passed --spec learns which
     // contract the report is about and why.
+    const which = baseContract.kind === 'frozen' ? 'frozen' : 'unfrozen';
     const note =
       options.spec === undefined
         ? undefined
-        : `the spec named by --spec (${options.spec}) was not used: "${trustBase}" has a frozen ` +
-          `intent contract (${baseContract.path}), and a frozen contract on the base outranks --spec.`;
-    return finishPreparation(options, { kind: 'native', path: baseContract.path }, null, [], note);
+        : `the spec named by --spec (${options.spec}) was not used: "${trustBase}" has a ${which} ` +
+          `intent contract (${baseContract.path}), and a ${which} contract on the base outranks --spec` +
+          (baseContract.kind === 'frozen' ? '.' : ' when the policy sets require-frozen: false.');
+    return finishPreparation(
+      options,
+      baseContract.kind === 'frozen'
+        ? { kind: 'native', path: baseContract.path }
+        : { kind: 'native', path: baseContract.path, unfrozen: true },
+      null,
+      [],
+      note
+    );
   }
 
   const proposals = headContractProposals(repoRoot, trustBase);
