@@ -14,6 +14,14 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Added
+
+- docs/limits.md: what each gate does not catch, and what failing closed costs, linked from the README.
+
+### Security
+
+- Development-only dependency override: glob moves to 14.0.6 (GHSA-c6wh-w8c3-cv3g and GHSA-qxr8-q827-836c, moderate). It is not a runtime dependency of the published package.
+
 ### Changed
 
 - The README recipes pin conductor v0.19.2 by commit, and its sample reports show conductor 0.19.2 with dep-guard 0.21.0 and vault-guard 1.13.6.

@@ -452,6 +452,8 @@ it is what makes a team switch a hook off.
 
 ## What it deliberately is not
 
+What each gate does not catch is on one page: [docs/limits.md](docs/limits.md).
+
 It is not a sixth gate. It finds no bugs of its own and scans nothing.
 Every finding about your code came from one of the five gates and is
 labelled with which one. The only findings it adds are about the gates
@@ -482,6 +484,7 @@ it.
 - The pull-request trust boundary: see [docs/pull-request-trust-boundary.md](docs/pull-request-trust-boundary.md).
 - Intent at a pull request: see [docs/intent-at-a-pull-request.md](docs/intent-at-a-pull-request.md).
 - Upgrading and the defaults per action tag: see [docs/upgrading.md](docs/upgrading.md).
+- What each gate does not catch, and what failing closed costs: see [docs/limits.md](docs/limits.md).
 - The Action recipes and inputs are the section [The Action](#the-action) below.
 
 ## The Action
