@@ -22,12 +22,13 @@ import {
 import { resolveBaseRef } from './intent-base.js';
 import type { SelectionMiss } from './intent-spec.js';
 import {
+  type ContractSource,
   type IntentPreparation,
-  frozenNativeContractPath,
+  nativeContractSource,
   prepareIntent,
 } from './intent-prepare.js';
 import type { GatePolicy, GateRole, GateStage, Policy, Product } from './policy.js';
-import { GATE_ROLES, enabledGates, runsAtStage } from './policy.js';
+import { GATE_ROLES, enabledGates, renderOptionFlags, runsAtStage } from './policy.js';
 import { profileFor } from './products.js';
 import { ResolveError, resolveGateBinary } from './resolve.js';
 import { POLICY_PROPOSAL_LINE } from './trust-base.js';
@@ -598,9 +599,31 @@ function collectProposals(
  * object rather than an undefined property: the option is optional and
  * `exactOptionalPropertyTypes` refuses an explicit undefined.
  */
-function nativeContractOption(repoRoot: string): { intentContract?: string } {
-  const contract = frozenNativeContractPath(repoRoot);
+function nativeContractOption(
+  repoRoot: string,
+  gate: GatePolicy
+): { intentContract?: Extract<ContractSource, { kind: 'native' }> } {
+  const contract = nativeContractSource(repoRoot, draftAccepted(gate));
   return contract === null ? {} : { intentContract: contract };
+}
+
+/**
+ * Whether this run hands the intent gate --no-require-frozen (issue 174).
+ *
+ * Read off the argument the gate is actually given, from the policy this run
+ * uses, not off one spelling of the key: `require-frozen: false` and
+ * `no-require-frozen: true` both render that flag. On a run with a trust base
+ * `gate` comes from the BASE's policy (`policyForRun` in src/cli.ts), so a
+ * pull request that sets the key on its own head changes nothing here.
+ *
+ * The umbrella decides nothing about the contract with it: it only stops
+ * passing over a committed draft that the gate, so told, would score.
+ */
+export function draftAccepted(gate: GatePolicy): boolean {
+  return (
+    gate.product === 'intent-guard' &&
+    renderOptionFlags(gate.options, gate.product).includes('--no-require-frozen')
+  );
 }
 
 /**
@@ -838,6 +861,7 @@ export function runAll(policy: Policy, options: RunOptions): RunResult {
             timeoutMs: intentLimit.ms,
             ...(options.tempRoot === undefined ? {} : { tempRoot: options.tempRoot }),
             ...(trustBaseRef === undefined ? {} : { trustBase: trustBaseRef }),
+            draftAccepted: draftAccepted(gate),
           });
 
           const proposed =
@@ -906,7 +930,7 @@ export function runAll(policy: Policy, options: RunOptions): RunResult {
           // about, so no other gate pays for the two stat calls.
           ...(intent !== undefined || gate.role !== 'intent'
             ? {}
-            : nativeContractOption(options.repoRoot)),
+            : nativeContractOption(options.repoRoot, gate)),
         })
       );
     }

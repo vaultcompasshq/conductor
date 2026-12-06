@@ -314,9 +314,12 @@ function contractLine(gate: GateOutcome): string | null {
       ? // The path already names the directory, and the aside says what a
         // reader who has not followed intent-guard's releases cannot get from
         // the path alone: that this is the old name and a newer gate moves it.
-        `the repository's own frozen ${source.path}${
+        // An unfrozen draft is named as one: the gate scored it because the
+        // policy sets require-frozen: false (issue 174), and calling it frozen
+        // would say a person approved it.
+        `the repository's own ${source.unfrozen === true ? 'unfrozen draft' : 'frozen'} ${source.path}${
           isLegacyContractPath(source.path) ? ' (pre-1.3 directory, still read)' : ''
-        }`
+        }${source.unfrozen === true ? ' (require-frozen: false)' : ''}`
       : source.kind === 'imported'
         ? `spec ${source.spec}${source.plan === null ? '' : ` plus plan ${source.plan}`}`
         : 'none';
@@ -464,6 +467,10 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
     // bag (a category breakdown, a reason list) are already in the SARIF
     // details and, for the reasons, in a finding of their own; a terminal
     // summary line is not where they belong.
+    // An intent gate that checked nothing ran no drift scoring, and the
+    // normalizer's drift default ("proceed") would read as a drift verdict
+    // it never reached (issue 174). Its row carries the skip reason instead.
+    const checkedNothing = intentCheckedNothing(gate);
     const facts = Object.entries(gate.run.details)
       .filter(
         ([key, value]) =>
@@ -472,6 +479,7 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
           // own line, below.
           key !== 'ignoredReported' &&
           key !== 'skipReason' &&
+          !(checkedNothing && INTENT_SCORING_KEYS.has(key)) &&
           (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') &&
           value !== ''
       )
@@ -483,9 +491,15 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
     // The gate's own sentence for having checked nothing (issue 103), in the
     // words the pull-request path's skipped line uses for the same state.
     // The gate wrote it, so it is cleaned like any other gate text.
-    const skipReason = intentSkipReason(gate);
-    if (skipReason !== null && intentCheckedNothing(gate)) {
-      lines.push(`  ${skipWording('no-contract').line}: ${cleanOutputLine(skipReason)}`);
+    // An older gate that found no contract gives no sentence of its own; the
+    // row then says what the SARIF notification says for the same state.
+    if (checkedNothing) {
+      const skipReason = intentSkipReason(gate);
+      lines.push(
+        `  ${skipWording('no-contract').line}: ${
+          skipReason === null ? INTENT_NO_CONTRACT_FALLBACK : cleanOutputLine(skipReason)
+        }`
+      );
     }
 
     for (const diagnostic of gate.run.diagnostics) {
@@ -1547,6 +1561,19 @@ function gateCheckedNothing(gate: RunResult['gates'][number]): boolean {
     intentCheckedNothing(gate) || intentEmptyChangeSet(gate)
   );
 }
+
+/**
+ * The intent run details that describe scoring: drift and budget. Left off
+ * the facts line of an intent gate that checked nothing, which scored
+ * nothing (issue 174).
+ */
+const INTENT_SCORING_KEYS = new Set(['driftOverall', 'driftAction', 'driftCategories', 'budgetAction']);
+
+/**
+ * What an intent gate that checked nothing and gave no skipReason of its own
+ * is reported as saying. Shared with the SARIF notification.
+ */
+export const INTENT_NO_CONTRACT_FALLBACK = 'It found no contract to check against.';
 
 /**
  * The gate's own skipReason (intent-guard 1.10.4, issue 103), or null. Put

@@ -1091,8 +1091,10 @@ export interface RunGateOptions {
    * says which contract, and the SARIF fallback files the gate's own results
    * against the contract they are about rather than against the policy file.
    * Ignored when `intent` is set, which already carries the same fact.
+   * `unfrozen` is set for a committed draft the gate reads because the
+   * policy hands it --no-require-frozen (issue 174).
    */
-  intentContract?: string;
+  intentContract?: Extract<ContractSource, { kind: 'native' }>;
   /**
    * The ref the umbrella took its own policy from, on a pull-request run.
    * Offered to every child; `decideTrustBase` says which ones can take it.
@@ -1954,12 +1956,12 @@ export function runGate(gate: GatePolicy, options: RunGateOptions): GateOutcome 
       : options.intentContract === undefined
         ? {}
         : {
-            // No preparation, but the repository has a frozen contract and
+            // No preparation, but the repository has a contract and
             // the child will read it from `--project .`. Same shape, and the
             // base is null because nothing was diffed: this run is the index
             // or the working tree, not a branch against a ref.
             intent: {
-              contractSource: { kind: 'native' as const, path: options.intentContract },
+              contractSource: options.intentContract,
               baseRef: null,
             },
           }),

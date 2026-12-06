@@ -141,6 +141,7 @@ import { GATE_DID_NOT_COMPLETE } from './rule-ids.js';
 import {
   baseMovedSentences, gateOutcomeWords, intentEmptyChangeSet, intentNothingWording,
   intentCheckedNothing,
+  INTENT_NO_CONTRACT_FALLBACK,
   intentSkipReason,
   skewFound,
   skewPlace,
@@ -632,7 +633,7 @@ function legacyStateDirNotifications(result: RunResult): Notification[] {
       {
         id: 'intent-guard/legacy-state-dir',
         message:
-          `The ${gate.role} gate (${gate.product}) read its frozen contract from ` +
+          `The ${gate.role} gate (${gate.product}) read its ${source.unfrozen === true ? 'unfrozen draft' : 'frozen'} contract from ` +
           `${source.path}, the state directory intent-guard used before 1.3.0. This run's ` +
           `verdict is unaffected. 1.3.0 renamed that directory, reads the old one while it ` +
           `is the only one there, and migrates it on its first write, after which the ` +
@@ -748,7 +749,7 @@ function ranAndCheckedNothingNotifications(result: RunResult): Notification[] {
     id: `${gate.product}/no-contract`,
     message:
       `The ${gate.role} gate (${gate.product}) checked nothing on this branch. ` +
-      (intentSkipReason(gate) ?? 'It found no contract to check against.'),
+      (intentSkipReason(gate) ?? INTENT_NO_CONTRACT_FALLBACK),
     details: { role: gate.role, product: gate.product, reason: 'no-contract' },
   }));
 }
