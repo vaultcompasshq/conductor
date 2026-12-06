@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Changed
+
+- The README recipes pin conductor v0.19.2 by commit, and its sample reports show conductor 0.19.2 with dep-guard 0.21.0 and vault-guard 1.13.6.
+
 ## [0.19.2] - 2026-12-06
 
 **A patch release that moves the default dependency gate to dep-guard 0.21.0
