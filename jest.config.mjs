@@ -16,6 +16,12 @@
  * never surfaces type diagnostics as failures on the ESM transform path, so
  * `pnpm test` alone will not catch a strict-mode violation in a test file.
  * `pnpm typecheck` is what enforces that.
+ *
+ * `pnpm test` runs this config in two passes (scripts/run-tests.mjs, issue
+ * 137): every suite but the wall-clock ones in parallel, then those
+ * (SERIAL_SUITES there) one at a time, so their deadlines are measured on a
+ * machine this suite is not also loading. Plain `jest` still runs everything
+ * in one pass.
  */
 export default {
   preset: "ts-jest/presets/default-esm",
