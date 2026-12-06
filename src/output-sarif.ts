@@ -15,26 +15,35 @@
 //    name and version come from that gate; a gate whose version could not
 //    be read gets no version field rather than a placeholder.
 //
+//  - EVERY GATE RUN SAYS WHETHER ITS EXECUTION SUCCEEDED. Each gate's run
+//    carries invocations[0].executionSuccessful: true when the gate ran and
+//    its output was read, false when it did not complete. That is what the
+//    field is for, and a consumer reading one run should not have to go to
+//    another run to learn whether this one's empty results mean "clean".
+//
+//  - A GATE THAT RAN AND FAILED GETS ITS OWN RUN, with executionSuccessful
+//    false and a toolExecutionNotification giving the reason, even when it
+//    produced no findings. Its check was spawned and was stopped, crashed,
+//    exited with a code that is not a verdict, or printed something that
+//    could not be read: that IS something the tool did, so its name on the
+//    run is true. Until 1.0 such a gate got no run, and the umbrella's
+//    conductor/gate-failed result was the only place the log said anything
+//    about it (issue 104).
+//
 //  - A GATE THAT NEVER RAN GETS NO RUN. The tempting alternative is an
 //    empty run named for the missing product, which would put that tool's
 //    name on something it never did. The umbrella's own findings about it
-//    (conductor/gate-missing) go into a final run whose driver IS the
+//    (conductor/gate-missing, or conductor/gate-failed for a gate the
+//    umbrella declined to spawn) go into a final run whose driver IS the
 //    umbrella, which is the only honest owner of a statement about a tool
-//    that is not installed.
+//    that did not run. Which could-not-run reasons mean "never ran" is
+//    decided in one table, CHECK_RAN below, total over the reasons.
 //
-//    The rule is written for a gate that never ran, and it currently also
-//    covers a gate that RAN AND FAILED, which is a different thing: the
-//    SARIF-native shape for that one is its own run carrying
-//    invocations[0].executionSuccessful: false. That is deliberately not
-//    done here yet, because it changes the run list of every log with a
-//    failing gate in it and this release is a fix rather than a format
-//    change. The consequence is that conductor/gate-failed in the
-//    umbrella's run is the ONLY place such a log can say anything at all
-//    about the failure, which is why that finding carries the child's own
-//    stderr (normalizeFailedGate in normalize.ts). A dogfood run found the
-//    gap the other way round: the text report printed dep-guard naming an
-//    unparseable lockfile and the log beside it said only that the gate had
-//    exited 2.
+//    The umbrella's conductor/gate-failed and conductor/gate-output-
+//    unparseable RESULTS are unchanged by the two rules above and still
+//    carry the child's own stderr (normalizeFailedGate in normalize.ts):
+//    they are the alert a reviewer meets, and the gate's run is the tool
+//    status beside it.
 //
 //  - A STATEMENT ABOUT COVERAGE OR CONFIGURATION IS A NOTIFICATION, NOT A
 //    FINDING. A gate deferred to a later stage, a gate the policy told not
@@ -120,7 +129,12 @@
 
 import type { Finding, Severity } from './envelope.js';
 import { gateExitBlocks } from './exit-codes.js';
-import { type GateOutcome, cleanOutputLine, cleanPreviewLine } from './gate-runner.js';
+import {
+  type CouldNotRunReason,
+  type GateOutcome,
+  cleanOutputLine,
+  cleanPreviewLine,
+} from './gate-runner.js';
 import { NATIVE_CONTRACT_PATH, isLegacyContractPath } from './intent-prepare.js';
 import { INTENT_WARNING } from './normalize.js';
 import {
@@ -424,7 +438,9 @@ interface Notification {
    * not a result either, because there is no code and no configuration it is
    * about; it is the run failing closed, and a consumer reading only the log
    * has to be able to tell it from a clean scan of a repository with no
-   * gates enabled.
+   * gates enabled. The same holds for a refused gate program, and for the
+   * one notification a GATE'S run can carry, conductor/gate-did-not-complete:
+   * that is the run itself failing, not a statement about coverage.
    */
   level?: 'note' | 'warning' | 'error';
 }
@@ -449,11 +465,14 @@ function notificationDeclarations(
 }
 
 /**
- * How the umbrella's own run went, and what it has to say about coverage.
+ * How a run went: whether the analysis completed, and what the run has to
+ * say about that.
  *
- * Only the umbrella's run gets one. A gate's run describes what that gate
- * found, and this package has no standing to write an invocation object
- * under another tool's driver name.
+ * Every run gets one. On the umbrella's run the notifications are its
+ * statements about coverage. On a gate's run executionSuccessful is the one
+ * thing this package can say about a run of another tool from what it saw
+ * itself (the gate was spawned and its output read, or not), and the only
+ * notification is the reason it did not complete, when it did not.
  */
 interface Invocation {
   /**
@@ -675,8 +694,8 @@ function treeUnchangedNotifications(result: RunResult): Notification[] {
  * The descriptor id is the GATE'S namespace rather than the umbrella's,
  * because the statement is about that gate's coverage of this branch and a
  * consumer filtering on `intent-guard/` should see it. The run it lands in is
- * still the umbrella's, by the rule at the top of this file: a gate that
- * produced no tool output gets no run of its own, whatever it says.
+ * still the umbrella's: the statement is the umbrella's reading of the
+ * gate's coverage, not something the gate reported about itself.
  *
  * The comment that used to sit here said this was kept consistent with
  * gate-deferred and gate-not-enforced, and that whether the whole family
@@ -1147,7 +1166,7 @@ function gateOwnOptionNotifications(result: RunResult): Notification[] {
  *    an absent property never has to be read as either answer.
  *
  *  - a notification in the umbrella's run, always. The run-level property cannot
- *    carry the case that matters most: a gate that COULD NOT RUN produces
+ *    carry the case that matters most: a gate that NEVER RAN produces
  *    no run of its own, by the rule at the top of this file, so the only
  *    place left to say "and it was not enforced, which is why this log
  *    reports exit 0 with a gate that verified nothing" is the umbrella's
@@ -1226,6 +1245,109 @@ function runDetails(gate: GateOutcome): Record<string, unknown> {
 }
 
 /**
+ * Whether a could-not-run reason means the gate's CHECK was spawned, which
+ * is what earns a gate its own run (the rules at the top of this file).
+ *
+ * Total over CouldNotRunReason, not a set with a default: a reason added to
+ * the union without a decision here is a compile error rather than a gate
+ * silently landing on one side. `true` and `false` are decided by the
+ * reason alone; 'head-exited' means the gate's check ran only when it
+ * exited, which is when the outcome carries an exit code (the
+ * vulnerabilities gate's emptied-lockfile check runs either after a head
+ * scan or, with no lockfile handed, instead of one); 'by-step' is the
+ * timed-out reason, decided by which spawn was stopped.
+ *
+ * NEVER RAN, and why:
+ *  - binary-missing, configured-command-missing: nothing to spawn.
+ *  - spawn-failed: the spawn itself errored, which in practice is a program
+ *    that could not be executed. Erring toward no run is the safe side of
+ *    the rule: a missing run loses tool status the umbrella's result still
+ *    carries, a wrong run puts a tool's name on something it did not do.
+ *  - preparation-failed, history-shallow: decided before any check spawn.
+ *  - trust-base-unverified, gate-program-refused, gate-version-unsupported,
+ *    version-skew, version-unverified: the umbrella declined to run the
+ *    check. At most the version probe ran, and a probe is not the analysis.
+ *
+ * RAN AND FAILED, and why:
+ *  - gate-error: the check exited with a code that is not a verdict, was
+ *    killed by a signal, or exited clean while logging an error.
+ *  - report-missing: the check exited with a verdict and wrote no report.
+ *  - unparseable-output: the check's output could not be read or
+ *    normalized.
+ *  - timed-out at the scan step: the check was started and stopped at its
+ *    limit; at base-check, when the head scan exited first.
+ *  - lockfile-emptied, lockfile-emptied-unverified: when the head scan
+ *    exited, the check ran and its verdict could not be trusted.
+ */
+const CHECK_RAN: Record<CouldNotRunReason, boolean | 'head-exited' | 'by-step'> = {
+  'binary-missing': false,
+  'configured-command-missing': false,
+  'spawn-failed': false,
+  'preparation-failed': false,
+  'history-shallow': false,
+  'trust-base-unverified': false,
+  'gate-program-refused': false,
+  'gate-version-unsupported': false,
+  'version-skew': false,
+  'version-unverified': false,
+  'gate-error': true,
+  'report-missing': true,
+  'unparseable-output': true,
+  'timed-out': 'by-step',
+  'lockfile-emptied': 'head-exited',
+  'lockfile-emptied-unverified': 'head-exited',
+};
+
+/**
+ * Whether this gate's check ran, so whether it gets a run of its own.
+ * True for a gate that completed. Exported so the table above can be tested
+ * directly.
+ */
+export function gateCheckRan(gate: Pick<GateOutcome, 'couldNotRun' | 'exitCode'>): boolean {
+  const couldNotRun = gate.couldNotRun;
+  if (couldNotRun === null) {
+    return true;
+  }
+  // A reason from outside the union (a hand-built outcome, a newer runner)
+  // reads as never ran, the side of the rule that claims nothing.
+  const decision = CHECK_RAN[couldNotRun.reason] ?? false;
+  if (decision === 'head-exited') {
+    return gate.exitCode !== null;
+  }
+  if (decision === 'by-step') {
+    const step = couldNotRun.timedOut?.step;
+    return step === 'scan' || (step === 'base-check' && gate.exitCode !== null);
+  }
+  return decision;
+}
+
+/** The reason a gate that ran did not complete, on that gate's own run. */
+function didNotCompleteNotifications(gate: GateOutcome): Notification[] {
+  const couldNotRun = gate.couldNotRun;
+  if (couldNotRun === null) {
+    return [];
+  }
+  return [
+    {
+      id: 'conductor/gate-did-not-complete',
+      level: 'error',
+      message:
+        `${gate.product} ran and did not complete (${couldNotRun.reason}), so nothing was verified ` +
+        `by this run: ${couldNotRun.detail}` +
+        (couldNotRun.gateSaid === undefined ? '' : ` The gate said: "${couldNotRun.gateSaid}"`),
+      details: {
+        role: gate.role,
+        product: gate.product,
+        reason: couldNotRun.reason,
+        exitCode: gate.exitCode,
+        ...(couldNotRun.timedOut === undefined ? {} : { timedOut: couldNotRun.timedOut }),
+        ...(couldNotRun.gateSaid === undefined ? {} : { gateSaid: couldNotRun.gateSaid }),
+      },
+    },
+  ];
+}
+
+/**
  * Renders a whole run as one SARIF log.
  *
  * `umbrellaVersion` names this package's own version, used only for the
@@ -1237,9 +1359,11 @@ export function renderSarif(result: RunResult, umbrellaVersion: string): string 
 
   for (const gate of result.gates) {
     const own = gate.findings.filter((finding) => finding.product === gate.product);
-    // A gate that could not run produced no tool output; the only findings
-    // about it belong to the umbrella, and they go in the umbrella's run.
-    if (gate.couldNotRun !== null && own.length === 0) {
+    // A gate that never ran did nothing a run could describe; the only
+    // findings about it belong to the umbrella, and they go in the umbrella's
+    // run. A gate that ran and failed keeps its run (gateCheckRan). Own
+    // findings always earn one, as they did before.
+    if (!gateCheckRan(gate) && own.length === 0) {
       continue;
     }
     // The stage sits beside the enforcement flag because the two answer the
@@ -1272,7 +1396,10 @@ export function renderSarif(result: RunResult, umbrellaVersion: string): string 
         // only when there is something in it, so a gate that reports none of
         // this keeps the properties shape it had before.
         ...(Object.keys(runDetails(gate)).length === 0 ? {} : { details: runDetails(gate) }),
-      }, undefined, ranProposedPolicy(result))
+      }, {
+        executionSuccessful: gate.couldNotRun === null,
+        notifications: didNotCompleteNotifications(gate),
+      }, ranProposedPolicy(result))
     );
   }
 

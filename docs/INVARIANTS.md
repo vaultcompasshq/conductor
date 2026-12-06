@@ -4577,14 +4577,31 @@ final run whose driver is the umbrella, the only honest owner of a
 statement about a tool that is not installed
 (src/output-sarif.ts#renderSarif for the skip and src/output-sarif.ts#renderSarif for the run).
 
-THE SAME RULE CURRENTLY CATCHES A GATE THAT RAN AND FAILED, and those are
-two different things. A gate that exited 2 did run; the SARIF-native shape
-for it is its own run with `invocations[0].executionSuccessful: false`,
-and that is deliberately NOT done, because it changes the run list of
-every log with a failing gate in it. The consequence is load-bearing
-rather than cosmetic: `conductor/gate-failed` in the umbrella's run is
-then the only place in the whole log that can say anything about the
-failure, which is why that finding carries the failing child's own stderr
+A GATE THAT RAN AND FAILED GETS ITS OWN RUN (issue 104, the 1.0 format
+change), and that is a different thing from a gate that never ran. A gate
+that exited 2 did run, so its run carries
+`invocations[0].executionSuccessful: false` and a
+`conductor/gate-did-not-complete` tool execution notification with the
+could-not-run reason. Every gate run carries `executionSuccessful`, true
+when the gate ran and its output was read. Which could-not-run reasons
+mean the check was spawned is one table, total over the reasons
+(src/output-sarif.ts#CHECK_RAN, read through
+src/output-sarif.ts#gateCheckRan): gate-error, report-missing and
+unparseable-output always; timed-out when the scan was the spawn stopped,
+or the base check after a head scan that exited; lockfile-emptied and
+lockfile-emptied-unverified when the head scan exited. Every other reason
+(a missing binary or command, a spawn error, a refused program, a version
+the umbrella would not run, a failed preparation, a shallow history) is a
+gate that never ran, and gets no run. Pinned by
+tests/output-sarif.test.ts ("gives a gate that ran and failed its own run, executionSuccessful false, with the reason"),
+tests/output-sarif.test.ts ("gives an unparseable gate and one stopped mid-scan their own failed runs"),
+tests/output-sarif.test.ts ("gives a gate that never ran no run at all") and
+tests/output-sarif.test.ts ("decides the emptied-lockfile reasons by whether the head scan exited").
+
+The umbrella's `conductor/gate-failed` result is unchanged by that, and it
+is still the only place in the whole log that says what the gate itself
+complained about: the gate's run carries the umbrella's reason, not the
+child's output. That is why the finding carries the failing child's own stderr
 (`normalizeFailedGate`, src/normalize.ts#normalizeFailedGate, fed from
 src/gate-runner.ts#spawnAndRead). Before it did, a dogfood run against a
 repository with an unparseable lockfile printed dep-guard naming the file
@@ -4742,8 +4759,8 @@ src/normalize.ts and is never recomputed in the renderer
 (src/output-sarif.ts#toResult). A second copy of the gate living in the
 renderer would drift silently.
 
-`executionSuccessful` is written whenever the umbrella's run is written,
-in both directions (`Invocation`, src/output-sarif.ts#Invocation, emitted
+`executionSuccessful` is written whenever any run is written, the
+umbrella's and every gate's, in both directions (`Invocation`, src/output-sarif.ts#Invocation, emitted
 unconditionally at src/output-sarif.ts#makeRun and computed at
 src/output-sarif.ts#renderSarif). Emitting it alongside the notifications made
 the field present when the answer was true and absent when it was false,
@@ -4753,7 +4770,7 @@ Enforcement is recorded in two places and neither is redundant:
 `properties.enforced` on the gate's own run, emitted for enforced gates
 too so an absent property never has to be read as either answer
 (src/output-sarif.ts#renderSarif), and a notification in the umbrella's run,
-which is the only place left to say it for a gate that could not run and
+which is the only place left to say it for a gate that never ran and
 so has no run of its own (src/output-sarif.ts#unenforcedNotifications). What is
 deliberately not done is touching the results: a critical finding stays
 critical and `blocking` stays whatever the gate decided, because writing
@@ -4803,8 +4820,9 @@ above:
 - `executionSuccessful` in both directions: tests/output-sarif.test.ts ("says the analysis did not complete, with no notification to hang it on")
   (false, with no notification to hang it on, which is the case that
   produced no invocation at all before), tests/output-sarif.test.ts ("says the analysis completed when every gate ran") (true when every gate ran),
-  tests/output-sarif.test.ts ("says the run did not succeed when a gate could not run") (false for a gate that could not run) and tests/output-sarif.test.ts ("gives a gate run no invocation of its own") (a gate's run gets no
-  invocation of its own).
+  tests/output-sarif.test.ts ("says the run did not succeed when a gate could not run") (false for a gate that could not run) and tests/output-sarif.test.ts ("gives a gate that never ran no run, and a gate that ran an invocation of its own") (a gate's run
+  carries its own invocation), and tests/output-sarif.test.ts ("leaves the umbrella run unchanged: gate-failed and gate-missing stay results, and it is false")
+  (the umbrella's run is false beside a gate's own failed run).
 - Enforcement recorded twice, results untouched:
   tests/output-sarif.test.ts ("marks the gate own run as unenforced, and an enforced one as enforced") (present on both an enforced and an
   unenforced run), tests/output-sarif.test.ts ("records which stage the gate ran at, beside whether it was enforced") (the stage beside it), tests/output-sarif.test.ts ("also names an unenforced gate in the umbrella run, where a gate with no run still fits") (the notification),

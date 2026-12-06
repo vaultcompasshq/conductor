@@ -14,7 +14,7 @@ import {
   normalizeOsvScanner,
   normalizeVaultGuard,
 } from '../src/normalize.js';
-import { fingerprintKey, placeArtifact, renderSarif } from '../src/output-sarif.js';
+import { fingerprintKey, gateCheckRan, placeArtifact, renderSarif } from '../src/output-sarif.js';
 import type { RunPreview, RunResult } from '../src/run.js';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -678,17 +678,16 @@ describe('the umbrella invocation', () => {
     expect(umbrellaInvocation(log)?.executionSuccessful).toBe(true);
   });
 
-  it('gives a gate run no invocation of its own', () => {
-    // The claim belongs to the umbrella. A gate's run describes what that
-    // gate found, and conductor has no standing to write an invocation
-    // object under another tool's driver name.
+  it('gives a gate that never ran no run, and a gate that ran an invocation of its own', () => {
+    // A missing binary is a gate that never ran: no run carries its name.
     const gateRun = sarif(BROKEN_GATE).runs.find(
       (run) => (run.tool as Record<string, Record<string, unknown>>).driver.name !== 'conductor'
     );
     expect(gateRun).toBeUndefined();
 
+    // A gate that ran says so on its own run (issue 104).
     const ranFine = sarif(result([outcome({ findings: depGuard.findings })]));
-    expect(ranFine.runs[0]).not.toHaveProperty('invocations');
+    expect(ranFine.runs[0].invocations).toEqual([{ executionSuccessful: true }]);
   });
 });
 
@@ -719,11 +718,13 @@ describe('a clean run, whose text report is now one summary line', () => {
           {
             tool: { driver: { name: 'dep-guard', version: '0.2.0', rules: [] } },
             results: [],
+            invocations: [{ executionSuccessful: true }],
             properties: { enforced: true, stage: 'commit' },
           },
           {
             tool: { driver: { name: 'vault-guard', version: '1.4.2', rules: [] } },
             results: [],
+            invocations: [{ executionSuccessful: true }],
             properties: { enforced: true, stage: 'commit' },
           },
         ],
@@ -2387,5 +2388,187 @@ describe('coverage statements, continued', () => {
       ])
     );
     expect(umbrellaResultIds(log)).toContain('conductor/lockfiles-empty');
+  });
+});
+
+/**
+ * Issue 104: every gate run says whether its execution succeeded, a gate
+ * that ran and failed gets its own run saying it did not, and a gate that
+ * never ran still gets none.
+ */
+describe('per-gate execution status (issue 104)', () => {
+  type Run = {
+    tool: { driver: { name: string; notifications?: Array<{ id: string }> } };
+    results: Array<Record<string, any>>;
+    invocations?: Array<Record<string, any>>;
+  };
+  const runs = (runResult: RunResult): Run[] => sarif(runResult).runs as unknown as Run[];
+  const named = (all: Run[], name: string): Run | undefined =>
+    all.find((run) => run.tool.driver.name === name);
+
+  const failedFinding = (ruleId: string): Finding => ({
+    schemaVersion: 1,
+    product: 'conductor',
+    productVersion: null,
+    ruleId,
+    severity: 'high',
+    severityIsDerived: true,
+    blocking: true,
+    message: 'The "dependencies" gate did not complete.',
+    subject: { kind: 'none' },
+    fingerprint: null,
+    details: {},
+  });
+
+  const ranAndFailed = (couldNotRun: GateOutcome['couldNotRun'], exitCode: number | null = 2) =>
+    outcome({
+      exitCode,
+      couldNotRun,
+      findings: [failedFinding('conductor/gate-failed')],
+    });
+
+  it('marks a gate that ran and completed executionSuccessful true, with no notification', () => {
+    const run = named(runs(result([outcome({ exitCode: 0 })])), 'dep-guard');
+    expect(run?.invocations).toEqual([{ executionSuccessful: true }]);
+    expect(run?.tool.driver).not.toHaveProperty('notifications');
+  });
+
+  it('gives a gate that ran and failed its own run, executionSuccessful false, with the reason', () => {
+    const all = runs(
+      result([
+        ranAndFailed({
+          reason: 'gate-error',
+          detail: 'the gate exited 2, which it uses for "could not run".',
+          gateSaid: 'cannot parse package-lock.json',
+        }),
+      ])
+    );
+    const run = named(all, 'dep-guard');
+    expect(run).toBeDefined();
+    expect(run?.results).toEqual([]);
+    expect(run?.invocations).toHaveLength(1);
+    const invocation = run?.invocations?.[0] ?? {};
+    expect(invocation.executionSuccessful).toBe(false);
+    const [notification] = invocation.toolExecutionNotifications;
+    expect(notification.descriptor).toEqual({ id: 'conductor/gate-did-not-complete' });
+    expect(notification.level).toBe('error');
+    expect(notification.message.text).toContain('gate-error');
+    expect(notification.message.text).toContain('cannot parse package-lock.json');
+    expect(notification.properties.details.reason).toBe('gate-error');
+    // The descriptor the notification references is declared on the run.
+    expect(run?.tool.driver.notifications?.map((entry) => entry.id)).toEqual([
+      'conductor/gate-did-not-complete',
+    ]);
+  });
+
+  it('gives an unparseable gate and one stopped mid-scan their own failed runs', () => {
+    const unparseable = outcome({
+      exitCode: 1,
+      couldNotRun: { reason: 'unparseable-output', detail: 'not JSON' },
+      findings: [failedFinding('conductor/gate-output-unparseable')],
+    });
+    expect(named(runs(result([unparseable])), 'dep-guard')?.invocations?.[0].executionSuccessful).toBe(
+      false
+    );
+
+    const stopped = ranAndFailed(
+      {
+        reason: 'timed-out',
+        detail: 'stopped at 60 seconds',
+        timedOut: {
+          step: 'scan',
+          limitSeconds: 60,
+          elapsedSeconds: 60,
+          limitSource: 'default',
+          signal: 'SIGTERM',
+        },
+      },
+      null
+    );
+    const run = named(runs(result([stopped])), 'dep-guard');
+    expect(run?.invocations?.[0].executionSuccessful).toBe(false);
+    expect(run?.invocations?.[0].toolExecutionNotifications[0].properties.details.timedOut.step).toBe(
+      'scan'
+    );
+  });
+
+  it('gives a gate that never ran no run at all', () => {
+    const neverRan: Array<GateOutcome['couldNotRun']> = [
+      { reason: 'binary-missing', detail: 'no dep-guard binary on PATH' },
+      { reason: 'configured-command-missing', detail: 'no such command' },
+      { reason: 'gate-program-refused', detail: 'the program is in the pull request' },
+      { reason: 'version-skew', detail: '0.1.0 is not the pinned 0.2.0' },
+      { reason: 'version-unverified', detail: 'no version' },
+      { reason: 'gate-version-unsupported', detail: 'too old' },
+      { reason: 'trust-base-unverified', detail: 'no version' },
+      { reason: 'preparation-failed', detail: 'the base ref does not resolve' },
+      { reason: 'history-shallow', detail: 'shallow' },
+      { reason: 'spawn-failed', detail: 'spawnSync dep-guard EACCES' },
+      {
+        reason: 'timed-out',
+        detail: 'the version probe was stopped',
+        timedOut: {
+          step: 'version-probe',
+          limitSeconds: 5,
+          elapsedSeconds: 5,
+          limitSource: 'default',
+          signal: null,
+        },
+      },
+    ];
+    for (const couldNotRun of neverRan) {
+      const all = runs(result([ranAndFailed(couldNotRun, null)]));
+      expect(named(all, 'dep-guard')).toBeUndefined();
+      // The umbrella still carries the result about it.
+      expect(named(all, 'conductor')?.results.map((entry) => entry.ruleId)).toEqual([
+        'conductor/gate-failed',
+      ]);
+    }
+  });
+
+  it('decides the emptied-lockfile reasons by whether the head scan exited', () => {
+    const emptied = { reason: 'lockfile-emptied' as const, detail: 'emptied' };
+    expect(gateCheckRan({ couldNotRun: emptied, exitCode: 1 })).toBe(true);
+    expect(gateCheckRan({ couldNotRun: emptied, exitCode: null })).toBe(false);
+    const baseCheck = {
+      reason: 'timed-out' as const,
+      detail: 'stopped',
+      timedOut: {
+        step: 'base-check' as const,
+        limitSeconds: 1,
+        elapsedSeconds: 1,
+        limitSource: 'default' as const,
+        signal: null,
+      },
+    };
+    expect(gateCheckRan({ couldNotRun: baseCheck, exitCode: 1 })).toBe(true);
+    expect(gateCheckRan({ couldNotRun: baseCheck, exitCode: null })).toBe(false);
+    expect(gateCheckRan({ couldNotRun: null, exitCode: 0 })).toBe(true);
+  });
+
+  it('leaves the umbrella run unchanged: gate-failed and gate-missing stay results, and it is false', () => {
+    const missing = outcome({
+      role: 'secrets',
+      product: 'vault-guard',
+      productVersion: null,
+      exitCode: null,
+      couldNotRun: { reason: 'binary-missing', detail: 'no vault-guard binary on PATH' },
+      findings: [failedFinding('conductor/gate-missing')],
+    });
+    const all = runs(result([ranAndFailed({ reason: 'gate-error', detail: 'exited 2' }), missing]));
+    expect(all.map((run) => run.tool.driver.name)).toEqual(['dep-guard', 'conductor']);
+    const umbrella = named(all, 'conductor');
+    expect(umbrella?.results.map((entry) => entry.ruleId).sort()).toEqual([
+      'conductor/gate-failed',
+      'conductor/gate-missing',
+    ]);
+    expect(umbrella?.invocations?.[0].executionSuccessful).toBe(false);
+    // The gate's own did-not-complete notification is on the gate's run,
+    // never on the umbrella's.
+    expect(
+      (umbrella?.invocations?.[0].toolExecutionNotifications ?? []).map(
+        (entry: { descriptor: { id: string } }) => entry.descriptor.id
+      )
+    ).not.toContain('conductor/gate-did-not-complete');
   });
 });

@@ -3009,9 +3009,10 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
         ...(gateSaid === null ? {} : { gateSaid }),
       },
       // The child's own stderr goes with it. The text report prints it from
-      // the outcome, but a gate that could not run gets no SARIF run of its
-      // own, so this finding is the only place a published log can say what
-      // the gate actually complained about.
+      // the outcome; in SARIF the gate's own run says only that it did not
+      // complete and why in the umbrella's words, so this finding is the
+      // only place a published log can say what the gate actually
+      // complained about.
       findings: [normalizeFailedGate(gate.role, gate.product, detail, withRun.stderr)],
       run: EMPTY_RUN,
       diagnostics: [],

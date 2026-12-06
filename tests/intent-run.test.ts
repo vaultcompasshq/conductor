@@ -316,6 +316,11 @@ describe('a branch with no contract and no spec', () => {
     expect(advisory?.level).toBe('note');
     // And the gate that never ran gets no run of its own.
     expect(log.runs.map((entry) => entry.tool.driver.name)).not.toContain('intent-guard');
+    // Issue 104, third bullet: the skip is never recorded as a gate-blocked
+    // result (anchored to the policy file) while the text says skipped.
+    expect(log.runs.flatMap((entry) => entry.results.map((each) => each.ruleId))).not.toContain(
+      'intent-guard/gate-blocked'
+    );
   });
 
   it('is one line in the text report', () => {
