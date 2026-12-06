@@ -14,6 +14,34 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-06
+
+**A patch release that moves the default dependency gate to dep-guard 0.21.0
+(from 0.20.1) and the default secrets gate to vault-guard 1.13.6 (from
+1.13.5); both are security fixes.** dep-guard 0.21.0 fixes
+GHSA-259h-6jc3-q897: with `online: true`, dep-guard 0.20.1 and earlier could
+send a name the repository defines itself (a workspace package, a local
+Python project, a name on a private index) to a public registry. 0.21.0
+never sends such a name and reports it unchecked online instead. On a
+pull-request run, a name withheld only because of the change's own data now
+makes dep-guard exit 2, which conductor reports as could-not-run, and
+`onlineUnchecked: "note"` does not downgrade it; dep-guard's message says how
+to resolve it. Runs without `online: true` are unchanged. vault-guard 1.13.6
+finds private keys folded at narrow or uneven widths and connection strings
+with an empty user, which 1.13.5 missed, so a run on this release can report
+a finding the previous one did not; every private key 1.13.5 reported is
+still reported. intent-guard stays at 1.10.6. Nothing in conductor's own
+behaviour changes. `@vaultcompass/conductor` moves to 0.19.2 on npm and the
+`conductor-version` default moves in lockstep.
+
+On a pull request, the Action now refuses a `dep-guard-version` pin below
+0.21.0 or a `vault-guard-version` pin below 1.13.6, as it refuses any pin
+below the versions a tag ships; remove the pin or move it forward.
+
+### Changed
+
+- The Action's `dep-guard-version` default and tag constant move to 0.21.0, `vault-guard-version` to 1.13.6, and `conductor-version` to 0.19.2.
+
 ### Security
 
 - Development-only dependency overrides: cross-spawn moves to 7.1.2 (GHSA-ghv9-86vm-4v8m critical, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f high) and minimatch to 11.0.10 (GHSA-cf2h-pxjq-68xw high, two moderate). Neither is a runtime dependency of the published package. glob's moderate advisories, development-only under jest, are left for now.
