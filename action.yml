@@ -1627,6 +1627,33 @@ runs:
             fi
           fi
         fi
+        # SARIF WRITTEN, NOT UPLOADED (issue 104). This action never uploads
+        # the log itself; the caller's github/codeql-action/upload-sarif step
+        # does, and on a private repository with code scanning off nothing
+        # reads it. Said in the log and the summary so nobody assumes it was
+        # read. Only when the file is actually there and non-empty: a run
+        # that died before writing one has nothing to point at.
+        #
+        # The PATH IS AN INPUT, and on a pull_request event the workflow file
+        # comes from the pull request's own ref, so it is data: printed only
+        # when the whole of it is printable ASCII with no backtick and at
+        # most 200 bytes (the C locale above makes that a byte count), and
+        # replaced by a fixed phrase otherwise. The log line starts with
+        # "conductor:", so it can never start a workflow command.
+        if [ -s "$OUTPUT" ]; then
+          sarif_shape='^[ -~]+$'
+          sarif_log="the path in this step's sarif output"
+          sarif_summary="$sarif_log"
+          if [ "${#SARIF_PATH}" -le 200 ] && [[ "$SARIF_PATH" =~ $sarif_shape ]] && [[ "$SARIF_PATH" != *'`'* ]]; then
+            sarif_log="$SARIF_PATH"
+            sarif_summary="\`$SARIF_PATH\`"
+          fi
+          sarif_upload_hint='To read it in code scanning, add a github/codeql-action/upload-sarif step with if: always() after this one, as in the Quick start section of the conductor README.'
+          printf 'conductor: SARIF written to %s, not uploaded by this action. %s\n' "$sarif_log" "$sarif_upload_hint"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'SARIF written to %s, not uploaded by this action. %s\n\n' "$sarif_summary" "$sarif_upload_hint" >> "$GITHUB_STEP_SUMMARY"
+          fi
+        fi
         exit "$status"
 
     # OPT-IN, and OFF by an existing consumer's default. The README's own

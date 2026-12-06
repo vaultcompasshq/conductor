@@ -1469,10 +1469,11 @@ function osvOtherVerdicts(
 // -- the umbrella's own findings ------------------------------------------
 //
 // Every way a gate can fail to produce a usable result gets a finding here.
-// Not for symmetry: a gate that could not run is invisible in the SARIF log
-// otherwise, because a gate that never ran gets no SARIF run of its own, so
-// without one of these the published report would carry no trace of the
-// most important thing that happened.
+// Not for symmetry: a gate that never ran is invisible in the SARIF log
+// otherwise, because it gets no SARIF run of its own, and a gate that ran
+// and failed has only tool status on its run, which a code scanning UI does
+// not show as an alert. Without one of these the published report would
+// carry no alert for the most important thing that happened.
 
 export type GateProblemRule =
   | 'conductor/gate-missing'
@@ -1650,8 +1651,9 @@ export function summariseStderr(stderr: string | null | undefined): string | nul
  * The finding raised when a gate could not be run or did not complete.
  *
  * `stderr` is what the child printed, and it is carried here because this
- * finding is the ONLY place a published log can say why. A gate that could
- * not run gets no SARIF run of its own, so without this the log held
+ * finding is the ONLY place a published log can say why. A gate that never
+ * ran gets no SARIF run of its own, and the run of one that ran and failed
+ * carries only the umbrella's reason, so without this the log held
  * "the gate exited 2, which it uses for could not run" and nothing else,
  * while the text report beside it printed the gate's own line naming the
  * file and the reason. Found by running the umbrella against a repository

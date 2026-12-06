@@ -2833,6 +2833,10 @@ describe('action.yml: the verdict token from the gates step', () => {
     help?: 'format-only' | 'exits-1';
     /** What the run writes to the report path; undefined means it writes nothing. */
     body?: string;
+    /** What the run writes to the --output (SARIF) path; undefined means it writes nothing. */
+    sarif?: string;
+    /** The output input; 'conductor.sarif' when left out. */
+    output?: string;
     exit: number;
     /** A report already at the path before the run, which a run must not inherit. */
     stale?: string;
@@ -2861,6 +2865,10 @@ describe('action.yml: the verdict token from the gates step', () => {
     if (options.body !== undefined) {
       writeFileSync(bodyFile, options.body);
     }
+    const sarifFile = path.join(dir, 'sarif-body.txt');
+    if (options.sarif !== undefined) {
+      writeFileSync(sarifFile, options.sarif);
+    }
     if (options.stale !== undefined) {
       writeFileSync(textReport, options.stale);
     }
@@ -2885,6 +2893,9 @@ describe('action.yml: the verdict token from the gates step', () => {
         '  if [ "$prev" = "--text-report" ]; then',
         options.body === undefined ? '    :' : `    cat ${JSON.stringify(bodyFile)} > "$arg"`,
         '  fi',
+        '  if [ "$prev" = "--output" ]; then',
+        options.sarif === undefined ? '    :' : `    cat ${JSON.stringify(sarifFile)} > "$arg"`,
+        '  fi',
         '  prev="$arg"',
         'done',
         `exit ${options.exit}`,
@@ -2908,7 +2919,7 @@ describe('action.yml: the verdict token from the gates step', () => {
       TRUST_BASE: '',
       SPEC: '',
       STAGE: 'ci',
-      OUTPUT: 'conductor.sarif',
+      OUTPUT: options.output ?? 'conductor.sarif',
       WORKDIR: '.',
       ADVISORY: options.advisory ?? 'false',
       PREVIEW: options.preview ?? 'true',
@@ -3068,6 +3079,54 @@ describe('action.yml: the verdict token from the gates step', () => {
       expect([token, outputLines(run).includes('verdict=unknown')]).toEqual([token, true]);
       expect([token, existsSync(run.textReport)]).toEqual([token, false]);
     }
+  });
+
+  describe('SARIF written, not uploaded (issue 104)', () => {
+    const HINT =
+      'To read it in code scanning, add a github/codeql-action/upload-sarif step with if: always() ' +
+      'after this one, as in the Quick start section of the conductor README.';
+
+    it('says in the summary and the log that the SARIF was written and not uploaded', () => {
+      const run = runGatesForVerdict({
+        body: 'conductor 9.9.9\nverdict-token: pass\n',
+        sarif: '{"version":"2.1.0","runs":[]}',
+        exit: 0,
+      });
+      expect(run.status).toBe(0);
+      expect(run.summary).toBe(
+        `conductor verdict: pass\n\nSARIF written to \`conductor.sarif\`, not uploaded by this action. ${HINT}\n\n`
+      );
+      expect(run.stdout).toContain(`conductor: SARIF written to conductor.sarif, not uploaded by this action. ${HINT}`);
+    });
+
+    it('says it on a failed run too, and keeps the exit status', () => {
+      const run = runGatesForVerdict({
+        body: 'conductor 9.9.9\nverdict-token: could-not-run\n',
+        sarif: '{"version":"2.1.0","runs":[]}',
+        exit: 2,
+      });
+      expect(run.status).toBe(2);
+      expect(run.summary).toContain('SARIF written to `conductor.sarif`, not uploaded by this action.');
+    });
+
+    it('says nothing about SARIF when no log was written', () => {
+      const run = runGatesForVerdict({ body: 'conductor 9.9.9\nverdict-token: pass\n', exit: 0 });
+      expect(run.summary).not.toContain('SARIF');
+      expect(run.stdout).not.toContain('SARIF written');
+    });
+
+    it('does not copy an output path with unsafe characters into the summary', () => {
+      const run = runGatesForVerdict({
+        body: 'conductor 9.9.9\nverdict-token: pass\n',
+        sarif: '{"version":"2.1.0","runs":[]}',
+        output: 'a`b.sarif',
+        exit: 0,
+      });
+      expect(run.summary).toContain(
+        "SARIF written to the path in this step's sarif output, not uploaded by this action."
+      );
+      expect(run.summary).not.toContain('a`b');
+    });
   });
 
   it('works with no GITHUB_STEP_SUMMARY at all', () => {

@@ -25,6 +25,8 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 ### Changed
 
 - The README recipes pin conductor v0.19.2 by commit, and its sample reports show conductor 0.19.2 with dep-guard 0.21.0 and vault-guard 1.13.6.
+- **The SARIF run list changes (issue 104): a gate that ran and failed now has its own run.** Before, a gate that could not complete (exited with a code that is not a verdict, wrote no report, printed output that could not be read, or was stopped mid-scan at its time limit) and had no findings of its own got no run, and its failure was only a `conductor/gate-failed` or `conductor/gate-output-unparseable` result in the `conductor` run. It now also gets a run under its own tool name with `invocations[0].executionSuccessful: false` and a `conductor/gate-did-not-complete` tool execution notification (level error) carrying the reason. Every gate run now carries `invocations[0].executionSuccessful`, `true` when the gate ran and its output was read. A gate that never ran (not installed, its program refused, version skew, a shallow history, a failed preparation) still gets no run. The `conductor` run is unchanged: `conductor/gate-missing` and `conductor/gate-failed` stay results, and its `executionSuccessful` is still `false` whenever any gate could not run. A consumer that counted runs to count gates that completed should read `executionSuccessful` instead.
+- The Action's gates step now says "SARIF written to `<path>`, not uploaded by this action" in the job log and the step summary whenever it wrote a SARIF log, with one line on adding `github/codeql-action/upload-sarif` (issue 104). The Action has never uploaded the log itself; on a private repository with code scanning off nothing reads it.
 
 ## [0.19.2] - 2026-12-06
 

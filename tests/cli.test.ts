@@ -1416,7 +1416,7 @@ describe('sarif output, continued', () => {
     exitCode: 0,
   });
 
-  it('lists the two gates that ran alongside the umbrella run', () => {
+  it('lists every gate that ran alongside the umbrella run, the unreadable one marked unsuccessful', () => {
     const repo = repoWithPolicy();
     const bin = tempDir();
     stubGate(bin, 'dep-guard', { stdout: DRIFTED, exit: 0 });
@@ -1427,15 +1427,26 @@ describe('sarif output, continued', () => {
 
     expect(result.status).toBe(2);
     const log = JSON.parse(result.stdout) as {
-      runs: Array<{ tool: { driver: { name: string } } }>;
+      runs: Array<{
+        tool: { driver: { name: string } };
+        invocations?: Array<{ executionSuccessful: boolean }>;
+      }>;
     };
-    // The gate whose output could not be read produced no tool output, so it
-    // gets no run; the two that answered do, and the umbrella's own run
-    // carries what it has to say about the third.
+    // The gate whose output could not be read DID run, so since issue 104 it
+    // gets its own run marked executionSuccessful false; the two that
+    // answered are marked true, and the umbrella's own run still carries the
+    // could-not-run result about the first.
     expect(log.runs.map((run) => run.tool.driver.name)).toEqual([
+      'dep-guard',
       'vault-guard',
       'intent-guard',
       'conductor',
+    ]);
+    expect(log.runs.map((run) => run.invocations?.[0]?.executionSuccessful)).toEqual([
+      false,
+      true,
+      true,
+      false,
     ]);
   });
 });

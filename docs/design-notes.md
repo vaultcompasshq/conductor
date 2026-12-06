@@ -39,18 +39,26 @@ them.
 
 ### Why a deferred gate gets no SARIF run
 
-It gets no SARIF run of its own, for the same reason a gate that could not run
+It gets no SARIF run of its own, for the same reason a gate that never ran
 gets none: it produced no tool output, and an empty run named for that product
 would put its name on something it never did.
 
-That rule is written for a gate that never ran, and it currently also covers
-a gate that ran and failed. The SARIF-native shape for the second is its own
-run with `invocations[0].executionSuccessful: false`; that is not done yet,
-because it changes the run list of every log with a failing gate in it. What
-follows from leaving it is that `conductor/gate-failed` in the umbrella's run
-is the only place such a log can say anything about the failure, so that
-finding carries the failing gate's own stderr, trimmed, capped and truncated
-out loud rather than silently. It used to carry only "the gate exited 2,
+A gate that RAN AND FAILED is a different thing, and since 1.0 it gets its own
+run (issue 104): `invocations[0].executionSuccessful: false`, with a
+`conductor/gate-did-not-complete` tool execution notification giving the
+could-not-run reason. Every gate run carries `executionSuccessful`, `true`
+when the gate ran and its output was read. Which reasons count as "ran" is
+one table in `src/output-sarif.ts` (`CHECK_RAN`): the check was spawned and
+then exited with a code that is not a verdict, wrote no report, printed
+output that could not be read, or was stopped at its time limit. A missing
+binary, a refused program, a version skew, a shallow history or a failed
+preparation mean the check was never spawned, and those gates still get no
+run.
+
+The umbrella's `conductor/gate-failed` result is unchanged and still carries
+the failing gate's own stderr, trimmed, capped and truncated out loud rather
+than silently: the result is the alert a reviewer meets, and the gate's run
+is the tool status beside it. It used to carry only "the gate exited 2,
 which it uses for could not run", which a reader with the log and nothing
 else cannot act on: a dogfood run had dep-guard naming an unparseable
 lockfile in the text report and saying nothing in the log beside it.
@@ -73,7 +81,7 @@ gate blocked and was not enforced, on the same screen as the findings, so a
 green exit next to red findings is never a surprise. In SARIF that gate's
 own run carries `properties.enforced: false`, and the `conductor` run
 carries a `conductor/gate-not-enforced` notification as well, because a gate
-that could not run has no run of its own to hang the property on and that is
+that never ran has no run of its own to hang the property on and that is
 exactly the case worth saying out loud. That run's properties bag also
 carries the `stage` the gate ran at, so a log from a commit-stage run is
 distinguishable from a full one rather than looking like the same run with
@@ -337,6 +345,15 @@ where a gate's own units differ from SARIF's the key says so:
 beside the 1-based `startColumn` mapped from it. No location is invented:
 a finding with no known line gets no region, and a finding about a missing
 binary gets no location at all.
+
+**Every gate run says whether its execution succeeded.** Each gate's run
+carries `invocations[0].executionSuccessful`: `true` when the gate ran and
+its output was read, `false` when it ran and did not complete, with a
+`conductor/gate-did-not-complete` notification giving the reason. A gate that
+ran and failed gets that run even with no findings of its own; a gate that
+never ran gets none (see "Why a deferred gate gets no SARIF run" above). The
+`conductor` run's own `executionSuccessful` is `false` whenever any gate
+could not run, ran or not.
 
 **A statement about coverage or configuration is a notification, not a
 finding.** Three of the umbrella's own statements are about how much of the

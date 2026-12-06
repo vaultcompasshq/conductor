@@ -653,7 +653,18 @@ jobs:
 
 The job has `permissions: contents: read`. Add `pull-requests: write` only
 where the recipe posts a comment. `security-events: write` is there because
-the upload step publishes the SARIF log.
+the upload step publishes the SARIF log. The Action itself never uploads it:
+whenever it writes the log, the job's step summary and log say "SARIF
+written to `<path>`, not uploaded by this action", so on a repository with
+no upload step, or with code scanning off, nobody assumes it was read.
+
+In that log every gate's run carries `invocations[0].executionSuccessful`. A
+gate that ran and did not complete (it crashed, timed out mid-scan, or printed
+output that could not be read) has its own run with `executionSuccessful:
+false` and the reason as a tool execution notification; a gate that never
+ran (not installed, refused, the wrong version) has no run, and the
+`conductor` run's `conductor/gate-missing` or `conductor/gate-failed` result
+is the alert for both.
 
 The examples leave the trigger unnarrowed on purpose, so the job runs for a
 pull request into any branch. If you narrow it with a `branches:` filter,
