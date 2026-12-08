@@ -275,7 +275,8 @@ export interface IntentPreparation {
   /**
    * One plain sentence the report prints under the contract line, for an
    * input the person gave that this run did not use: --spec, when the base's
-   * frozen contract outranks it.
+   * frozen contract outranks it, or a spec chosen by a "Spec:" line or the
+   * branch name, when an accepted unfrozen draft outranks it (issue 174).
    */
   note?: string;
   /**
@@ -781,7 +782,7 @@ export function prepareIntent(options: IntentPrepareOptions): IntentPrepareResul
       reason: 'contract-waived',
       detail:
         'The pull request body waived the spec with a "Spec: none" line, so there was ' +
-        `nothing to import and no frozen ${NATIVE_CONTRACT_PATHS.join(' or ')} to fall ` +
+        `nothing to import and no ${contractWord(options)} ${NATIVE_CONTRACT_PATHS.join(' or ')} to fall ` +
         'back on.',
     };
   } else if (discovery.kind === 'none') {
@@ -801,14 +802,58 @@ export function prepareIntent(options: IntentPrepareOptions): IntentPrepareResul
     return noSpecChosen(
       branch,
       discovery.kind === 'none' ? discovery.selection : undefined,
-      `No frozen ${NATIVE_CONTRACT_PATHS.join(' or ')} and no spec under ${SPEC_DIR} matching ` +
+      `No ${contractWord(options)} ${NATIVE_CONTRACT_PATHS.join(' or ')} and no spec under ${SPEC_DIR} matching ` +
         `${branch === null ? 'this branch' : `branch "${branch}"`}. ` +
         'Name one with a "Spec: <path>" line in the pull request body, or pass --spec.',
       []
     );
   }
 
-  return finishPreparation(options, source, null, []);
+  // An accepted draft outranks a spec the pull request body named or the
+  // branch name matched, exactly as a frozen contract does, and the report
+  // says which spec was passed over (issue 174). `discovery` was already
+  // made above, so the line costs nothing.
+  const passedOver =
+    source.kind === 'native' &&
+    source.unfrozen === true &&
+    (discovery.kind === 'pr-body' || discovery.kind === 'convention')
+      ? passedOverSpecNote(discovery.spec, discovery.kind, source.path, null)
+      : undefined;
+  return finishPreparation(options, source, null, [], passedOver);
+}
+
+/**
+ * "frozen" on a run that only takes a frozen contract, "intent contract at"
+ * on one whose policy hands the gate --no-require-frozen: there an unfrozen
+ * file at a contract path would have been used too, so "no frozen" would
+ * describe a rule this run did not apply (issue 174).
+ */
+function contractWord(options: IntentPrepareOptions): string {
+  return options.draftAccepted === true ? 'intent contract at' : 'frozen';
+}
+
+/**
+ * The note for a spec this run would have imported had an accepted unfrozen
+ * draft not come first (issue 174). `ref` is the trust base the spec and the
+ * draft were both found on, or null on a run that read the working tree.
+ */
+function passedOverSpecNote(
+  spec: string,
+  how: 'pr-body' | 'convention',
+  draft: string,
+  ref: string | null
+): string {
+  const chosen =
+    how === 'convention'
+      ? 'matched to this branch by name'
+      : 'named by the "Spec:" line in the pull request body';
+  return ref === null
+    ? `the spec ${spec} (${chosen}) was not used: this repository has an unfrozen intent ` +
+        `contract (${draft}), and an unfrozen contract outranks a spec when the policy sets ` +
+        'require-frozen: false.'
+    : `the spec ${spec} on "${ref}" (${chosen}) was not used: "${ref}" has an unfrozen intent ` +
+        `contract (${draft}), and an unfrozen contract on the base outranks a spec when the ` +
+        'policy sets require-frozen: false.';
 }
 
 /**
@@ -1382,15 +1427,59 @@ function discoverSpecAtRef(
   return { kind: 'none', flagOnHead: null };
 }
 
-/** One line per file the head carries at a contract path the base has no frozen contract at. */
-function headContractProposals(repoRoot: string, ref: string): string[] {
+/**
+ * One line per file the head carries at a contract path the base has no
+ * contract this run would use at. With `draftAccepted`, which is the BASE
+ * policy's require-frozen: false, the line says what is true under that
+ * setting: the file governs pull requests as soon as it is on the base
+ * branch, frozen or not (issue 174).
+ */
+function headContractProposals(repoRoot: string, ref: string, draftAccepted: boolean): string[] {
   return NATIVE_CONTRACT_PATHS.filter(
     (relative) => readFileAtRef(repoRoot, 'HEAD', relative).kind !== 'absent'
-  ).map(
-    (relative) =>
-      `${relative} is in this pull request, and "${ref}" carries no frozen intent contract: it ` +
-      'is a proposal, and pull requests are judged against it once it is frozen on the base branch.'
+  ).map((relative) =>
+    draftAccepted
+      ? `${relative} is in this pull request, and "${ref}" carries no intent contract: it is a ` +
+        `proposal on this run, and because the policy on "${ref}" sets require-frozen: false, ` +
+        'pull requests are judged against it as soon as it is on the base branch, without ' +
+        'being frozen.'
+      : `${relative} is in this pull request, and "${ref}" carries no frozen intent contract: it ` +
+        'is a proposal, and pull requests are judged against it once it is frozen on the base branch.'
   );
+}
+
+/**
+ * The note for a spec on the trust base that an accepted unfrozen draft on
+ * the same ref was used instead of, or undefined (issue 174). The spec is
+ * looked for the way the run would have looked for it, from the base, with
+ * no --spec (that flag has its own note).
+ *
+ * It only ever adds a line to the report. The contract is already decided
+ * when this runs, so a lookup that fails, or throws, says nothing: it must
+ * not turn a run the gate can judge into could-not-run.
+ */
+function passedOverSpecAtBase(
+  options: IntentPrepareOptions,
+  trustBase: string,
+  draft: string
+): string | undefined {
+  try {
+    const eventPath = options.env.GITHUB_EVENT_PATH;
+    const atBase = discoverSpecAtRef(options.repoRoot, trustBase, {
+      prBody: eventPath === undefined ? null : prBodyFromEvent(eventPath),
+      branch: currentBranch(options.repoRoot, options.env),
+    });
+    return atBase.kind === 'found'
+      ? passedOverSpecNote(
+          atBase.spec,
+          atBase.match === undefined ? 'pr-body' : 'convention',
+          draft,
+          trustBase
+        )
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** One line per imported file (spec, plan) whose head copy differs from the base copy. */
@@ -1460,13 +1549,17 @@ function prepareAgainstTrustBase(options: IntentPrepareOptions, trustBase: strin
   if (baseContract.kind === 'frozen' || baseContract.kind === 'draft') {
     // Said in one line, so the person who passed --spec learns which
     // contract the report is about and why.
-    const which = baseContract.kind === 'frozen' ? 'frozen' : 'unfrozen';
+    const which = baseContract.kind === 'frozen' ? 'a frozen' : 'an unfrozen';
     const note =
-      options.spec === undefined
-        ? undefined
-        : `the spec named by --spec (${options.spec}) was not used: "${trustBase}" has a ${which} ` +
-          `intent contract (${baseContract.path}), and a ${which} contract on the base outranks --spec` +
-          (baseContract.kind === 'frozen' ? '.' : ' when the policy sets require-frozen: false.');
+      options.spec !== undefined
+        ? `the spec named by --spec (${options.spec}) was not used: "${trustBase}" has ${which} ` +
+          `intent contract (${baseContract.path}), and ${which} contract on the base outranks --spec` +
+          (baseContract.kind === 'frozen' ? '.' : ' when the policy sets require-frozen: false.')
+        : // With no --spec, a spec the base carries for this branch is what an
+          // accepted draft was used instead of, and the report names it too.
+          baseContract.kind === 'draft'
+          ? passedOverSpecAtBase(options, trustBase, baseContract.path)
+          : undefined;
     return finishPreparation(
       options,
       baseContract.kind === 'frozen'
@@ -1478,7 +1571,7 @@ function prepareAgainstTrustBase(options: IntentPrepareOptions, trustBase: strin
     );
   }
 
-  const proposals = headContractProposals(repoRoot, trustBase);
+  const proposals = headContractProposals(repoRoot, trustBase, options.draftAccepted === true);
   const eventPath = env.GITHUB_EVENT_PATH;
   const prBody = eventPath === undefined ? null : prBodyFromEvent(eventPath);
   const branch = currentBranch(repoRoot, env);
@@ -1497,7 +1590,7 @@ function prepareAgainstTrustBase(options: IntentPrepareOptions, trustBase: strin
       reason: 'contract-waived',
       detail:
         'The pull request body waived the spec with a "Spec: none" line, so there was nothing ' +
-        `to import, and "${trustBase}" carries no frozen ${NATIVE_CONTRACT_PATHS.join(' or ')} ` +
+        `to import, and "${trustBase}" carries no ${contractWord(options)} ${NATIVE_CONTRACT_PATHS.join(' or ')} ` +
         'to fall back on.',
       ...(proposals.length === 0 ? {} : { proposals }),
     };
@@ -1563,7 +1656,8 @@ function prepareAgainstTrustBase(options: IntentPrepareOptions, trustBase: strin
   return noSpecChosen(
     branch,
     atBase.selection,
-    `No contract on the base: "${trustBase}" has no frozen contract or spec for ` +
+    `No contract on the base: "${trustBase}" has no ` +
+      `${options.draftAccepted === true ? 'intent' : 'frozen'} contract or spec for ` +
       `${branch === null ? 'this branch' : `branch "${branch}"`}. See ` +
       'https://github.com/vaultcompasshq/conductor/blob/main/docs/intent-at-a-pull-request.md',
     proposals,

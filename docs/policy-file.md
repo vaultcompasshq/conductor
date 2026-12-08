@@ -106,11 +106,17 @@ negated form is not passed at all, since true is already that gate's
 default: `require-frozen: true` on the intent gate adds nothing to the
 command line, because intent-guard's `check` accepts `--no-require-frozen`
 and refuses `--require-frozen`. `require-frozen: false` also tells the
-umbrella that the gate scores an unfrozen draft: a committed but unfrozen
-intent contract is then handed to the gate rather than passed over, and
-the run reports what the gate said about it (see
+umbrella that the gate scores an unfrozen draft: an unfrozen intent
+contract is then handed to the gate rather than passed over, ahead of a
+spec the run would otherwise have imported, and the run reports what the
+gate said about it (see
 [intent at a pull request](./intent-at-a-pull-request.md), rule 2). On a
-pull-request run that is read from the base's policy, like every other key.
+pull-request run that is read from the base's policy, like every other key,
+and the draft is the file the base commit carries; on any other run it is
+the file in the working tree, committed or not. It fails closed: an empty
+or invalid draft on the base branch then fails every pull-request run,
+including the one that repairs it, until the draft is fixed or removed on
+the base branch directly (an administrator merge).
 The handful of flags the umbrella supplies itself (the
 JSON format flag, `--staged`, and the intent gate's `--project`) are
 rejected if you also set them, rather than being silently overridden. For

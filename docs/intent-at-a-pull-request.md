@@ -76,14 +76,37 @@ itself and needs an administrator to merge it.
 
    The one exception is the policy's: with `require-frozen: false` under the
    intent gate's `options`, the gate is run with `--no-require-frozen` and
-   scores a draft itself, so a committed but unfrozen contract at either
-   path is handed to it in a frozen contract's place, and the report shows
-   whatever the gate said about it, block included. A frozen contract still
-   comes first, and the contract line names the file as an unfrozen draft.
-   With `require-frozen` true or unset, a draft is passed over as above. On
-   a pull-request run both the key and the draft are read from the base: a
-   pull request that sets `require-frozen: false` on its own policy file, or
-   adds a draft, changes nothing for itself.
+   scores a draft itself, so an unfrozen contract at either path is handed
+   to it in a frozen contract's place, and the report shows whatever the
+   gate said about it, block included. A frozen contract still comes first,
+   and the contract line names the file as an unfrozen draft. With
+   `require-frozen` true or unset, a draft is passed over as above.
+
+   The draft takes the frozen contract's place in this list, so it is used
+   ahead of a spec that rule 3 or 4 would have chosen (and, on a
+   pull-request run, ahead of `--spec`). The report then says in a `note:`
+   line under the contract line which spec was not used, and such a run
+   always prints the full report.
+
+   What counts as a draft differs by run. On a run without `--trust-base`
+   it is whatever file is at the path in the working tree, committed or
+   not, gitignored or not, with a symbolic link followed; the umbrella
+   reads nothing in it. On a pull-request run both the key and the draft
+   are read from the base: the draft is the regular file the base commit
+   carries at the path (a symbolic link, a directory or a submodule there
+   is could-not-run, as for a frozen contract), and a pull request that
+   sets `require-frozen: false` on its own policy file, or adds a draft,
+   changes nothing for itself. A draft the pull request adds is reported as
+   a proposal, and with `require-frozen: false` on the base's policy the
+   line says that pull requests are judged against it as soon as it is on
+   the base branch, without being frozen.
+
+   This fails closed, and it can lock a repository out. With
+   `require-frozen: false`, a draft on the base branch that is empty or
+   that the gate cannot read as a contract fails every pull-request run,
+   including the pull request that repairs it, because that one is judged
+   against the base's copy too. The way out is to fix or remove the draft
+   on the base branch directly, which needs an administrator to merge it.
 
    The second path is the directory intent-guard used before 1.3.0, which
    renamed it because `.conductor` had become the name of a different product
