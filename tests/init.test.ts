@@ -973,7 +973,7 @@ describe('re-init over a managed hook somebody edited', () => {
 
     expect(result.ok).toBe(false);
     expect(result.conflicts[0].reason).toBe('changed-since-init');
-    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
   });
 });
 
@@ -1297,7 +1297,7 @@ describe('hook collisions', () => {
 
     expect(result.ok).toBe(false);
     expect(result.conflicts[0].reason).toBe('foreign-hook');
-    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
   });
 
   it('does not overwrite a foreign hook even with --adopt', () => {
@@ -1408,6 +1408,125 @@ describe('core.hooksPath', () => {
     expect(result.ok).toBe(false);
     expect(result.conflicts[0].reason).toBe('hooks-path-outside-repository');
     expect(existsSync(path.join(shared, 'pre-commit'))).toBe(false);
+  });
+});
+
+// Issue 206: a refused hook used to take the policy file down with it, so a
+// machine with a global core.hooksPath was two commands from done, and the
+// first of them printed "nothing was written".
+describe('a refused hook refuses only the hook (issue 206)', () => {
+  function repoWithOutsideHooksPath(): { repo: string; shared: string } {
+    const repo = gitRepo();
+    const shared = tempDir();
+    execFileSync('git', ['config', 'core.hooksPath', shared], { cwd: repo });
+    return { repo, shared };
+  }
+
+  it('writes the policy file and the manifest when core.hooksPath points outside the repository, and still refuses', () => {
+    const { repo, shared } = repoWithOutsideHooksPath();
+
+    const result = init(repo);
+
+    expect(result.ok).toBe(false);
+    expect(result.hookRefused).toBe(true);
+    expect(result.conflicts.map((conflict) => conflict.reason)).toEqual(['hooks-path-outside-repository']);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(true);
+    expect(existsSync(path.join(shared, 'pre-commit'))).toBe(false);
+    expect(existsSync(path.join(repo, '.git', 'hooks', 'pre-commit'))).toBe(false);
+  });
+
+  it('says what it wrote and what it refused, and never that nothing was written', () => {
+    const { repo, shared } = repoWithOutsideHooksPath();
+
+    const rendered = renderInitHuman(init(repo));
+
+    expect(rendered.split('\n')[0]).toBe(
+      'conductor init: wrote everything except the pre-commit hook, which was refused.'
+    );
+    expect(rendered).toMatch(/^ {2}wrote \.guardrails\.yaml \(create\)$/m);
+    expect(rendered).toMatch(/^ {2}wrote \.guardrails\/manifest\.json /m);
+    expect(rendered).toContain(`  refused ${shared} (hooks-path-outside-repository)`);
+    expect(rendered).toMatch(/git config core\.hooksPath \.git\/hooks/);
+    expect(rendered).not.toMatch(/nothing was written/i);
+    // The line a successful --hook run ends on describes a hook this run did
+    // not write.
+    expect(rendered).not.toMatch(/uses \.guardrails\.yaml from your working tree right away/);
+    expect(rendered.trimEnd().split('\n').pop()).toMatch(/^No pre-commit hook was written/);
+  });
+
+  it('is one command from done: the re-run after the fix writes the hook and leaves the policy file alone', () => {
+    const { repo } = repoWithOutsideHooksPath();
+    init(repo);
+    const policy = readFileSync(path.join(repo, POLICY_FILE_NAME), 'utf8');
+    execFileSync('git', ['config', 'core.hooksPath', '.git/hooks'], { cwd: repo });
+
+    const second = init(repo);
+
+    expect(second.ok).toBe(true);
+    expect(second.conflicts).toEqual([]);
+    expect(readFileSync(path.join(repo, POLICY_FILE_NAME), 'utf8')).toBe(policy);
+    expect(existsSync(path.join(repo, '.git', 'hooks', 'pre-commit'))).toBe(true);
+    // Both are in the manifest, so --revert removes both.
+    expect(revertInit({ cwd: repo, pathValue: '' }).ok).toBe(true);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, '.git', 'hooks', 'pre-commit'))).toBe(false);
+  });
+
+  it('reports the same split under --dry-run and writes nothing', () => {
+    const { repo } = repoWithOutsideHooksPath();
+
+    const result = init(repo, { dryRun: true });
+    const rendered = renderInitHuman(result);
+
+    expect(result.ok).toBe(false);
+    expect(rendered.split('\n')[0]).toBe(
+      'conductor init (dry run): would write everything except the pre-commit hook, which would be refused.'
+    );
+    expect(rendered).toMatch(/^ {2}would write \.guardrails\.yaml \(create\)$/m);
+    expect(rendered).toMatch(/^ {2}would refuse .* \(hooks-path-outside-repository\)$/m);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(false);
+  });
+
+  it('says there was nothing else to write when the policy file is already there', () => {
+    const { repo } = repoWithOutsideHooksPath();
+    init(repo);
+
+    const again = init(repo);
+    const rendered = renderInitHuman(again);
+
+    expect(again.ok).toBe(false);
+    expect(rendered.split('\n')[0]).toBe(
+      'conductor init: the pre-commit hook was refused; nothing else needed writing.'
+    );
+    expect(rendered).toMatch(/^ {2}skip \.guardrails\.yaml \(already present, left exactly as it is\)$/m);
+  });
+
+  it('leaves a foreign hook byte for byte and writes the policy file beside it', () => {
+    const repo = gitRepo();
+    const foreign = '#!/bin/sh\nmake lint\n';
+    mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+    writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), foreign);
+
+    const result = init(repo);
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts[0].reason).toBe('foreign-hook');
+    expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toBe(foreign);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
+    expect(renderInitHuman(result)).toMatch(/^ {2}refused .*\.git\/hooks\/pre-commit \(foreign-hook\)$/m);
+  });
+
+  it('still writes nothing when the refusal is not about the hook', () => {
+    const outside = tempDir();
+
+    const result = init(outside);
+
+    expect(result.ok).toBe(false);
+    expect(result.hookRefused).toBeUndefined();
+    expect(renderInitHuman(result).split('\n')[0]).toBe('conductor init: nothing was written.');
+    expect(existsSync(path.join(outside, POLICY_FILE_NAME))).toBe(false);
   });
 });
 
@@ -1725,7 +1844,7 @@ describe('other hook managers that install a generated hook', () => {
     // Untouched: that file is regenerated by its manager, so anything
     // written into it is lost on the next install anyway.
     expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toBe(content);
-    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
   });
 
   it.each([
@@ -1772,7 +1891,7 @@ describe('generated hooks captured from a real install', () => {
     expect(result.hookManager).toBe(manager);
     expect(result.conflicts[0].reason).toBe('generated-hook');
     expect(result.conflicts[0].guidance).toMatch(guidance);
-    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
   });
 
   it('recognises lefthook without the version stamp, which no live version writes', () => {
@@ -2164,9 +2283,9 @@ describe('hook managers that keep the hook text in package.json', () => {
       expect(result.conflicts[0].reason).toBe('managed-hooks');
       expect(result.conflicts[0].guidance).toMatch(named);
       expect(result.conflicts[0].guidance).toMatch(/package\.json/);
-      expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+      expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
       expect(existsSync(path.join(repo, '.git', 'hooks', 'pre-commit'))).toBe(false);
-      expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(false);
+      expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(true);
     }
   );
 
@@ -2178,7 +2297,7 @@ describe('hook managers that keep the hook text in package.json', () => {
     expect(result.ok).toBe(false);
     expect(result.conflicts[0].reason).toBe('managed-hooks');
     expect(existsSync(path.join(repo, '.git', 'hooks', 'pre-commit'))).toBe(false);
-    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
   });
 
   it.each(DECLARATIONS)('reports the %s refusal under --dry-run too', (_name, declaration) => {
@@ -2188,7 +2307,11 @@ describe('hook managers that keep the hook text in package.json', () => {
 
     expect(result.ok).toBe(false);
     expect(result.conflicts[0].reason).toBe('managed-hooks');
-    expect(result.actions).toEqual([]);
+    // Only the hook is refused: the policy file is still planned, and a dry
+    // run writes neither.
+    expect(result.actions.some((action) => action.path.endsWith('pre-commit'))).toBe(false);
+    expect(result.actions.some((action) => action.kind === 'write' && action.path === POLICY_FILE_NAME)).toBe(true);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
   });
 
   it.each([
@@ -2213,7 +2336,7 @@ describe('hook managers that keep the hook text in package.json', () => {
       expect(result.hookManager).toBe(manager);
       expect(result.conflicts[0].reason).toBe('managed-hooks');
       expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toBe(content);
-      expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+      expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
     }
   );
 
@@ -2280,7 +2403,7 @@ describe('hook managers that keep the hook text in package.json', () => {
     expect(result.ok).toBe(false);
     expect(result.conflicts[0].reason).toBe('managed-hooks');
     expect(result.hookManager).toBe('simple-git-hooks');
-    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
   });
 
   it('points a standalone-config repository at that file, not at package.json', () => {

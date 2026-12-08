@@ -2388,3 +2388,137 @@ describe('an unenforced gate that checked nothing (audit 2026-10-28, N5)', () =>
     expect(unenforcedIntent(true)).toMatch(/It found nothing to block on here/);
   });
 });
+
+// Issue 205: a pull request upgrading one package was blocked by advisories in
+// a package that upgrade pulled in, and the report named the fixed version
+// and no way to get there. The lines are built from what osv-scanner printed
+// and nothing else: the package, the lockfile and the fix. osv-scanner does
+// not say whether a package is direct or transitive, and the lines say so.
+describe('how to clear a blocking advisory that lists a fix (issue 205)', () => {
+  function osvText(options: { manifests?: string[]; blocked?: boolean; dropFix?: boolean } = {}): string {
+    const manifests = options.manifests ?? ['package-lock.json'];
+    const osv = normalizeOsvScanner(
+      fixture('osv-scanner-2.6.0-blocking.json'),
+      '2.6.0',
+      options.blocked ?? true,
+      ['/tmp/conductor-osv-fixture'],
+      ['package-lock.json']
+    );
+    // The capture is of a package-lock.json. The lockfile name is the one
+    // fact these lines read beyond the fix, so it is the one thing varied.
+    const findings = manifests.flatMap((manifest) =>
+      osv.findings.map((finding) => {
+        const { fixedVersion, ...rest } = finding.details;
+        return {
+          ...finding,
+          subject: finding.subject.kind === 'package' ? { ...finding.subject, manifest } : finding.subject,
+          details: options.dropFix === true ? rest : { ...rest, fixedVersion },
+        };
+      })
+    );
+    return renderText(
+      result(
+        [
+          outcome({
+            role: 'vulnerabilities',
+            product: 'osv-scanner',
+            productVersion: '2.6.0',
+            stage: 'ci',
+            findings,
+            run: osv.run,
+          }),
+        ],
+        1
+      )
+    );
+  }
+
+  it('says how to clear a blocking advisory, once per section and under the findings', () => {
+    const text = osvText();
+    const lines = text.split('\n');
+    const at = lines.indexOf(
+      '  to clear a blocking advisory that lists a fix: move the package to its "fix" version or later.'
+    );
+
+    expect(at).toBeGreaterThan(-1);
+    expect(text.match(/to clear a blocking advisory/g)).toHaveLength(1);
+    expect(at).toBeGreaterThan(lines.findIndex((line) => line.includes('osv-scanner/GHSA-35jh-r3h4-6jhm')));
+    expect(at).toBeLessThan(lines.findIndex((line) => line.startsWith('  threshold any')));
+  });
+
+  it('says osv-scanner does not report direct or transitive, rather than guessing', () => {
+    const text = osvText();
+
+    expect(text).toContain(
+      '    osv-scanner names the package and the lockfile. It does not say whether your own manifest names the\n' +
+        '    package or which dependency brings it in, so this report cannot either; "npm explain <package>" shows it.'
+    );
+    expect(text).not.toMatch(/ > lodash/);
+  });
+
+  it('names the direct route, the transitive route with the npm override field, and the ignore route with its cost', () => {
+    const text = osvText();
+
+    expect(text).toContain('    - your manifest names it: raise the version there and update the lockfile.');
+    expect(text).toContain(
+      '    - another package brings it in (a transitive dependency): upgrade that package to a release that takes\n' +
+        '      the fixed version, or pin the fixed version yourself with "overrides" in package.json (npm).'
+    );
+    expect(text).toContain(
+      '    - neither can be done yet: an [[IgnoredVulns]] entry in osv-scanner.toml with a reason and an ignoreUntil\n' +
+        '      date. The cost: the advisory stops blocking while the vulnerable version stays installed, and a pull\n' +
+        "      request is judged by the base branch's osv-scanner.toml, so the entry counts once it is merged there."
+    );
+  });
+
+  it.each([
+    ['npm-shrinkwrap.json', '"overrides" in package.json (npm)', '"npm explain <package>"'],
+    [
+      'pnpm-lock.yaml',
+      '"overrides" in pnpm-workspace.yaml or "pnpm.overrides" in package.json, whichever your pnpm version reads (pnpm)',
+      '"pnpm why <package>"',
+    ],
+    ['yarn.lock', '"resolutions" in package.json (yarn)', '"yarn why <package>"'],
+    ['bun.lock', '"overrides" in package.json (bun)', "your package manager's dependency tree"],
+  ])('names the override field for the package manager that wrote %s', (manifest, field, why) => {
+    const text = osvText({ manifests: [manifest] });
+
+    expect(text).toContain(`pin the fixed version yourself with ${field}.`);
+    expect(text).toContain(`so this report cannot either; ${why} shows it.`);
+  });
+
+  it('reads the lockfile name, not its directory', () => {
+    expect(osvText({ manifests: ['apps/web/yarn.lock'] })).toContain('"resolutions" in package.json (yarn)');
+  });
+
+  it('names no field for a lockfile whose override mechanism it does not know', () => {
+    const text = osvText({ manifests: ['Cargo.lock'] });
+
+    expect(text).toContain("pin the fixed version yourself with your package manager's own override mechanism.");
+    expect(text).not.toContain('package.json');
+  });
+
+  it('names each package manager once when the blocking advisories span lockfiles', () => {
+    const text = osvText({ manifests: ['package-lock.json', 'web/package-lock.json', 'yarn.lock', 'Cargo.lock'] });
+
+    expect(text).toContain(
+      'with "overrides" in package.json (npm), "resolutions" in package.json (yarn), or your package ' +
+        "manager's own override mechanism."
+    );
+    expect(text).toContain('; "npm explain <package>" or "yarn why <package>" shows it.');
+  });
+
+  it('says nothing when no advisory blocks', () => {
+    expect(osvText({ blocked: false })).not.toMatch(/to clear a blocking advisory/);
+  });
+
+  it('says nothing when no blocking advisory lists a fix', () => {
+    expect(osvText({ dropFix: true })).not.toMatch(/to clear a blocking advisory/);
+  });
+
+  it('says nothing under another gate', () => {
+    const text = renderText(result([outcome({ findings: depGuard.findings, run: depGuard.run })], 1));
+
+    expect(text).not.toMatch(/to clear a blocking advisory/);
+  });
+});

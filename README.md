@@ -40,9 +40,14 @@ write it with one pre-commit hook:
 
 ```sh
 npm install -g @vaultcompass/conductor @vaultcompass/dep-guard @vaultcompass/vault-guard @vaultcompass/intent-guard
-conductor init --dry-run   # prints every file it would write, writes nothing
-conductor init --hook      # writes .guardrails.yaml and one pre-commit hook
+conductor init --hook --dry-run   # prints every file it would write, writes nothing
+conductor init --hook             # writes .guardrails.yaml and one pre-commit hook
 ```
+
+If init refuses the hook (a `core.hooksPath` that points outside the
+repository, or a hook another tool owns), it still writes `.guardrails.yaml`,
+says what it wrote and what it refused, and exits 2; the dry run shows the
+same refusal first.
 
 The hook runs every enabled gate on each commit and, when the commit is
 clean, prints one summary line, plus one status line per gate on stderr.
@@ -101,6 +106,12 @@ exists to catch it. The first pull request under a new policy cannot be judged
 by that policy: into the default branch it is reported as a proposal, exit 0
 with nothing enforced, so read the careful path below before you make the
 check required.
+
+The first pull request that adds this workflow also gets one comment per tool
+in the SARIF log from GitHub's `github-advanced-security` bot, each saying
+code scanning has recently been set up: five identical comments when all five
+gates run, because the log carries one run per gate. They are GitHub's, not
+conductor's, they are harmless, and they appear once.
 
 What each trigger runs. A pull request runs every gate at stage `ci`, and the
 history scan reads only that pull request's own range, so a pull request is
