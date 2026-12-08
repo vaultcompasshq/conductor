@@ -22,6 +22,8 @@
 // CI logs, and in pasted issue reports, and the plainest thing that works
 // everywhere is worth more here than a nicer-looking terminal.
 
+import path from 'node:path';
+
 import { type Finding, compareFindings } from './envelope.js';
 import { EXIT_BLOCKED, EXIT_COULD_NOT_RUN, gateExitBlocks } from './exit-codes.js';
 import { existingFindingsLines } from './existing-findings.js';
@@ -119,6 +121,79 @@ function osvSubject(entry: Finding[]): string {
   const dev = entry.filter(isDev).length;
   const devLabel = dev === 0 ? '' : dev === entry.length ? '  dev' : `  dev in ${dev} of ${entry.length}`;
   return `${name}@${installed} ${where}  ${fixed}${devLabel}`;
+}
+
+/**
+ * Where a pinned version of a transitive package goes, and the command that
+ * shows what brings a package in, by the NAME of the lockfile osv-scanner
+ * found the advisory through. The name is the only thing read: a lockfile
+ * says which package manager wrote it, and nothing here opens one.
+ */
+const OVERRIDE_ROUTES: Readonly<Record<string, { field: string; why?: string }>> = {
+  'package-lock.json': { field: '"overrides" in package.json (npm)', why: '"npm explain <package>"' },
+  'npm-shrinkwrap.json': { field: '"overrides" in package.json (npm)', why: '"npm explain <package>"' },
+  'pnpm-lock.yaml': {
+    field:
+      '"overrides" in pnpm-workspace.yaml or "pnpm.overrides" in package.json, whichever your pnpm version reads (pnpm)',
+    why: '"pnpm why <package>"',
+  },
+  'yarn.lock': { field: '"resolutions" in package.json (yarn)', why: '"yarn why <package>"' },
+  'bun.lock': { field: '"overrides" in package.json (bun)' },
+  'bun.lockb': { field: '"overrides" in package.json (bun)' },
+};
+
+function orList(items: string[]): string {
+  return items.length <= 2 ? items.join(' or ') : `${items.slice(0, -1).join(', ')}, or ${items[items.length - 1]}`;
+}
+
+/**
+ * How to clear a blocking advisory that lists a fix (issue 205), once per
+ * section: a pull request that upgraded one package was blocked by
+ * advisories in a package the upgrade pulled in, and the report named the
+ * fixed version and no way to reach it.
+ *
+ * Built from what osv-scanner printed and nothing else: that an advisory
+ * blocks, that it lists a fix, and the lockfile it was found through.
+ * osv-scanner's JSON carries no dependency path and no direct-or-transitive
+ * mark, and the umbrella resolves no dependency graph, so the lines give both
+ * routes and say which fact is missing rather than guess which applies.
+ * Words only: nothing here is read by a count, SARIF or the exit code.
+ */
+function clearingLines(gate: GateOutcome): string[] {
+  if (gate.product !== 'osv-scanner') {
+    return [];
+  }
+  const manifests = new Set<string>();
+  for (const finding of gate.findings) {
+    if (finding.blocking && typeof finding.details.fixedVersion === 'string' && finding.subject.kind === 'package') {
+      manifests.add(path.posix.basename(finding.subject.manifest));
+    }
+  }
+  if (manifests.size === 0) {
+    return [];
+  }
+  // hasOwn, because the name is the pull request's: "constructor" is a key
+  // every object answers to.
+  const routes = [...manifests]
+    .sort()
+    .map((manifest) => (Object.hasOwn(OVERRIDE_ROUTES, manifest) ? OVERRIDE_ROUTES[manifest] : undefined));
+  const fields = [...new Set(routes.flatMap((route) => (route === undefined ? [] : [route.field])))];
+  if (routes.some((route) => route === undefined)) {
+    fields.push("your package manager's own override mechanism");
+  }
+  const whys = [...new Set(routes.flatMap((route) => (route?.why === undefined ? [] : [route.why])))];
+  const why = whys.length === 0 ? "your package manager's dependency tree" : orList(whys);
+  return [
+    '  to clear a blocking advisory that lists a fix: move the package to its "fix" version or later.',
+    '    osv-scanner names the package and the lockfile. It does not say whether your own manifest names the',
+    `    package or which dependency brings it in, so this report cannot either; ${why} shows it.`,
+    '    - your manifest names it: raise the version there and update the lockfile.',
+    '    - another package brings it in (a transitive dependency): upgrade that package to a release that takes',
+    `      the fixed version, or pin the fixed version yourself with ${orList(fields)}.`,
+    '    - neither can be done yet: an [[IgnoredVulns]] entry in osv-scanner.toml with a reason and an ignoreUntil',
+    '      date. The cost: the advisory stops blocking while the vulnerable version stays installed, and a pull',
+    "      request is judged by the base branch's osv-scanner.toml, so the entry counts once it is merged there.",
+  ];
 }
 
 function shortCommit(value: unknown): string | null {
@@ -440,6 +515,12 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
       `  ${hidden} more finding(s) in this gate, not shown here: re-run with --verbose, or read the ` +
         'SARIF report (--format sarif). They count toward everything on this report.'
     );
+  }
+  // Under the findings it is about and above the gate's own run facts. Read
+  // from every finding, not only the ones shown: the cap hides lines, never
+  // what the section is about.
+  if (gate.couldNotRun === null) {
+    lines.push(...clearingLines(gate));
   }
 
   if (gate.couldNotRun === null) {
