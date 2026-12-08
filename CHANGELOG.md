@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Changed
+
+- The README recipes and the adopter runbook pin the Action at v1.0.0 by commit (f84527160ff9ae193dc8225893ce5fb4f1ff0e40).
+
 ## [1.0.0] - 2026-12-08
 
 **The first 1.x release.** The version moves from 0.19.2 to 1.0.0. This
