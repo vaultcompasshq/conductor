@@ -1300,6 +1300,24 @@ describe('hook collisions', () => {
     expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
   });
 
+  // Audit 2026-12-08, L3. Three refusals told the reader to wire
+  // "conductor run --staged" with no stage, which runs every stage at commit
+  // time, the intent gate included: what the generated hook is written not to do.
+  it('tells the reader of every hook refusal to run the commit stage, as the generated hook does', () => {
+    const guidanceFor = (content: string): string => {
+      const repo = gitRepo();
+      mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+      writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), content);
+      return init(repo).conflicts[0].guidance;
+    };
+
+    for (const content of ['#!/bin/sh\nmake lint\n', LEFTHOOK_GENERATED, PRE_COMMIT_FRAMEWORK_GENERATED]) {
+      const guidance = guidanceFor(content);
+      expect(guidance).toContain('conductor run --staged --stage commit');
+      expect(guidance.replace(/conductor run --staged --stage commit/g, '')).not.toContain('conductor run --staged');
+    }
+  });
+
   it('does not overwrite a foreign hook even with --adopt', () => {
     const repo = gitRepo();
     mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
@@ -2138,13 +2156,87 @@ describe('what the generated hook says about each exit code', () => {
 
   it('does not promise a report above that a crash never printed', () => {
     // The stub here exits non-zero having printed nothing at all, which is
-    // what exit 127 or a crashed umbrella looks like from the hook. Telling
-    // somebody to read a report that is not there sends them looking for
-    // output that was never written.
+    // what a crashed umbrella looks like from the hook. Telling somebody to
+    // read a report that is not there sends them looking for output that was
+    // never written.
     const output = hookOutput(2);
 
     expect(output).toMatch(/If there is a report above/);
     expect(output).not.toMatch(/The report above names/);
+  });
+
+  // Audit 2026-12-08, L4. A conductor that is on PATH and cannot start (its
+  // interpreter is missing, or it cannot be executed) used to take the exit 2
+  // line, "a gate could not run", though no gate was involved.
+  it.each([126, 127])('says conductor itself could not start on exit %d, and never that a gate could not run', (code) => {
+    const lines = hookOutput(code).trim().split('\n');
+    const last = lines[lines.length - 1] ?? '';
+
+    expect(last).toMatch(/^conductor: conductor itself could not start/);
+    expect(last).toContain(`exit status ${code}`);
+    expect(last).toMatch(/NOTHING was checked/);
+    expect(last).toMatch(/node is not on the PATH of the shell that runs git/);
+    expect(last).toMatch(/conductor init --revert/);
+    expect(last).not.toMatch(/a gate could not run/);
+    expect(last).not.toMatch(/blocked/);
+    expect(last).not.toMatch(/no-verify/);
+  });
+
+  it('keeps the gate-could-not-run line for exit 2 and for any other non-zero status', () => {
+    for (const code of [2, 3, 125, 128, 130]) {
+      const output = hookOutput(code);
+      expect([code, /conductor: a gate could not run/.test(output)]).toEqual([code, true]);
+      expect([code, /could not start/.test(output)]).toEqual([code, false]);
+    }
+  });
+
+  /**
+   * A conductor that is on PATH and whose interpreter is not: the shape of a
+   * global install seen from a shell with a stripped PATH. The stub names an
+   * interpreter no machine has instead of node, so the case does not depend
+   * on where the machine running this suite keeps node; what the shell does
+   * with a missing interpreter is the same either way (env exits 127).
+   */
+  function conductorWithoutItsInterpreter(): string {
+    const bin = shimDirWithGit();
+    shim(bin, 'conductor', '#!/usr/bin/env conductor-test-interpreter-that-is-not-installed\nprocess.exit(0);\n');
+    return bin;
+  }
+
+  it('blocks a real commit when conductor is on PATH and its interpreter is not, and says conductor could not start', () => {
+    const repo = gitRepo();
+    init(repo);
+    writeFileSync(path.join(repo, 'change.txt'), 'staged\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' });
+
+    const commit = spawnSync(GIT, ['commit', '-m', 'conductor cannot start'], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: childEnv(pathLedBy(conductorWithoutItsInterpreter())),
+    });
+
+    expect(commit.status).not.toBe(0);
+    expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' })).toBe(before);
+    const lines = commit.stderr.trim().split('\n');
+    expect(lines[lines.length - 1]).toMatch(/^conductor: conductor itself could not start \(exit status 127\), so NOTHING was checked/);
+    expect(commit.stderr).not.toMatch(/a gate could not run/);
+    expect(commit.stderr).not.toMatch(/command not found, so this commit/);
+  });
+
+  it('passes that status through, and says the same under sh -e, as husky runs the hook', () => {
+    const repo = gitRepo();
+    init(repo);
+    const env = childEnv(pathLedBy(conductorWithoutItsInterpreter()));
+    const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
+
+    const direct = spawnSync(hook, [], { cwd: repo, encoding: 'utf8', env });
+    expect(direct.status).toBe(127);
+    expect(direct.stderr).toMatch(/conductor: conductor itself could not start \(exit status 127\)/);
+
+    const strict = spawnSync('/bin/sh', ['-e', hook], { cwd: repo, encoding: 'utf8', env });
+    expect(strict.status).toBe(127);
+    expect(strict.stderr).toMatch(/conductor: conductor itself could not start \(exit status 127\)/);
   });
 
   it('advertises no bypass, in any branch of the hook it writes', () => {

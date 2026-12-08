@@ -134,8 +134,8 @@ Two more arrived in 0.2.3, both about the intent gate's state directory,
 and both belong here rather than only in their own sections because this
 list is supposed to be the whole of it:
 
-1. THE CANONICAL-FIRST ORDER OF `NATIVE_CONTRACT_PATHS` IS PINNED ONLY AS
-   A DECLARATION, AND NO TEST PINS WHAT IT DECIDES. For a frozen contract
+1. THE CANONICAL-FIRST ORDER OF `NATIVE_CONTRACT_PATHS` IS PINNED AS A
+   DECLARATION, AND WHAT IT DECIDES IS PINNED FOR A DRAFT ONLY. For a frozen contract
    inside a prepared run it decides nothing: the conflict rule refuses
    every working tree that could hold both, so `frozenNativeContracts`
    never returns more than one there and only `[0]` is read, and
@@ -148,9 +148,12 @@ list is supposed to be the whole of it:
    (its `draft === null` guard), where the conflict rule, which reads the
    working tree, says nothing about the base commit. In both, a draft at
    each path means the canonical one is the one named and handed over.
-   One test pins the declaration, and none builds a repository with a
-   draft at both paths, so reversing the pair still turns only that one
-   assertion red.
+   One test pins the declaration, and since the 2026-12-08 audit (L6) one
+   builds a repository with a draft at both paths and reads which was
+   named, on a run with no preparation and on a trust-base run:
+   tests/intent-run.test.ts ("names and hands over the canonical draft when a draft sits at both contract paths").
+   Reversing the pair should turn it red on both halves; that is by
+   reading the two functions, the mutation has not been run.
 2. THE IMPORT-AND-FREEZE CHAIN IS NEVER DRIVEN AGAINST A REAL
    INTENT-GUARD. Every test of it uses `stubIntentGuard`, and the dogfood
    suite exercises only the native flow: it passes neither `--base` nor
@@ -361,6 +364,43 @@ still holds for a repository with nothing frozen yet; it stops applying once
 a contract IS frozen, because enforcement being off at that point is what let
 a frozen contract's protected paths produce findings that never failed the
 check on the public demo repository.
+
+THE EXCEPTION: WHAT CONDUCTOR REFUSES BEFORE A GATE HAS JUDGED ANYTHING IS
+EXIT 2 WHATEVER `enforce` SAYS (issue 219, audit 2026-12-08 L1).
+`enforce: false` is a decision about what a gate's findings are worth, and
+in these outcomes the gate produced none, so the outcome is built with
+`enforce` true and reaches the exit code like any enforced could-not-run.
+On a run with a trust base: a refused gate program
+(src/gate-runner.ts#gateProgramRefused, tests/cli.test.ts ("is exit 2 even when the policy says that gate is not enforced") and
+tests/intent-run.test.ts ("enforces that refusal even where the policy switched the gate off")); a shallow checkout for a
+gate that reads history (tests/gate-runner.test.ts ("is could-not-run and ENFORCED under a trust base, naming fetch-depth: 0, without spawning gitleaks"),
+with tests/gate-runner.test.ts ("is could-not-run on a local run too, keeping the policy enforce value") for the local half); a git
+older than the history gate's floor (tests/gate-runner.test.ts ("is a named could-not-run, enforced, when git is older than 2.31, and gitleaks is never spawned"));
+a gate whose version could not be read or is below its pull-request-mode
+minimum (`trust-base-unverified`, `gate-version-unsupported`,
+tests/gate-runner.test.ts ("enforces that refusal whatever the policy says, as a refused program is") for the first; the second is asserted
+by the per-product cases just above that test, whose titles are built from
+the product name and so are not cited here); an intent gate that
+could not be prepared, or whose preparation or version probe timed out
+(src/run.ts#runAll, tests/intent-run.test.ts ("is enforced under a trust base, whatever the policy says"),
+tests/gate-runner-timeout.test.ts ("is enforced on a trust-base run under enforce: false, and is not trust-base-unverified"));
+and a refused trust base, where every enabled gate is could-not-run
+(src/run.ts#refusedTrustBase, tests/run.test.ts ("exits 2 even when the head policy says every gate is unenforced")).
+Under the Action's version pin, on every trigger: `version-skew`,
+`version-unverified` and a version probe that timed out
+(tests/gate-runner.test.ts ("is enforced even when the policy says enforce: false"),
+tests/gate-runner.test.ts ("enforces a version probe that timed out under the signal, whatever the policy says"),
+tests/cli.test.ts ("exits 2 for a skew even when the policy says enforce: false, and even with --advisory")).
+The intent gate's change-channel refusal under a trust base
+(`preparation-failed`, a change set the gate's version has no way to be
+handed) is forced the same way in src/gate-runner.ts#runGateInner; this
+paragraph cites no test for that one. A gate that ran and failed, or timed
+out mid-scan, is not on this list: it keeps the policy's `enforce`.
+Three adopter pages used to say flatly that an unenforced gate that could
+not run never makes the run exit 2; docs/policy-file.md (the `enforce`
+paragraph) now carries the list, and docs/commands.md,
+docs/intent-at-a-pull-request.md, docs/limits.md and
+docs/adopter-runbook.md say the exception where they say the rule.
 
 The rule that makes it safe is that nothing reads a gate's output and
 decides on its own judgment to ignore it. The umbrella reads a line
@@ -1886,8 +1926,13 @@ site since the 2026-10-28 audit (N2: removing all three escapes below kept
 every test green), by tests/output-text.test.ts ("escapes a bidi override in
 the manifest of a dep-guard package finding", "escapes a bidi override in
 the lockfile of a single osv-scanner entry", "escapes a bidi override in the
-verbose lockfile list of a grouped osv-scanner entry"). Only paths: a primary gate message or
-stderr excerpt that quotes a path keeps its characters, a known limit, and
+verbose lockfile list of a grouped osv-scanner entry"). A package name is
+escaped the same way since the 2026-12-08 audit (M1), pinned by
+tests/output-text.test.ts ("escapes a package name as it escapes a path, so a line feed in one is visible").
+Only paths and package names: a primary gate message or
+stderr excerpt that quotes a path keeps its characters other than control
+characters and line separators (those become a space on every line of the
+report, see "The head block" below), a known limit, and
 SARIF keeps the real path because code scanning has to find the file.
 Pinned by tests/output-text.test.ts ("escapes head-chosen bidi and other
 non-ASCII characters in the preview block and log lines (audit 2026-10-27,
@@ -3192,7 +3237,28 @@ There is one message per code and not one message for both
 (src/init.ts#HOOK), because calling exit 2 a blocked commit describes a
 decision nobody made.
 
-Neither message mentions a bypass flag, in any branch. Every gate already
+A CONDUCTOR THAT COULD NOT START IS NOT A GATE THAT COULD NOT RUN (audit
+2026-12-08, L4). The shell reports a command it found and could not start
+with 127 (its interpreter is missing: `env: node: No such file or
+directory`, the usual shape of a global install seen from a shell with a
+stripped PATH) or 126 (it cannot be executed). conductor itself exits with
+neither. The hook used to give both the exit 2 line, "a gate could not
+run", though no gate was involved. It now has a third line for those two
+statuses: conductor itself could not start, nothing was checked, no gate is
+at fault, put node on the PATH of the shell that runs git or run
+`conductor init --revert`. The status is still passed through and the
+commit is still blocked. Every other non-zero status keeps the exit 2 line.
+The "command not found" branch above it is unchanged: it fires when no
+`conductor` is on PATH at all. Pinned by tests/init.test.ts ("says conductor itself could not start on exit %d, and never that a gate could not run",
+"keeps the gate-could-not-run line for exit 2 and for any other non-zero status",
+"blocks a real commit when conductor is on PATH and its interpreter is not, and says conductor could not start" and
+"passes that status through, and says the same under sh -e, as husky runs the hook").
+A hook an older init wrote keeps running as it was written, with the old
+line; re-running `conductor init --hook` replaces it when it is byte for
+byte what the manifest recorded, and `--revert` removes it either way (the
+digest ladder under "Re-running init over a hook conductor itself wrote").
+
+No message mentions a bypass flag, in any branch. Every gate already
 has a recorded, reviewable, scoped escape: an allow entry, an ignore path,
 a baseline, or `enforce: false`. A bypass skips every gate invisibly,
 including the ones that would have caught something unrelated to the
@@ -3210,6 +3276,14 @@ enabled gate", when it runs the commit stage, so a gate whose stage is
 The README said it correctly in its stages section and incorrectly in its
 opening summary. All three now say the commit stage
 (src/cli.ts#buildProgram, src/init-hook-detect.ts#gateHookGuidance, docs/policy-file.md, the `stage` paragraph).
+The 2026-12-08 audit found the README's quick start still saying "every
+enabled gate" (L2; this paragraph had recorded it as fixed), and three
+refusals telling the reader to wire `conductor run --staged` with no stage
+(L3): the foreign-hook guidance (src/init-hook-detect.ts#foreignGuidance)
+and both branches of src/init-hook-detect.ts#generatedHookGuidance. The
+README now says the commit stage there too, and all three strings say
+`conductor run --staged --stage commit`, pinned by tests/init.test.ts ("tells the reader of every hook refusal to run the commit stage, as the generated hook does").
+Nothing checks the README's prose.
 
 The hook is written with the executable bit set after the write rather
 than through the write's mode option, because an existing file keeps its
@@ -3904,8 +3978,8 @@ require-frozen %s"). The other spelling of the key and the pre-1.3 path
 behave the same: tests/intent-run.test.ts ("accepts the no-require-frozen:
 true spelling of the key, on both paths" and "hands over a draft at the
 pre-1.3 path, and both reports call it an unfrozen draft"). The working-tree
-half of what counts (an untracked file, a symbolic link) has no test of its
-own.
+half of what counts (an untracked file, a symbolic link) is pinned on a
+`--base` run by tests/intent-run.test.ts ("counts an untracked draft, and a symbolic link to one, on a run without a trust base").
 
 THE ACCEPTED DRAFT OUTRANKS A SPEC, AS A FROZEN CONTRACT DOES, AND THE REPORT
 SAYS SO. The draft takes the frozen contract's place in the order, so a spec
@@ -3925,7 +3999,10 @@ the spec was passed over", "says the same of a spec the pull request body
 names", "uses the base draft ahead of a spec on the base on a --trust-base
 run, and says the spec was passed over" and "says --spec was not used when
 the base draft outranks it, with the article right"). The failing lookup
-has no test of its own.
+has no test of its own: a "Spec:" line naming a file the base does not
+carry does not make it fail (the branch-name match still answers, tried on
+2026-12-08), and nothing else a test can put in a repository fails this
+lookup without failing the run before it.
 
 A pull request that edits or deletes the base's draft is still judged
 against the base's copy, and the umbrella adds no proposal line of its own:
@@ -3948,7 +4025,10 @@ handed to the gate on every trust-base run, the repairing pull request's
 included, since that run reads the base's copy too. The way out is to fix or
 remove the draft on the base branch directly, an administrator merge. It is
 documented in docs/intent-at-a-pull-request.md and docs/policy-file.md, and
-nothing in this repository runs a real gate against such a draft.
+nothing in this repository runs a real gate against such a draft. The
+2026-12-08 audit ran intent-guard 1.10.6 against an empty base draft once,
+by hand: `blocked (1)`, exit 1, `intent-guard/gate-blocked: Intent contract
+is invalid`, which is the lock-out described here.
 
 Pinned by tests/intent-prepare.test.ts ("uses the base frozen contract,
 native, when the pull request deletes it"), tests/intent-prepare.test.ts
@@ -4655,6 +4735,28 @@ own output has no count, and "0 ignored" there would state a fact no gate
 stated. SARIF is unchanged: these stay coverage clauses on the text line
 and the notification-versus-result rule below is untouched. Pinned by
 tests/output-text.test.ts ("prints the not-enforced count even when it is zero") and tests/output-text.test.ts ("prints the excluded count even when it is zero"), tests/output-text.test.ts ("counts and names the gates that are not enforced") and tests/output-text.test.ts ("counts and names the gates the command line left out"), tests/output-text.test.ts ("sums the suppressed and ignored counts across gates, even at zero") and tests/output-text.test.ts ("adds the suppressed and ignored counts the gates reported"), and tests/output-text.test.ts ("drops the ignored total when a gate that ran reported no ignore count"). Zeroing any of the three counts turns its tests red.
+
+A MATCH THE SECRETS GATE SKIPPED AS A PLACEHOLDER IS COUNTED ON THIS LINE
+(audit 2026-12-08, L5; the clause shipped with vault-guard issue 276 and had
+no claim here). vault-guard declines a match it takes for a placeholder
+(a test credential, an example key) and says so only in its text output,
+which the umbrella never sees: the gate is run for its JSON. The summary
+line is all a pre-commit hook prints on a clean run, so without the clause
+somebody whose test credential was skipped is told nothing was seen. The
+count is read from the gate's own `run.placeholder_skips`
+(src/normalize.ts#normalizeVaultGuard, a non-negative safe integer or
+null), and the line gains
+`secrets (vault-guard): N match(es) skipped as a placeholder, not reported; "vault-guard scan --verbose" lists the file and line of each.`
+only when N is above zero (src/output-text.ts#placeholderSkips, printed in
+src/output-text.ts#summaryLine). A gate older than 1.13.4 reports no count
+and gets no clause, so no zero is stated for it. It is a count and never a
+value: the umbrella is handed no skipped text. It changes nothing else: the
+run is still exit 0, the token is still `pass`, and the report is still the
+one line. Pinned by tests/readable-reports.test.ts ("says how many matches the secrets gate skipped as placeholders, still exit 0 and still one summary",
+"says nothing at zero, and nothing for a gate that reports no count or one that is not a count" and
+"reads the count as null from a gate older than 1.13.4, so no zero is stated for it"),
+and its place in the SARIF details bag by tests/output-sarif.test.ts
+("pins the full non-empty run.details bag a real gate publishes into SARIF, not only the two new facts (issue #72 fix round)").
 
 `--verbose` is a command-line flag rather than a policy key
 (`TextOptions`, src/output-text.ts#TextOptions), because the schema describes
@@ -6499,18 +6601,181 @@ which rule each line is under is written here.
 
 THE HEAD BLOCK IS READ BY POSITION. Every full text report starts with the
 version line, the verdict-token line, the run-level fixed lines, one line
-per gate, then the named findings, contiguous and in that order
-(src/output-text.ts#headerLines). The gates step
+per gate, then the named findings, then, on a run that read its rules from a
+trust base, one pointer line, contiguous and in that order
+(src/output-text.ts#headerLines, and src/output-text.ts#renderText for the
+pointer line). The gates step
 (action.yml#runs.steps.gates) and the comment poster
 (scripts/lib/pr-comment.mjs#headBlock) each read from line 3 for as long as
 the whole of each line matches a shape they hold, and stop at the first line
 that does not; neither searches the report. A line further down, in a gate
-section, is never copied, whatever it looks like. Pinned by
+section, is never copied for what it looks like, whatever it looks like. The
+gates step does copy three things from further down, the control-change
+count line, the `proposed` lines and the preview's count line, and it reads
+them at the line numbers the head block gives, never by looking for them:
+THE POINTER LINE, below. Pinned by
 tests/action.test.ts ("never copies a gate-shaped line from below the head
-block, where a finding can write one") and scripts/tests/pr-comment.test.mjs
+block, where a finding can write one"), tests/action.test.ts ("takes no count line, proposed line or preview line the head block does not point at, wherever it is") and scripts/tests/pr-comment.test.mjs
 ("never lifts a line from below the head block, where a finding can write
-one"). Mutation-checked: turning the stop into a skip, in the gates step and
-in `headBlock` separately, turns three named tests red each time.
+one"). The stop was mutation-checked before the 2026-12-08 change to the
+gates step's loop (turning the stop into a skip, in the gates step and in
+`headBlock` separately, turned three named tests red each time); the gates
+step half has not been re-run against the loop as it is now.
+
+EVERY LINE OF THE TEXT REPORT IS ONE LINE CONDUCTOR COMPOSED (audit
+2026-12-08, M1). The report carries text a gate or the scanned repository
+supplied, and before this a line feed in it started a report line of its
+own: a dependency name, an allow value quoted in a gate's proposal line, a
+file name in a finding's message. `renderText` now finishes every report it
+returns in one place (src/output-text.ts#finishReport), on all three of its
+paths (the full report, the one-line summary and the compact refusal), and
+that place puts each entry of the list of lines through `oneLine`
+(src/escape.ts#oneLine) before joining them. `oneLine` is the one
+definition of what can end a line: every C0 control character (line feed,
+carriage return, tab, vertical tab, form feed, escape), DEL, every C1
+control character (NEL, U+0085, among them) and the Unicode line and
+paragraph separators (U+2028, U+2029). Each becomes one space, which is
+what `cleanOutputLine` (src/gate-runner.ts#cleanOutputLine) always wrote for
+gate text in the job log and is now built on the same function; nothing is
+cut. So an entry is exactly one line of the report, and the front of each
+line is conductor's own words: a finding's message is behind six spaces, a
+`proposed` line exists only where `trustBaseLines`
+(src/output-text.ts#trustBaseLines) composed one, and there is one
+`verdict:` line. A package name is also escaped as a path is
+(`subjectLabel`, `osvSubject`), so a line feed in one shows as `\u000a`.
+SARIF is untouched and keeps every character: a JSON string escapes its own.
+Because the pass is over whole lines and not over chosen fields, a field
+added to the report later is covered without anybody remembering to. The
+fields it covers today, each carried by the test below: a finding's rule,
+message, package name, manifest, file, paths, contract category,
+fingerprint, commit, twin list, version and fixed version; a gate's
+version, binary candidate, could-not-run detail, stated reason, stderr
+excerpt, run facts (keys and values), threshold, diagnostics and notes,
+skip reason, version-skew fields, own-option note and base-comparison ref,
+paths and reasons; the intent contract path, spec, plan, base ref, note and
+convention-match words; a skipped gate's detail; the trust-base ref, the
+refusal text, each proposal line, the withheld reason and the
+node_modules path; and the preview's lines. Pinned by tests/escape.test.ts
+(describe block "oneLine"), one case per class of character, and by
+tests/output-text.test.ts ("prints as many lines for hostile text in every field as for plain text there",
+"leaves no line-breaking character and no forged line anywhere in the report" and
+"keeps the one-line summary of a clean run one line, whatever the ref is called").
+NOT covered, and unchanged: a character that is not a control character or
+a line separator. A bidi override or a zero-width character in a primary
+gate message keeps its place (the known limit under the preview, above),
+and `::` in the body of the primary report is not broken up, as it is in
+the head block's finding lines, the job-log lines and the preview.
+
+THE POINTER LINE, AND THE THREE THINGS READ THROUGH IT (same audit). The
+step summary shows the control-change count line, the `proposed` lines and
+the preview's count line, which sit below the gate sections. The gates step
+used to find them by reading every line of the report for those shapes: it
+took the first line shaped like a count line, counted every line shaped
+like a proposed line, and stopped at the first line equal to the preview
+header. With line breaks in a dependency name a pull request could
+therefore make the summary say `0 control change(s)` and drop the real
+`proposed` lines, and could put a `verdict:` line into the report body; the
+audit ran it. The exit code, the verdict token, the head block, SARIF and
+the job-log lines were not affected. Two things changed, and either alone
+closes the case the audit ran:
+
+- conductor says where the lines are. The last line of the head block on a
+  run that read rules from a trust base is
+  `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`
+  (`0 proposed` with no range when there are none;
+  src/output-text.ts#controlChangesPointer). It is a closed shape, fixed
+  words and line numbers. The numbers are computed in `renderText` from the
+  finished list of lines, the same list `finishReport` joins, so entry N is
+  line N whatever the text is. The preview block is printed directly under
+  the verdict sentence (a blank line, the header, its count line), which is
+  why the line names the verdict and not the preview: every line above the
+  preview is then the same with a preview and without one.
+- the gates step reads those lines and no others. It accepts the pointer
+  line only as the line that ends the head block (after the per-gate lines
+  and the findings block, in the closed shape whole, a number of at most
+  seven digits with no leading zero), reads at most one, and uses it only
+  when it is consistent: the count line below the head block, the proposed
+  lines below the count line and as many as it says, the verdict line below
+  both. It then reads the report by line number. The line at A must match
+  the count shape, each line from F to L must match the proposed shape with
+  one of the six product names, and a rest holding a backtick or anything
+  outside printable ASCII is replaced, as before. A line that is not what
+  the pointer said is replaced by a placeholder and a pointer that is not
+  consistent by one line saying the control changes could not be read:
+  neither is dropped in silence, since the head block said they are there.
+  The preview's count line is copied only when the line two under V is the
+  preview header, whole, and the line after it has the fixed shape.
+- a missing pointer is said, not left out, where one is owed (review of
+  M1). conductor writes the pointer line on every report of a run that
+  read its rules from a trust base, and on no other: a run with no trust
+  base, and a run whose trust base was refused or not given, has none
+  (it prints a fixed `trust-base:` run-level line in the head block
+  instead). So the gates step notes whether it passed `--trust-base` (the
+  `trust-base` input set, or `GITHUB_BASE_REF` set with the commit id the
+  fetch step published), and when it did, the head block carried no
+  `trust-base:` line and the scan read no pointer, the summary says the
+  control changes could not be read, with a line telling the reader to
+  read the report. That covers a conductor older than the pointer and a
+  newer one whose head block has a line this Action's shapes do not know,
+  where the scan stops above the pointer. A run with no trust base shows
+  no control-changes block and no placeholder.
+- each copied `proposed` line is cut to 1000 bytes, its last three bytes
+  `...` (the marker `summaryField` uses), and kept whole at 1000 or under.
+  The count line was already refused over 700 and the preview's line over
+  200, but a proposed line carries an allow value a pull request writes,
+  of any length, and GitHub drops a step summary over 1 MiB whole, verdict
+  included: 50 proposals with a 30,000-character allow value made a 1.5 MB
+  summary. At 1000 the 50 lines are at most about 51 KB, and the whole
+  summary stays under about 120 KB at worst (the head block scan reads at
+  most 100 lines of at most 600 bytes, the count line is at most 700, the
+  preview line 200, and the rest is fixed words and one SARIF path of at
+  most 200).
+
+WHY A PULL REQUEST CANNOT FORGE OR SUPPRESS THEM. The pointer line cannot be
+written by anything but conductor: it is read by position at the end of the
+head block, every line above it there is a closed shape or a `finding:` line
+whose fields went through `summaryField`, and no report line can contain a
+line feed. The numbers on it are right for the same reason, so they name the
+lines `trustBaseLines` and `verdict` composed. And a line anywhere else in
+the report is not read by this block at all, so its shape does not matter.
+What a pull request can still influence in the summary is what it could
+always influence by really proposing something: how many `proposed` lines
+there are, and the text after the product name on each, which is the gate's
+own description of the change (an allow value included) on one line, cut
+to 1000 bytes, replaced when it is not printable ASCII or holds a
+backtick; and the fields
+of the named findings, under rule two below. With an Action older than the
+pointer and a conductor that prints it, the old search still runs, over a
+report that no longer holds a forged line. With a conductor older than the
+pointer, on a run handed a trust base, the summary has one line saying the
+control changes could not be read, and no preview line (the report and the
+comment still carry them). On a pull request the validate step refuses a
+`conductor-version` below the `TAG_CONDUCTOR_*` constants in action.yml.
+As of this commit those constants and the input's default are still
+0.19.2, a conductor that writes no pointer, so until the release that
+raises them to a version that does, a trust-base run of the Action at this
+commit shows that line rather than the control changes. Once they are
+raised, a pull-request run can no longer pair the Action with a conductor
+older than the pointer, and only an explicit trust-base input off a pull
+request can.
+Pinned by tests/action.test.ts (describe block "a pull request that writes line breaks into the report (audit 2026-12-08, M1)"),
+one test per shape the audit forged, each rendering a hostile run with
+`renderText` and reading it with the step's own script; by
+tests/action.test.ts ("reads the lines the pointer names and not a line of the same shape above or below them",
+"reads the pointer line only as the last line of the head block, and only one",
+"copies no pointer line that is not the closed shape whole, a leading zero included",
+"says the control changes could not be read when the pointer names lines that cannot be them",
+"says so, and copies nothing, when a line the pointer names is not a count line or a proposed line",
+"says the control changes could not be read when a trust-base run has no pointer line in its head block",
+"shows no control changes and no placeholder when a run with no trust base has no pointer line",
+"cuts a proposed line over 1000 characters to 1000 with a ... marker, and keeps 50 of 30000 under 1 MiB" and
+"copies a preview line only when the header is exactly two lines under the verdict line the pointer names");
+and by tests/output-text.test.ts ("points, from the head block, at the real count line, proposed lines and verdict sentence" and
+"prints no pointer line without a trust base, or when the trust base gave no rules").
+Checked by hand on 2026-12-08: with the gates step of the commit before
+this change and the renderer as it is now, ten of the tests above fail; with
+the step as it is now and the `oneLine` pass and the package-name escape
+taken out of the renderer, all three audit-shape tests fail.
 
 RULE ONE, A CLOSED SHAPE: the run-level lines and the per-gate lines. A
 per-gate line (src/output-text.ts#gateSummaryLine, and
@@ -6601,7 +6866,10 @@ could-not-run, and that line prints no exit code.
 
 THE THREE SPELLINGS OF THE SHAPES AGREE. The renderer is TypeScript, the
 gates step is bash and the poster is JavaScript with no build step, so the
-shapes are written three times. What the renderer prints is fed through the
+shapes are written three times. (The pointer line is written twice: the
+poster does not read it, so its head block ends at that line, and the
+audit-shape tests above feed the renderer's own pointer line through the
+gates step.) What the renderer prints is fed through the
 other two: tests/action.test.ts ("accepts every head block line the text
 report renders, for every kind of line", "accepts the findings lines the
 text report renders, cut and uncut and with none blocking") and

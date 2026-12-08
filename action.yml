@@ -1153,6 +1153,10 @@ runs:
         # containing a bracket or a star is matched against the workspace,
         # handing the gate whatever happens to be checked out.
         ARGS=(run --stage "$STAGE" --format sarif --output "$OUTPUT")
+        # 1 once --trust-base is added to ARGS below, on either branch. The
+        # step summary reads it: a run handed a trust base whose report
+        # names no control-change lines says so rather than show nothing.
+        trust_base_passed=0
 
         # ONE RUN, TWO OUTPUTS (issue #85). The same run that writes the SARIF
         # log and sets this step's exit code also writes the text report, with
@@ -1239,6 +1243,7 @@ runs:
         # would be settable by the very pull request the mode exists to judge.
         if [ -n "$TRUST_BASE" ]; then
           ARGS+=(--trust-base "$TRUST_BASE")
+          trust_base_passed=1
         elif [ -n "${GITHUB_BASE_REF:-}" ]; then
           # THE BASE COMMIT COMES FROM THE "Fetch the trust base" STEP, which
           # holds a token that no conductor-running step holds, and it is passed as a FULL
@@ -1257,6 +1262,7 @@ runs:
             exit 2
           fi
           ARGS+=(--trust-base "$TRUST_BASE_SHA")
+          trust_base_passed=1
           # THE ADOPTION PROPOSAL (issue 101): on a base with no policy, a
           # pull request that adds one is reported as a proposal, exit 0,
           # instead of refused. That is a run which enforces nothing and
@@ -1495,10 +1501,38 @@ runs:
               none_blocking_shape='^(findings|would block once the policy is on the base): [0-9]{1,7} \(0 blocking\)$'
               finding_shape='^finding: BLOCKING [ -~]+$'
               more_shape='^and [0-9]{1,7} more blocking$'
+              #
+              # THE POINTER LINE, last in the head block (audit 2026-12-08,
+              # M1): where in the report the control-change count line, its
+              # "proposed" lines and the verdict sentence are. The preview
+              # block, when there is one, is printed directly under the
+              # verdict sentence, so its header is two lines under that line.
+              # A closed shape: fixed words and line numbers of at most seven
+              # digits with no leading zero (a leading zero would be read as
+              # octal by the arithmetic below). At most one, and it ends the
+              # scan. It is how the block further down reads those lines
+              # WITHOUT searching the report for them.
+              line_number='[1-9][0-9]{0,6}'
+              control_pointer_shape="^control-changes: count at report line ($line_number); (0 proposed|($line_number) proposed, at report lines ($line_number) to ($line_number)); verdict at report line ($line_number)\$"
               gate_lines=()
               findings_lines=()
               finding_total=0
               head_line_number=0
+              # Where the scan is: 0 above the findings block, 1 inside it,
+              # 2 below it, where only the pointer line is read.
+              head_stage=0
+              # The last line of the head block that was read and accepted.
+              # A pointer is believed only when it points below it.
+              head_end=2
+              control_count_at=""
+              control_proposed=0
+              control_first=0
+              control_last=0
+              verdict_at=""
+              # 1 when the head block carried a "trust-base: refused" or
+              # "trust-base: not given" run-level line: no rules were read,
+              # so conductor writes no pointer line and none is owed.
+              trust_base_no_rules=0
               while IFS= read -r head_line || [ -n "$head_line" ]; do
                 head_line_number=$((head_line_number + 1))
                 if [ "$head_line_number" -le 2 ]; then
@@ -1507,9 +1541,10 @@ runs:
                 if [ "$head_line_number" -gt 100 ] || [ "${#head_line}" -gt 600 ]; then
                   break
                 fi
-                if [ "${#findings_lines[@]}" -gt 0 ]; then
+                if [ "$head_stage" -eq 1 ]; then
                   # Inside the findings block: finding lines, then the one
-                  # line that may close it. Anything else ends the scan.
+                  # line that may close it. Anything else is read as the
+                  # pointer line or ends the scan.
                   if [[ "$head_line" == 'finding: '* ]]; then
                     finding_total=$((finding_total + 1))
                     if [ "$finding_total" -le 25 ]; then
@@ -1519,24 +1554,55 @@ runs:
                         findings_lines+=("$head_line")
                       fi
                     fi
-                  else
-                    if [[ "$head_line" =~ $more_shape ]]; then
-                      findings_lines+=("$head_line")
-                    fi
-                    break
+                    head_end="$head_line_number"
+                    continue
                   fi
-                elif [ "${#gate_lines[@]}" -eq 0 ] && [[ "$head_line" =~ $run_level_shape ]]; then
-                  printf '%s\n\n' "$head_line" >> "$GITHUB_STEP_SUMMARY"
-                elif [[ "$head_line" =~ $gate_shape ]]; then
-                  gate_lines+=("$head_line")
-                elif [[ "$head_line" =~ $findings_shape ]]; then
-                  findings_lines+=("$head_line")
-                elif [[ "$head_line" =~ $none_blocking_shape ]]; then
-                  findings_lines+=("$head_line")
-                  break
-                else
-                  break
+                  head_stage=2
+                  if [[ "$head_line" =~ $more_shape ]]; then
+                    findings_lines+=("$head_line")
+                    head_end="$head_line_number"
+                    continue
+                  fi
+                elif [ "$head_stage" -eq 0 ]; then
+                  if [ "${#gate_lines[@]}" -eq 0 ] && [[ "$head_line" =~ $run_level_shape ]]; then
+                    printf '%s\n\n' "$head_line" >> "$GITHUB_STEP_SUMMARY"
+                    if [[ "$head_line" == 'trust-base: '* ]]; then
+                      trust_base_no_rules=1
+                    fi
+                    head_end="$head_line_number"
+                    continue
+                  elif [[ "$head_line" =~ $gate_shape ]]; then
+                    gate_lines+=("$head_line")
+                    head_end="$head_line_number"
+                    continue
+                  elif [[ "$head_line" =~ $findings_shape ]]; then
+                    findings_lines+=("$head_line")
+                    head_stage=1
+                    head_end="$head_line_number"
+                    continue
+                  elif [[ "$head_line" =~ $none_blocking_shape ]]; then
+                    findings_lines+=("$head_line")
+                    head_stage=2
+                    head_end="$head_line_number"
+                    continue
+                  fi
+                  head_stage=2
                 fi
+                # Below the findings block: the pointer line, or nothing. The
+                # scan ends here either way.
+                if [[ "$head_line" =~ $control_pointer_shape ]]; then
+                  control_count_at="${BASH_REMATCH[1]}"
+                  # Empty for "0 proposed", where the three groups took no
+                  # part in the match.
+                  if [ -n "${BASH_REMATCH[3]:-}" ]; then
+                    control_proposed="${BASH_REMATCH[3]}"
+                    control_first="${BASH_REMATCH[4]}"
+                    control_last="${BASH_REMATCH[5]}"
+                  fi
+                  verdict_at="${BASH_REMATCH[6]}"
+                  head_end="$head_line_number"
+                fi
+                break
               done < "$TEXT_REPORT"
               if [ "${#gate_lines[@]}" -gt 0 ]; then
                 {
@@ -1556,64 +1622,153 @@ runs:
                   printf '```\n\n'
                 } >> "$GITHUB_STEP_SUMMARY"
               fi
-              # The pull-request control changes, from the report's own count
-              # line and its "  proposed  <product>" lines. Each line is
-              # matched whole; the product must be one of the six fixed
-              # names (bounded by length checks rather than large regex repeat
-              # counts, which some regex libraries cap at 255); a rest holding a backtick, a CR or anything outside
-              # printable ASCII is replaced by a placeholder and never
-              # copied, since the report can carry text from the scanned
-              # repository and the block is a code fence. At most 50 lines.
+              # The pull-request control changes: the report's count line and
+              # its "  proposed  <product>" lines, READ AT THE LINE NUMBERS THE
+              # HEAD BLOCK GAVE and nowhere else (audit 2026-12-08, M1). This
+              # block used to look through the whole report for lines of those
+              # shapes, and a pull request can put text of any shape into the
+              # report below the head block (a dependency name, an allow
+              # value, a file name), so a line it wrote could be taken for the
+              # count, counted as a proposal, or end the search before the
+              # real lines were reached. Now no line is taken for what it
+              # looks like: conductor says which lines they are, in a closed
+              # shape in the head block, and a line elsewhere in the report is
+              # never read here whatever it says.
+              #
+              # The lines at those numbers are still checked, since the report
+              # is a file this step did not write: each is matched whole; the
+              # product must be one of the six fixed names (bounded by length
+              # checks rather than large regex repeat counts, which some regex
+              # libraries cap at 255); a rest holding a backtick, a CR or
+              # anything outside printable ASCII is replaced by a placeholder
+              # and never copied, since the block is a code fence. A line that
+              # is not what the pointer said it would be is replaced by a
+              # placeholder too: it is never dropped in silence, because the
+              # head block said a control change is there. At most 50 lines,
+              # and each copied line is cut to 1000 bytes, its last three
+              # "..." (the marker summaryField in src/escape.ts uses), so the
+              # block is at most about 51 KB: GitHub drops a step summary over
+              # 1 MiB whole, verdict included, and an allow value a pull
+              # request writes has no length of its own (review of M1).
               # The count line has two leads: rules from the ref, or, on a run
               # of the policy the pull request adds, no policy on the ref.
+              #
+              # A pointer is used only when it is consistent: the count line
+              # below the head block, the proposed lines below the count line
+              # and as many as the pointer says, the verdict line below
+              # both. One that is not is dropped, and the summary says the
+              # control changes could not be read.
               count_shape='^  pull-request mode: (rules from [ -_a-~]{1,200}\.|no policy on [ -_a-~]{1,200}; this run previews the policy this pull request adds\.) [0-9]+ control change\(s\) [ -_a-~]*\.$'
               proposed_shape='^  proposed  (conductor|dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner) +(.*)$'
               printable_shape='^[ -~]*$'
-              # The scan stops at the preview header: nothing after it is
-              # counted as a proposal, and only the one line right after it
-              # is read, to be copied below if it has the fixed shape.
+              # The preview: the line two under the verdict line must be the
+              # header, whole, and only the one line right after it is read,
+              # to be copied below if it has the fixed shape.
               preview_header='Preview under the proposed rules (does not affect the verdict)'
               preview_shape='^preview: [0-9]+ gate\(s\), [0-9]+ finding\(s\), [0-9]+ could-not-run$'
               preview_line=""
               proposal_count_line=""
               proposal_lines=()
-              proposal_total=0
-              while IFS= read -r report_line || [ -n "$report_line" ]; do
-                if [ "$report_line" = "$preview_header" ]; then
-                  preview_next=""
-                  IFS= read -r preview_next || true
-                  if [ "${#preview_next}" -le 200 ] && [[ "$preview_next" =~ $preview_shape ]]; then
-                    preview_line="$preview_next"
+              control_unreadable=0
+              preview_at=""
+              if [ -n "$control_count_at" ]; then
+                if [ "$control_count_at" -le "$head_end" ] || [ "$verdict_at" -le "$control_count_at" ] || [ "$verdict_at" -le "$control_last" ]; then
+                  control_unreadable=1
+                elif [ "$control_proposed" -gt 0 ] && { [ "$control_first" -le "$control_count_at" ] || [ "$control_last" -lt "$control_first" ] || [ "$((control_last - control_first + 1))" -ne "$control_proposed" ]; }; then
+                  control_unreadable=1
+                fi
+                if [ "$control_unreadable" -eq 1 ]; then
+                  control_count_at=""
+                  control_proposed=0
+                  control_first=0
+                  control_last=0
+                else
+                  preview_at=$((verdict_at + 2))
+                fi
+              fi
+              # The last line this block has any reason to read.
+              report_read_to=0
+              if [ -n "$preview_at" ]; then
+                report_read_to=$((preview_at + 1))
+              fi
+              report_line_number=0
+              preview_header_found=0
+              if [ "$report_read_to" -gt 0 ]; then
+                while IFS= read -r report_line || [ -n "$report_line" ]; do
+                  report_line_number=$((report_line_number + 1))
+                  if [ "$report_line_number" -gt "$report_read_to" ]; then
+                    break
                   fi
-                  break
-                elif [ -z "$proposal_count_line" ] && [ "${#report_line}" -le 700 ] && [[ "$report_line" =~ $count_shape ]]; then
-                  proposal_count_line="${report_line#  }"
-                elif [[ "$report_line" =~ $proposed_shape ]]; then
-                  proposal_product="${BASH_REMATCH[1]}"
-                  proposal_rest="${BASH_REMATCH[2]}"
-                  proposal_total=$((proposal_total + 1))
-                  if [ "$proposal_total" -le 50 ]; then
-                    if [[ "$proposal_rest" == *'`'* ]] || ! [[ "$proposal_rest" =~ $printable_shape ]]; then
-                      proposal_lines+=("proposed  ${proposal_product}  (line omitted: unsafe characters)")
+                  if [ -n "$control_count_at" ] && [ "$report_line_number" -eq "$control_count_at" ]; then
+                    if [ "${#report_line}" -le 700 ] && [[ "$report_line" =~ $count_shape ]]; then
+                      proposal_count_line="${report_line#  }"
                     else
-                      proposal_lines+=("${report_line#  }")
+                      proposal_count_line='(count line omitted: not in its fixed shape; read the report)'
+                    fi
+                  elif [ "$control_proposed" -gt 0 ] && [ "$report_line_number" -ge "$control_first" ] && [ "$report_line_number" -le "$control_last" ]; then
+                    if [ "${#proposal_lines[@]}" -lt 50 ]; then
+                      if [[ "$report_line" =~ $proposed_shape ]]; then
+                        proposal_product="${BASH_REMATCH[1]}"
+                        proposal_rest="${BASH_REMATCH[2]}"
+                        if [[ "$proposal_rest" == *'`'* ]] || ! [[ "$proposal_rest" =~ $printable_shape ]]; then
+                          proposal_lines+=("proposed  ${proposal_product}  (line omitted: unsafe characters)")
+                        else
+                          proposal_copy="${report_line#  }"
+                          if [ "${#proposal_copy}" -gt 1000 ]; then
+                            proposal_copy="${proposal_copy:0:997}..."
+                          fi
+                          proposal_lines+=("$proposal_copy")
+                        fi
+                      else
+                        proposal_lines+=('proposed  (line omitted: not a proposed line; read the report)')
+                      fi
+                    fi
+                  elif [ -n "$preview_at" ] && [ "$report_line_number" -eq "$preview_at" ]; then
+                    if [ "$report_line" = "$preview_header" ]; then
+                      preview_header_found=1
+                    fi
+                  elif [ "$preview_header_found" -eq 1 ] && [ "$report_line_number" -eq "$((preview_at + 1))" ]; then
+                    if [ "${#report_line}" -le 200 ] && [[ "$report_line" =~ $preview_shape ]]; then
+                      preview_line="$report_line"
                     fi
                   fi
-                fi
-              done < "$TEXT_REPORT"
-              if [ -n "$proposal_count_line" ] || [ "${#proposal_lines[@]}" -gt 0 ]; then
+                done < "$TEXT_REPORT"
+              fi
+              # A report that ends before a line the pointer named: said, not
+              # skipped.
+              if [ -n "$control_count_at" ] && [ -z "$proposal_count_line" ]; then
+                proposal_count_line='(count line omitted: not in its fixed shape; read the report)'
+              fi
+              if [ "$control_unreadable" -eq 1 ]; then
+                printf 'control changes:\n\n```text\n(could not be read from the report: its head block names lines that cannot be the control changes; read the report)\n```\n\n' >> "$GITHUB_STEP_SUMMARY"
+              elif [ -z "$control_count_at" ] && [ "$trust_base_passed" -eq 1 ] && [ "$trust_base_no_rules" -eq 0 ]; then
+                # NO POINTER ON A RUN HANDED A TRUST BASE (audit 2026-12-08,
+                # review of M1). conductor writes the pointer line on every
+                # report of a run that read its rules from a trust base, and
+                # only there (src/output-text.ts, renderText); a refused or
+                # not-given trust base reads no rules, prints its fixed
+                # "trust-base:" line in the head block instead, and owes none.
+                # Any other run handed one and showing no pointer is an older
+                # conductor that does not write it, or a newer one whose head
+                # block holds a line this Action's shapes do not know, so the
+                # scan ended above it. Either way the control changes are in
+                # the report and were not read: said, never left out in
+                # silence. A run with no trust base has no pointer to miss,
+                # and shows nothing here.
+                printf 'control changes:\n\n```text\n(could not be read from the report: its head block does not say where they are; read the report)\n```\n\n' >> "$GITHUB_STEP_SUMMARY"
+              elif [ -n "$control_count_at" ]; then
                 {
                   printf 'control changes:\n\n```text\n'
-                  if [ -n "$proposal_count_line" ]; then
-                    printf '%s\n' "$proposal_count_line"
-                  fi
+                  printf '%s\n' "$proposal_count_line"
                   if [ "${#proposal_lines[@]}" -gt 0 ]; then
                     for proposal_line in "${proposal_lines[@]}"; do
                       printf '%s\n' "$proposal_line"
                     done
                   fi
-                  if [ "$proposal_total" -gt 50 ]; then
-                    printf '(%s more in the report)\n' "$((proposal_total - 50))"
+                  if [ "${#proposal_lines[@]}" -lt "$control_proposed" ] && [ "${#proposal_lines[@]}" -lt 50 ]; then
+                    printf '(%s proposed line(s) missing from the report; read the report)\n' "$((control_proposed - ${#proposal_lines[@]}))"
+                  elif [ "$control_proposed" -gt 50 ]; then
+                    printf '(%s more in the report)\n' "$((control_proposed - 50))"
                   fi
                   printf '```\n\n'
                 } >> "$GITHUB_STEP_SUMMARY"

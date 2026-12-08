@@ -68,6 +68,7 @@ import {
 import { osvLockfileKind, profileFor } from './products.js';
 import { unreadManifestsNote } from './unread-manifests.js';
 import type { ProductProfile } from './products.js';
+import { oneLine } from './escape.js';
 import { escapeNonAscii } from './policy-diff.js';
 import {
   atLeastVersion,
@@ -468,11 +469,12 @@ export function conductorStatedReason(detail: string): string | null {
 
 /**
  * One line of raw gate output, made safe to print: control characters (escape
- * included) become spaces and workflow-command markers are broken up. The
- * content is otherwise left as it was.
+ * included) and the Unicode line separators become spaces (oneLine,
+ * src/escape.ts, the one definition of that set) and workflow-command markers
+ * are broken up. The content is otherwise left as it was.
  */
 export function cleanOutputLine(raw: string): string {
-  return breakWorkflowMarkers(raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '));
+  return breakWorkflowMarkers(oneLine(raw));
 }
 
 /** One stderr line as the stated-reason rule sees it. */
@@ -3287,9 +3289,11 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
  * N3). cleanOutputLine alone breaks a workflow command and keeps the
  * override. The primary run is NOT safe by the same argument: its rule ids
  * come from base-approved config, but its file paths are the head's own
- * names. So the primary text report escapes finding paths (subjectLabel,
- * src/output-text.ts), and only those; a primary gate message or stderr
- * excerpt that quotes a path keeps its characters, a known limit.
+ * names. So the primary text report escapes finding paths and package names
+ * (subjectLabel, src/output-text.ts), and only those; a primary gate message
+ * or stderr excerpt that quotes a path keeps its characters, a known limit,
+ * except that no line of the report keeps a control character or a line
+ * separator (oneLine, through finishReport in src/output-text.ts).
  */
 export function cleanPreviewLine(raw: string): string {
   return escapeNonAscii(cleanOutputLine(raw));

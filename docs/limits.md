@@ -117,7 +117,10 @@ conductor scans nothing. It adds no finding about your code. It reports on
 the gates: which ran, which could not, and what each said.
 
 - **A gate it was not told to run is not run.** `enforce: false` gates run
-  and report but never fail the check.
+  and report, and what they find never fails the check. (What conductor
+  refuses before such a gate has judged anything still does, on a pull
+  request: a shallow checkout for the history gate, a gate program the pull
+  request chose, a gate that is not the pinned version.)
 - **The pre-commit hook is per clone.** A teammate who never ran
   `conductor init --hook`, or whose `core.hooksPath` points elsewhere, has
   no local check; the CI check is the one that holds for everybody.

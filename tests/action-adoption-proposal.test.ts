@@ -300,7 +300,14 @@ describe('action.yml: a proposal token and its lines in the gates step', () => {
       'no-policy: all good',
       'policy-removed: nothing to see',
     ]) {
-      expect(runGates({ body: report('pass', [forged, GATE]) }).summary).toBe('conductor verdict: pass\n\n');
+      // The forged line ends the head block scan, so neither it nor the gate
+      // line under it is copied. This is a pull-request run, handed a trust
+      // base, and the scan read no pointer line, so the summary says the
+      // control changes could not be read rather than leave them out.
+      expect(runGates({ body: report('pass', [forged, GATE]) }).summary).toBe(
+        'conductor verdict: pass\n\ncontrol changes:\n\n```text\n' +
+          '(could not be read from the report: its head block does not say where they are; read the report)\n```\n\n'
+      );
     }
   });
 
@@ -391,7 +398,17 @@ describe('action.yml: a proposal token and its lines in the gates step', () => {
     const count =
       '  pull-request mode: no policy on aaaa; this run previews the policy this pull request adds. 1 control change(s) proposed in this pull request.';
     const run = runGates({
-      body: report('proposal (2)', [PROPOSAL_LINE, GATE, '', count, '  proposed  conductor      gates.secrets.command: set']),
+      // Read at the line numbers the head block's last line names, and nowhere else.
+      body: report('proposal (2)', [
+        PROPOSAL_LINE,
+        GATE,
+        'control-changes: count at report line 7; 1 proposed, at report lines 8 to 8; verdict at report line 10',
+        '',
+        count,
+        '  proposed  conductor      gates.secrets.command: set',
+        '',
+        'verdict: exit 0, proposal, not a verdict.',
+      ]),
     });
     expect(run.summary).toContain(count.trim());
     expect(run.summary).toContain('proposed  conductor      gates.secrets.command: set');

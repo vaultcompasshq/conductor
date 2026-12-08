@@ -68,7 +68,7 @@ the hook, and exits 2 for that reason alone:
 conductor init: wrote everything except the pre-commit hook, which was refused.
   wrote .guardrails.yaml (create)
   refused .git/hooks/pre-commit (foreign-hook)
-    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged" into it yourself, or move it aside and re-run init. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
+    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
 ```
 
 Those are three of its lines; the last one says `.guardrails.yaml is in
@@ -84,8 +84,10 @@ in [The policy file](policy-file.md).
 - **`stage`.** The stage split below relies on the defaults init writes:
   `commit` for `dependencies` and `secrets`, `ci` for `intent`,
   `secrets-history` and `vulnerabilities`.
-- **`enforce`.** A gate with `enforce: false` runs and reports and cannot
-  change the exit code. init writes the intent gate with `enforce: false`
+- **`enforce`.** A gate with `enforce: false` runs and reports, and what it
+  finds cannot change the exit code (what conductor refuses before the gate
+  has judged anything can, on a pull request: step 5). init writes the intent
+  gate with `enforce: false`
   and `require-frozen: false` when there is no frozen contract yet.
 - **The two external gates.** `secrets-history` (gitleaks) and
   `vulnerabilities` (osv-scanner) are written enabled only when init found
@@ -236,7 +238,7 @@ There is one job, and each setting on it has one reason.
 | `contents: read` | The checkout, and the action's own fetch of the base branch into a private ref on a pull request. A failed fetch fails the job. |
 | `pull-requests: write` | Only for `pr-comment: true`. On a pull request from a fork the token is read-only anyway: the comment step warns and continues, and the verdict is unaffected. |
 | `security-events: write` | Only for the `upload-sarif` step. The action writes the SARIF log and never uploads it. |
-| `timeout-minutes: 30` | An outer bound: the five gates' default limits plus the preview, rounded up. Raise it with any `timeout-seconds` you raise in the policy. |
+| `timeout-minutes: 30` | A backstop for a hung job, not a bound on the run: the five gates' default limits (one each) plus the preview come to 26 minutes, rounded up. Each spawn of a gate has that gate's whole limit to itself (the version probe, and the intent gate's import, freeze and check steps), so a run where several stall can pass 30 minutes; GitHub then kills the step, which is a red check with no report and no verdict. Raise it with any `timeout-seconds` you raise in the policy. |
 | `continue-on-error` on the upload step only | The SARIF file does not exist when the run failed before writing it, and a private repository without GitHub Code Security gets no alerts from the upload. Never put it on the conductor step or the job: it turns a crash into a green check. |
 
 Do not add a `paths:` filter, and if you add a `branches:` filter to

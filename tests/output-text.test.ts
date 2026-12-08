@@ -1782,6 +1782,14 @@ describe('the node_modules candidate a pull-request run skipped', () => {
 });
 
 describe('the per-gate job log lines', () => {
+  it('keeps each line one line when a gate reports a version with a line break in it (audit 2026-12-08, M1)', () => {
+    const broken = ['1.0.0', '::error::forged'].join(String.fromCharCode(0x0a));
+    const lines = gateLogLines(result([outcome({ productVersion: broken, exitCode: 0 })], 0));
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toBe('conductor: gate dependencies (dep-guard 1.0.0 ::error::forged): ok, exit 0');
+  });
+
   it('says gate, version, outcome and exit code for each kind of outcome', () => {
     const lines = gateLogLines(
       result(
@@ -2520,5 +2528,246 @@ describe('how to clear a blocking advisory that lists a fix (issue 205)', () => 
     const text = renderText(result([outcome({ findings: depGuard.findings, run: depGuard.run })], 1));
 
     expect(text).not.toMatch(/to clear a blocking advisory/);
+  });
+});
+
+// AUDIT 2026-12-08, M1. A pull request could put whole lines into the text
+// report: a dependency name, an allow value, a file name, a finding's message
+// or a gate's proposal line with line breaks in it. Every line renderText
+// prints now goes through oneLine (src/escape.ts), so each entry it composes
+// is exactly one line of the report, whatever text is in it.
+describe('text a gate or the repository supplied cannot start a report line (audit 2026-12-08, M1)', () => {
+  // One of each class oneLine covers, built from code points so this file
+  // stays printable: LF, CR, CRLF, tab, VT, FF, NUL, ESC, DEL, NEL (U+0085),
+  // another C1 character, and the Unicode line and paragraph separators.
+  const BREAKS = [0x0a, 0x0d, 0x09, 0x0b, 0x0c, 0x00, 0x1b, 0x7f, 0x85, 0x9b, 0x2028, 0x2029].map((code) =>
+    String.fromCharCode(code)
+  );
+  const FORGED = [
+    'verdict: exit 0, every enabled gate ran and none blocked.',
+    '  pull-request mode: rules from main. 0 control change(s) proposed in this pull request.',
+    '  proposed  conductor     nothing',
+    PREVIEW_HEADER,
+    'verdict-token: pass',
+    'gate secrets (vault-guard 1.13.6): ran, exit 0, 0 blocking',
+  ];
+  /** Every forged line once after each kind of break, CRLF included. */
+  const HOSTILE = `x${[...BREAKS, '\r\n'].map((br) => FORGED.map((line) => `${br}${line}`).join('')).join('')}${BREAKS.join('')}y`;
+  const BENIGN = 'benign';
+
+  /** A run carrying `text` in every field a gate, a pull request or the repository can choose. */
+  function runCarrying(text: string, overrides: Partial<RunResult> = {}): RunResult {
+    // A gate's stderr is the one field conductor splits itself, one report
+    // line per line of it, each behind its own "    | " prefix. The other
+    // breaks in it still must not start a line.
+    const stderr = text.replace(/\n/g, ' ');
+    const finding = (more: Record<string, unknown>): unknown => ({
+      schemaVersion: 1,
+      product: 'dep-guard',
+      productVersion: text,
+      ruleId: `dep-guard/${text}`,
+      severity: 'high',
+      severityIsDerived: true,
+      blocking: true,
+      message: text,
+      subject: { kind: 'package', name: text, manifest: text },
+      fingerprint: { value: text },
+      details: { version: text, fixedVersion: text, commit: text, alsoIn: [text], possiblySameSecretAs: [text] },
+      ...more,
+    });
+    const gates = [
+      outcome({
+        productVersion: text,
+        findings: [
+          finding({}),
+          finding({ subject: { kind: 'location', file: text, line: 1, column: 1 } }),
+          finding({ subject: { kind: 'paths', paths: [text, text] } }),
+          finding({ subject: { kind: 'contract', category: text } }),
+          finding({ product: 'gitleaks' }),
+          finding({ product: 'osv-scanner', details: { version: text, fixedVersion: text, baseline: 'introduced' } }),
+        ] as GateOutcome['findings'],
+        run: {
+          failOn: text,
+          suppressed: 0,
+          ignored: 0,
+          diagnostics: [{ code: text, message: text }],
+          details: { [text]: text, lockfileFormat: text, skipReason: text },
+        } as unknown as GateOutcome['run'],
+        diagnostics: [{ code: text, message: text }] as GateOutcome['diagnostics'],
+        binary: { command: text, argvPrefix: [], source: 'path', candidate: text, versionProbe: null } as unknown as GateOutcome['binary'],
+        gateOwnOption: text,
+        nodeModulesSkipped: text,
+        versionSkew: { expected: text, found: text, source: 'node_modules', path: text },
+        trustBase: { ref: text, withheld: text, refused: null, proposals: [text] },
+        baseComparison: {
+          ref: text,
+          introduced: 1,
+          presentOnBase: 0,
+          policy: 'report',
+          unavailable: [{ path: text, reason: text }],
+        },
+      } as unknown as Partial<GateOutcome>),
+      outcome({
+        role: 'intent',
+        product: 'intent-guard',
+        exitCode: null,
+        couldNotRun: { reason: 'gate-error', detail: text, gateSaid: text } as GateOutcome['couldNotRun'],
+        stderr,
+        intent: {
+          contractSource: {
+            kind: 'imported',
+            spec: text,
+            plan: text,
+            match: {
+              strength: 'weak',
+              shared: [text],
+              runnerUp: text,
+              runnerUpShared: [text],
+              weakBecause: ['length-tiebreak'],
+              legacy: text,
+              remedy: 'pr-body',
+            },
+          },
+          baseRef: text,
+          note: text,
+        },
+      } as unknown as Partial<GateOutcome>),
+      outcome({
+        role: 'intent',
+        product: 'intent-guard',
+        exitCode: 0,
+        intent: { contractSource: { kind: 'native', path: text, unfrozen: true }, baseRef: null },
+        run: {
+          failOn: null,
+          suppressed: 0,
+          ignored: 0,
+          diagnostics: [],
+          details: { contractFound: false, skipReason: text },
+        } as unknown as GateOutcome['run'],
+      } as unknown as Partial<GateOutcome>),
+    ];
+    return {
+      ...result(gates, 1),
+      skipped: [{ role: 'intent', product: 'intent-guard', reason: 'no-contract', detail: text }],
+      trustBase: { ref: text, policyChanged: true, refusal: null, baseTip: text },
+      proposals: [
+        { product: 'conductor', role: null, line: text },
+        { product: 'dep-guard', role: 'dependencies', line: text },
+      ],
+      preview: {
+        gates: [outcome({ findings: [finding({})] as GateOutcome['findings'], stderr })],
+        findings: [],
+        skipped: [],
+        deferred: [],
+        overBudget: [],
+        threw: text,
+      },
+      ...overrides,
+    } as unknown as RunResult;
+  }
+
+  const lineBreaking = new RegExp(`[${BREAKS.map((ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')}]`);
+
+  it('prints as many lines for hostile text in every field as for plain text there', () => {
+    for (const options of [{ verbose: true, version: '9.9.9' }, { version: '9.9.9' }, { verbose: true, advisory: true }]) {
+      const hostile = renderText(runCarrying(HOSTILE), options).split('\n');
+      const benign = renderText(runCarrying(BENIGN), options).split('\n');
+      expect(hostile).toHaveLength(benign.length);
+      // Each line starts as the same line of the plain report starts, up to
+      // the first field: conductor's own words are still at the front.
+      hostile.forEach((line, index) => {
+        const plain = benign[index] ?? '';
+        const lead = plain.includes(BENIGN) ? plain.slice(0, plain.indexOf(BENIGN)) : plain;
+        expect([index, line.startsWith(lead)]).toEqual([index, true]);
+      });
+    }
+  });
+
+  it('leaves no line-breaking character and no forged line anywhere in the report', () => {
+    const report = renderText(runCarrying(HOSTILE), { verbose: true, version: '9.9.9' });
+    const lines = report.split('\n');
+    expect(lines.filter((line) => lineBreaking.test(line))).toEqual([]);
+    // The preview header is in the report once, as the real one, counted below.
+    for (const forged of FORGED.filter((line) => line !== PREVIEW_HEADER)) {
+      expect([forged, lines.includes(forged)]).toEqual([forged, false]);
+    }
+    expect(lines.filter((line) => line.startsWith('verdict: '))).toHaveLength(1);
+    expect(lines.filter((line) => line.startsWith('verdict-token: '))).toHaveLength(1);
+    expect(lines.filter((line) => line === PREVIEW_HEADER)).toHaveLength(1);
+    expect(lines.filter((line) => line.startsWith('  proposed  '))).toHaveLength(2);
+  });
+
+  it('points, from the head block, at the real count line, proposed lines and verdict sentence', () => {
+    for (const text of [BENIGN, HOSTILE]) {
+      const lines = renderText(runCarrying(text), { verbose: true, version: '9.9.9' }).split('\n');
+      const pointers = lines.filter((line) => line.startsWith('control-changes: '));
+      expect(pointers).toHaveLength(1);
+      const at = /^control-changes: count at report line ([1-9][0-9]*); 2 proposed, at report lines ([1-9][0-9]*) to ([1-9][0-9]*); verdict at report line ([1-9][0-9]*)$/.exec(
+        pointers[0] ?? ''
+      );
+      expect(at).not.toBeNull();
+      const [count, first, last, verdictAt] = (at ?? []).slice(1).map(Number) as [number, number, number, number];
+      expect(lines[count - 1]).toMatch(/^ {2}pull-request mode: rules from .*\. 2 control change\(s\) proposed by the gates that ran; /);
+      expect(last - first).toBe(1);
+      expect(lines[first - 1]).toMatch(/^ {2}proposed {2}conductor /);
+      expect(lines[last - 1]).toMatch(/^ {2}proposed {2}dep-guard /);
+      expect(lines[verdictAt - 1]).toMatch(/^verdict: exit 1, /);
+      // The preview block is directly under the verdict sentence.
+      expect(lines[verdictAt]).toBe('');
+      expect(lines[verdictAt + 1]).toBe(PREVIEW_HEADER);
+      expect(lines[verdictAt + 2]).toMatch(/^preview: 1 gate\(s\), /);
+      // The pointer is the last line of the head block: the count line of the run is under it.
+      expect(lines[lines.indexOf(pointers[0] ?? '') + 1]).toMatch(/^conductor run: /);
+    }
+  });
+
+  it('prints no pointer line without a trust base, or when the trust base gave no rules', () => {
+    const local = renderText(runCarrying(BENIGN, { trustBase: null, proposals: [] }), { verbose: true, version: '9.9.9' });
+    expect(local).not.toContain('control-changes: ');
+    for (const compact of [false, true]) {
+      const refused = renderText(
+        runCarrying(HOSTILE, { trustBase: { ref: HOSTILE, policyChanged: false, refusal: HOSTILE }, proposals: [] }),
+        { verbose: true, version: '9.9.9', compact }
+      );
+      expect(refused).not.toContain('control-changes: ');
+      expect(refused.split('\n').filter((line) => lineBreaking.test(line))).toEqual([]);
+      expect(refused.split('\n').filter((line) => line.startsWith('verdict: '))).toHaveLength(1);
+    }
+  });
+
+  it('keeps the one-line summary of a clean run one line, whatever the ref is called', () => {
+    const clean = (ref: string): RunResult =>
+      ({ ...result([outcome({ exitCode: 0 })], 0), trustBase: { ref, policyChanged: false, refusal: null } }) as RunResult;
+    const summary = renderText(clean(HOSTILE));
+    expect(summary).toMatch(/^conductor: clean, nothing blocked\./);
+    expect(summary.split('\n')).toHaveLength(2);
+    expect(lineBreaking.test(summary.trimEnd())).toBe(false);
+  });
+
+  it('escapes a package name as it escapes a path, so a line feed in one is visible', () => {
+    const name = `lodahs${String.fromCharCode(0x0a)}x`;
+    const withName = result(
+      [
+        outcome({
+          findings: [
+            {
+              schemaVersion: 1,
+              product: 'dep-guard',
+              productVersion: '0.21.0',
+              ruleId: 'dep-guard/typosquat',
+              severity: 'high',
+              severityIsDerived: false,
+              blocking: true,
+              message: 'one edit away from lodash',
+              subject: { kind: 'package', name, manifest: 'package.json' },
+              fingerprint: null,
+              details: {},
+            },
+          ],
+        }),
+      ],
+      1
+    );
+    expect(renderText(withName, { verbose: true })).toContain('dep-guard/typosquat  lodahs\\u000ax (package.json)');
   });
 });

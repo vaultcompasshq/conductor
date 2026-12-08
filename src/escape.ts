@@ -14,6 +14,37 @@ export function escapeNonAscii(text: string): string {
   return text.replace(/[^\x20-\x7e]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
+/** What oneLine replaces: C0, DEL, C1 (NEL among them), U+2028 and U+2029. */
+const LINE_BREAKING = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+/**
+ * ONE LINE, WHATEVER THE TEXT WAS. Every character some reader of a report
+ * treats as the end of a line becomes one space: the C0 control characters
+ * (line feed, carriage return, tab, vertical tab, form feed and escape among
+ * them), DEL, the C1 control characters (NEL, U+0085, among them), and the
+ * Unicode line and paragraph separators (U+2028, U+2029).
+ *
+ * This is the ONE definition of that set. The text report puts every line it
+ * prints through this function (renderText, src/output-text.ts), and
+ * cleanOutputLine (src/gate-runner.ts), which the job-log lines, a gate's
+ * stderr excerpt and the preview block use, is this plus the workflow-marker
+ * break. So a dependency name, a file name, an allow value, a finding's
+ * message or a gate's proposal line cannot start a report line of its own:
+ * a line of the report is a line conductor composed, with conductor's own
+ * words at the front of it (audit 2026-12-08, M1).
+ *
+ * A space, not an escape: it is what cleanOutputLine has always written for
+ * gate text, and a gate's own multi-line message stays readable. One
+ * character in, one out, so nothing is cut. A path and a package name are
+ * also printed with escapeNonAscii, where a line feed shows as its escape.
+ *
+ * NOT for SARIF or JSON output, which keep every character: a JSON string
+ * escapes its own line breaks.
+ */
+export function oneLine(text: string): string {
+  return text.replace(LINE_BREAKING, ' ');
+}
+
 /**
  * ONE FIELD OF A NAMED-FINDING LINE, made safe for the three places such a
  * line is printed: the job log, the step summary and the pull request
