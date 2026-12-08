@@ -1,0 +1,60 @@
+name: Bug report
+description: Something is broken in conductor itself
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. conductor scans nothing itself: if a gate's finding is wrong (a dependency, a secret, or an intent verdict), report it to that gate's repository instead. The links are on the new issue page.
+  - type: input
+    id: version
+    attributes:
+      label: conductor version
+      description: Output of `conductor --version` or npm package version
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: How was conductor run?
+      options:
+        - GitHub Action
+        - CLI
+        - Pre-commit hook
+    validations:
+      required: true
+  - type: textarea
+    id: report-head
+    attributes:
+      label: Verdict token and gate lines
+      description: The `verdict-token:` line and the `gate ...` lines from the head of the report. No finding detail is needed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: policy
+    attributes:
+      label: .guardrails.yaml
+      description: Remove anything private (paths, package names, internal URLs) first.
+      render: yaml
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: OS and runner
+      placeholder: e.g. ubuntu-latest, macOS 15 local
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
