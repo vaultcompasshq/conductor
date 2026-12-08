@@ -22,6 +22,17 @@ A required conductor check blocks a pull request when a gate could not run,
 not only when a gate found something. That is the design, and it is the
 price you are agreeing to in step 7.
 
+Already running gitleaks, osv-scanner or vault-guard on their own? Keep
+them running and read
+[If you already run some of these](#if-you-already-run-some-of-these) first.
+
+A pre-commit hook that fails before it scans anything, with `conductor:
+command not found, so this commit was NOT checked by any guardrail gate.`
+or with `conductor: a gate could not run, so NOTHING was checked` under the
+shell's own error: the shell that ran git has no conductor or no `node` on
+its `PATH` (an agent shell that loads no version manager). Put both on that
+`PATH`, or remove the hook with `conductor init --revert`; it is optional.
+
 ## 1. Write the policy file
 
 Install conductor and the gates as the README's
@@ -36,8 +47,36 @@ conductor init
 The first prints every file it would write and writes nothing. The second
 writes `.guardrails.yaml` and `.guardrails/manifest.json`. Commit
 `.guardrails.yaml`. Do not commit `.guardrails/`: init adds it to
-`.gitignore` for you, or prints the line when it cannot. `conductor init
---hook` also writes a pre-commit hook; a CI-only adopter does not need it.
+`.gitignore` for you, or prints the line when it cannot.
+
+**The pre-commit hook is optional, and CI-only is a complete path.**
+Everything in this runbook works without the hook, and the CI check is the
+one that holds for every clone. `conductor init --hook` adds a hook to this
+clone that runs `conductor run --staged --stage commit`. Skip it for now if
+a hook manager owns the pre-commit hook, if `core.hooksPath` points outside
+the repository (a global hooks directory), or if agents commit from fresh
+worktrees: the hook looks for conductor in the worktree's own
+`node_modules/.bin` and then on `PATH`, and nowhere else. A hook that finds
+its own runtime is
+[issue 215](https://github.com/vaultcompasshq/conductor/issues/215).
+
+When a pre-commit hook that init did not write is already there, `conductor
+init --hook` still writes the policy file and the manifest. It refuses only
+the hook, and exits 2 for that reason alone:
+
+```
+conductor init: wrote everything except the pre-commit hook, which was refused.
+  wrote .guardrails.yaml (create)
+  refused .git/hooks/pre-commit (foreign-hook)
+    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged" into it yourself, or move it aside and re-run init. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
+```
+
+Those are three of its lines; the last one says `.guardrails.yaml is in
+place and "conductor run" reads it`, so carry on to step 2. Every other hook
+refusal behaves the same way, with its own reason: `gate-hook` (a gate's own
+hook, which `--adopt` replaces), `generated-hook` and `managed-hooks` (a
+hook manager's), `hooks-path-outside-repository` and `changed-since-init`.
+More under [Commands](commands.md).
 
 Check three things in the file before you commit it. All three are covered
 in [The policy file](policy-file.md).
@@ -161,7 +200,29 @@ things follow.
 - GitHub disables scheduled workflows in a public repository after a period
   without activity, so check now and then that it still runs.
 
-To size the history scan and its time limit, see
+### What a run costs
+
+What adopters measured on 2026-12-07, in their own repositories, on the
+v0.19 action:
+
+- **The advisory CI job:** 24 to 38 seconds per pull request on one
+  repository (ten pull requests), 30 to 60 seconds on another.
+- **vault-guard's own pre-commit hook, the secrets gate alone:** a few
+  seconds per commit on one repository, about ten seconds on another. The
+  umbrella hook adds the dependencies gate to that.
+
+Those are four reports, not a benchmark. Measure your own.
+
+The stage split decides who pays for what. The hook runs `conductor run
+--staged --stage commit`, which with the default policy is the dependencies
+and secrets gates, on what is staged. The history scan, the vulnerabilities
+scan and the intent gate are stage `ci` and never run at a commit, so a
+docs-only commit does not pay for them. A docs-only pull request gets no
+such discount: the action has no input that skips a gate by changed path,
+so it installs and verifies the gate packages, the checkout fetches the
+whole history (`fetch-depth: 0`), and every enabled gate runs, the history
+gate over the pull request's own commits. The full-history cost falls on
+the scheduled run; to size it and its time limit, see
 [What a history scan costs](../README.md#what-a-history-scan-costs).
 
 ### Checkout depth and permissions
@@ -290,14 +351,51 @@ line near the top of the report:
 The action can also fail before conductor runs: the validate step refuses a
 version input that is not an exact version, a version input pinned below
 what the action tag ships (on a pull request), and the `trust-base` input on
-a pull request. When the gate packages could not be verified, the summary
-says `conductor verdict: could-not-run (<reason>)`. All of these are under
+a pull request. All of these are under
 [The Action](../README.md#the-action).
 
+### When it is not the repository's fault
+
+Most reasons in the table are configuration, and stay red on every re-run
+until the repository or the workflow changes. For `gate-error`,
+`report-missing` and `spawn-failed` the detail lines decide. These can be
+the runner or a service instead:
+
+- **`timed-out`.** The limit is wall-clock time, and for the vulnerabilities
+  gate osv-scanner queries osv.dev over the network, so a slow or
+  unreachable service shows up as a timeout too.
+- **`gate-error` on the dependencies gate with `online: true`.** dep-guard
+  exits 2 on a pull request when a registry does not answer; see
+  [what failing closed costs](limits.md#what-failing-closed-costs).
+- **The gate packages could not be verified**, before any gate runs. The
+  action runs the registry signature audit (`npm audit signatures`), and
+  when it fails runs it once more after 5 seconds. That is the only thing
+  the action retries. When the second attempt fails too, the summary reads
+  `conductor verdict: could-not-run (attempted twice, 5 seconds apart.
+  ...)` and the error ends `This step already retried once; re-run the job
+  once, and treat a repeat as real.`
+- **A step that fails outright**: the download or checksum in your own
+  install step, the action's install of the gate packages, or its fetch of
+  the base branch. None of these has a reason code.
+
+conductor has no input that turns a could-not-run into a pass, on purpose:
+a run that could not look is not a clean run. **Re-running the failed job
+is the retry.** It is not a way around a finding: a finding is exit 1 from
+a gate that ran, not exit 2. When the outage is real and the merge cannot
+wait, an administrator merging without the check is the host's own,
+recorded way past it, which is why the step 7 checklist asks who that is.
+Labelling these reasons in the report and retrying them automatically are
+tracked in [issue 217](https://github.com/vaultcompasshq/conductor/issues/217).
+
 Two rules for reading exit 2 while advisory. `advisory: true` never turns it
-into exit 0. And a gate with `enforce: false` that could not run does not
-make the run exit 2: it shows in the token `unenforced-findings (N)`, so
-look for it there before you set that gate to `enforce: true`.
+into exit 0. And a gate with `enforce: false` that ran and failed, or timed
+out mid-scan, does not make the run exit 2: it shows in the token
+`unenforced-findings (N)`, so look for it there before you set that gate to
+`enforce: true`. The exception is on a pull request, where what conductor
+refuses before a gate has judged anything is exit 2 whatever `enforce`
+says: `history-shallow`, `gate-program-refused`, `version-skew`,
+`version-unverified`, `trust-base-unverified`, and a gate that could not be
+prepared.
 
 ## 6. Record reviewed findings, in each gate's own file
 
@@ -388,11 +486,24 @@ otherwise turn into a blocked pull request or a false green.
 - [ ] You have read [what failing closed costs](limits.md#what-failing-closed-costs)
   and accept it.
 
+**The intent gate can stay unenforced.** The check can be made required
+while the intent gate has `enforce: false`, which is how init writes it when
+there is no frozen contract. The gate still runs and reports on every pull
+request, and what it finds cannot fail the run: the token is
+`unenforced-findings (N)`, the exit is 0, and the verdict line ends `Those
+gates have enforce: false in .guardrails.yaml, so nothing here failed the
+run.` That is a sound first required shape for a repository whose pull
+requests include sync, promote, batched or multi-round changes. On a pull
+request an intent gate that could not be prepared is still exit 2 (step 5).
+See [Intent at a pull request](intent-at-a-pull-request.md).
+
 Then make two changes, in this order.
 
 1. **Remove `advisory: true`** from the conductor step, in a pull request.
    Keep `pr-comment: true` if you want the comment. From here a blocking
-   finding on an enforced gate exits 1.
+   finding on an enforced gate exits 1. If older workflows or hooks run the
+   same tools, retire them in this same pull request; see
+   [If you already run some of these](#if-you-already-run-some-of-these).
 2. **Require the job's own check** in branch protection: `gates`, the job
    name in the workflow above. Not the workflow name, and not the
    code-scanning check the SARIF upload can add. Only the job carries
@@ -410,3 +521,60 @@ Afterwards:
 
 If a run blocks you and the reason does not say how to move forward, that is
 a bug: open an issue.
+
+## If you already run some of these
+
+For a repository that already runs gitleaks, osv-scanner or vault-guard from
+its own workflow or hook. `conductor init` does not look for those yet
+([issue 106](https://github.com/vaultcompasshq/conductor/issues/106)), so
+this is the path by hand.
+
+**Config files at the repository root carry over unchanged.** conductor
+writes none of them, and each tool still reads its own.
+
+- **gitleaks:** `.gitleaks.toml` and `.gitleaksignore`. On a run with no
+  base gitleaks loads them from the working tree itself. On a pull request
+  conductor reads both from the base branch and passes them with `--config`
+  and `--gitleaks-ignore-path`; when the base has no `.gitleaks.toml`,
+  gitleaks gets its built-in rules.
+- **osv-scanner:** `osv-scanner.toml`. On a pull request only the root file
+  is read, from the base branch, and passed with `--config`.
+- **vault-guard and dep-guard:** `.vault-guard.json`,
+  `.vault-guard.baseline.json`, `.dep-guard.json` and
+  `.dep-guard.baseline.json`, read by the gate itself, from the base branch
+  on a pull request.
+
+What does not carry over is the old command line. A flag the old workflow
+passed goes under that gate's `options` in `.guardrails.yaml`, and the flags
+conductor writes itself are reserved, `--config` among them, so a gitleaks
+or osv-scanner config kept anywhere but the root has to move there. See
+[The policy file](policy-file.md).
+
+**Run both while conductor is advisory.** Steps 1 to 6 need no change to
+the old workflows or hooks. With `advisory: true` a finding does not fail
+the conductor job, so one finding is still one red check, the old one. A
+finding the old check reports and conductor does not is a difference to
+explain before step 7.
+
+**Retire the old ones in step 7, not before and not after.** Delete the old
+workflow or job in the pull request that removes `advisory: true`, and take
+its check off the required list in the same change that adds `gates`.
+Earlier leaves a stretch with nothing enforced. Later leaves two required
+checks failing for one finding. For a gate's own pre-commit hook,
+`conductor init --hook` refuses with `gate-hook` so the gate does not run
+twice, and `conductor init --hook --adopt` replaces it with the umbrella
+hook.
+
+**What conductor does not replace.** Check what the old workflow did
+besides scan.
+
+- **An upload.** The action writes one SARIF log and uploads nothing. The
+  `upload-sarif` step in step 2 is what publishes it.
+- **A report-only mode.** The equivalents are `advisory: true` for the whole
+  run and `enforce: false` for one gate. Neither one makes a could-not-run
+  on an enforced gate green.
+- **A different scan.** conductor runs gitleaks over git history only, the
+  commits reachable from HEAD or the pull request's own range, with matches
+  redacted, and on a pull request an inline `gitleaks:allow` is not
+  honoured. It hands osv-scanner each tracked lockfile by name and never a
+  directory to walk. Anything else the old job scanned stays the old job's.
