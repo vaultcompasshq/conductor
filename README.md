@@ -45,7 +45,7 @@ conductor init --hook             # writes .guardrails.yaml, .guardrails/manifes
 ```
 
 Init also adds a `.guardrails/` line to `.gitignore` when it is missing
-(the dry run lists them), and it turns on the gitleaks and osv-scanner gates
+(the dry run lists it), and it turns on the gitleaks and osv-scanner gates
 only when it finds those programs on `PATH` on the machine that runs it,
 with a warning saying so. Install them first if you want them in the
 policy, or enable them by hand later.
