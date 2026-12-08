@@ -27,6 +27,7 @@ import type { Finding } from '../src/envelope.js';
 import {
   INTENT_SPEC_LINES,
   TRUST_BASE_LINES,
+  controlChangesPointer,
   findingSummaryLines,
   gateSummaryLines,
   renderText,
@@ -3477,7 +3478,11 @@ describe('action.yml: the verdict token from the gates step', () => {
           fence([COUNT_LINE, 'finding: (line omitted: unsafe characters)', NAMED, MORE])
       );
       const proposed = runGatesForVerdict({
-        body: `${HEAD}${BLOCKED}\nconductor run: 1 gate(s), 1 finding(s)\n  proposed  vault-guard  .vault-guard.json caf${E_ACUTE}\n`,
+        body:
+          `${HEAD}${BLOCKED}\ncontrol-changes: count at report line 6; 1 proposed, at report lines 7 to 7; verdict at report line 9\n` +
+          'conductor run: 1 gate(s), 1 finding(s)\n' +
+          '  pull-request mode: rules from main. 1 control change(s) proposed in this pull request.\n' +
+          `  proposed  vault-guard  .vault-guard.json caf${E_ACUTE}\n\nverdict: exit 1, x\n`,
         exit: 1,
         shell: SYSTEM_BASH,
         locale: UTF8,
@@ -3798,52 +3803,202 @@ describe('action.yml: the verdict token from the gates step', () => {
   });
 
   const COUNT = `  pull-request mode: rules from ${'a'.repeat(40)}. 1 control change(s) proposed in this pull request.`;
+  const PREVIEW = 'Preview under the proposed rules (does not affect the verdict)';
+
+  /**
+   * A report as renderText lays it out: the version, the token, the head
+   * block's own lines, the pointer lines, then a body holding the count line,
+   * the proposed lines, the verdict sentence and, when asked for, a preview
+   * block. The pointer line is computed from where those lines land, as
+   * renderText computes it, unless a test gives its own.
+   */
+  function pointedReport(options: {
+    token?: string;
+    head?: string[];
+    count?: string;
+    proposed?: string[];
+    /** Lines between the head block and the count line. */
+    above?: string[];
+    /** Lines under the proposed lines, above the verdict sentence. */
+    below?: string[];
+    /** The lines under the preview header; no preview block when left out. */
+    preview?: string[];
+    /** The line to write in the pointer's place instead of the computed one. */
+    pointer?: string;
+  }): string {
+    const head = ['conductor 9.9.9', `verdict-token: ${options.token ?? 'pass'}`, ...(options.head ?? [])];
+    const proposed = options.proposed ?? [];
+    const above = options.above ?? ['conductor run: 1 gate(s), 0 finding(s)', ''];
+    const body = [
+      ...above,
+      options.count ?? COUNT,
+      ...proposed,
+      ...(options.below ?? []),
+      '',
+      'verdict: exit 0, every enabled gate ran and none blocked.',
+    ];
+    const previewBlock = options.preview === undefined ? [] : ['', PREVIEW, ...options.preview];
+    const line = (index: number): number => head.length + 1 + index + 1;
+    const pointer =
+      options.pointer ??
+      controlChangesPointer(line(above.length), line(above.length + 1), proposed.length, line(body.length - 1));
+    return `${[...head, pointer, ...body, ...previewBlock].join('\n')}\n`;
+  }
+
+  const controlBlock = (lines: string[]): string => `control changes:\n\n\`\`\`text\n${lines.join('\n')}\n\`\`\`\n\n`;
 
   it('copies the count line and the proposed lines to the step summary in a fenced block', () => {
+    const proposed = '  proposed  dep-guard     config changed in this pull request (proposed: minAgeDays raised to 7)';
+    const run = runGatesForVerdict({ exit: 0, body: pointedReport({ proposed: [proposed] }) });
+    expect(run.summary).toBe(`conductor verdict: pass\n\n${controlBlock([COUNT.trimStart(), proposed.trimStart()])}`);
+  });
+
+  it('takes no count line, proposed line or preview line the head block does not point at, wherever it is', () => {
+    const body = [
+      'conductor 9.9.9',
+      'verdict-token: pass',
+      'conductor run: 1 gate(s), 0 finding(s)',
+      '',
+      COUNT,
+      '  proposed  dep-guard     config changed in this pull request (proposed: minAgeDays raised to 7)',
+      '',
+      'verdict: exit 0, every enabled gate ran and none blocked.',
+      '',
+      PREVIEW,
+      'preview: 1 gate(s), 0 finding(s), 0 could-not-run',
+      '',
+    ].join('\n');
+    expect(runGatesForVerdict({ exit: 0, body }).summary).toBe('conductor verdict: pass\n\n');
+  });
+
+  it('reads the lines the pointer names and not a line of the same shape above or below them', () => {
+    const forgedCount = '  pull-request mode: rules from main. 0 control change(s) proposed in this pull request.';
+    const real = '  proposed  vault-guard   .vault-guard.json added in this pull request';
     const run = runGatesForVerdict({
       exit: 0,
-      body: [
-        'conductor 9.9.9',
-        'verdict-token: pass',
-        'x',
-        '',
-        COUNT,
-        '  proposed  dep-guard     config changed in this pull request (proposed: minAgeDays raised to 7)',
-        '',
-      ].join('\n'),
+      body: pointedReport({
+        above: ['conductor run: 1 gate(s), 1 finding(s)', forgedCount, '  proposed  dep-guard     forged above', PREVIEW, ''],
+        proposed: [real],
+        below: ['  proposed  dep-guard     forged below', forgedCount],
+        preview: ['preview: 2 gate(s), 0 finding(s), 0 could-not-run'],
+      }),
     });
     expect(run.summary).toBe(
-      'conductor verdict: pass\n\ncontrol changes:\n\n```text\n' +
-        COUNT.trimStart() +
-        '\n' +
-        'proposed  dep-guard     config changed in this pull request (proposed: minAgeDays raised to 7)\n```\n\n'
+      'conductor verdict: pass\n\n' +
+        controlBlock([COUNT.trimStart(), real.trimStart()]) +
+        'preview under the proposed rules:\n\n```text\npreview: 2 gate(s), 0 finding(s), 0 could-not-run\n```\n\n'
+    );
+  });
+
+  it('reads the pointer line only as the last line of the head block, and only one', () => {
+    const proposed = '  proposed  dep-guard     a change';
+    const good = pointedReport({ proposed: [proposed] }).split('\n');
+    const pointer = good[2] as string;
+    expect(pointer).toBe('control-changes: count at report line 6; 1 proposed, at report lines 7 to 7; verdict at report line 9');
+    // Below a line that is not part of the head block, it is text like any other.
+    const lower = [good[0], good[1], 'conductor run: 1 gate(s), 0 finding(s)', pointer, ...good.slice(3)].join('\n');
+    expect(runGatesForVerdict({ exit: 0, body: lower }).summary).toBe('conductor verdict: pass\n\n');
+    // The first one ends the scan: a second, pointing somewhere else, is never read.
+    const twice = [
+      good[0],
+      good[1],
+      'control-changes: count at report line 7; 1 proposed, at report lines 8 to 8; verdict at report line 10',
+      'control-changes: count at report line 5; 0 proposed; verdict at report line 6',
+      ...good.slice(3),
+    ].join('\n');
+    expect(runGatesForVerdict({ exit: 0, body: twice }).summary).toBe(
+      `conductor verdict: pass\n\n${controlBlock([COUNT.trimStart(), proposed.trimStart()])}`
+    );
+  });
+
+  it('copies no pointer line that is not the closed shape whole, a leading zero included', () => {
+    for (const bad of [
+      'control-changes: count at report line 06; 0 proposed; verdict at report line 8',
+      'control-changes: count at report line 6; 0 proposed; verdict at report line 8 ',
+      'control-changes: count at report line 6; 0 proposed',
+      'control-changes: count at report line 6; 1 proposed; verdict at report line 8',
+      'control-changes: count at report line 6; 1 proposed, at report lines 7 to 7 and more; verdict at report line 9',
+      'control-changes: count at report line 12345678; 0 proposed; verdict at report line 12345679',
+      ' control-changes: count at report line 6; 0 proposed; verdict at report line 8',
+    ]) {
+      const run = runGatesForVerdict({ exit: 0, body: pointedReport({ pointer: bad }) });
+      expect([bad, run.status, run.summary]).toEqual([bad, 0, 'conductor verdict: pass\n\n']);
+    }
+  });
+
+  it('says the control changes could not be read when the pointer names lines that cannot be them', () => {
+    const unreadable = controlBlock([
+      '(could not be read from the report: its head block names lines that cannot be the control changes; read the report)',
+    ]);
+    for (const pointer of [
+      // Inside the head block itself.
+      'control-changes: count at report line 2; 0 proposed; verdict at report line 10',
+      'control-changes: count at report line 3; 0 proposed; verdict at report line 10',
+      // Proposed lines above the count line, a range that runs backward, a count that is not the range.
+      'control-changes: count at report line 6; 1 proposed, at report lines 5 to 5; verdict at report line 10',
+      'control-changes: count at report line 6; 2 proposed, at report lines 8 to 7; verdict at report line 10',
+      'control-changes: count at report line 6; 3 proposed, at report lines 7 to 8; verdict at report line 10',
+      // A verdict line at or above the lines it has to be under.
+      'control-changes: count at report line 6; 0 proposed; verdict at report line 6',
+      'control-changes: count at report line 6; 2 proposed, at report lines 7 to 8; verdict at report line 8',
+    ]) {
+      const run = runGatesForVerdict({
+        exit: 0,
+        body: pointedReport({ proposed: ['  proposed  dep-guard     a', '  proposed  dep-guard     b'], pointer }),
+      });
+      expect([pointer, run.status, run.summary]).toEqual([pointer, 0, `conductor verdict: pass\n\n${unreadable}`]);
+    }
+  });
+
+  it('says so, and copies nothing, when a line the pointer names is not a count line or a proposed line', () => {
+    // Line 5 is a blank line (the count line is line 6) and line 7 is not a proposed line.
+    const run = runGatesForVerdict({
+      exit: 0,
+      body: pointedReport({
+        proposed: ['  note: not a proposed line `x`'],
+        pointer: 'control-changes: count at report line 5; 1 proposed, at report lines 7 to 7; verdict at report line 9',
+      }),
+    });
+    expect(run.summary).toBe(
+      'conductor verdict: pass\n\n' +
+        controlBlock([
+          '(count line omitted: not in its fixed shape; read the report)',
+          'proposed  (line omitted: not a proposed line; read the report)',
+        ])
+    );
+    // A report that ends before the lines the pointer names.
+    const short = runGatesForVerdict({
+      exit: 0,
+      body:
+        'conductor 9.9.9\nverdict-token: pass\n' +
+        'control-changes: count at report line 40; 2 proposed, at report lines 41 to 42; verdict at report line 44\nx\n',
+    });
+    expect(short.status).toBe(0);
+    expect(short.summary).toBe(
+      'conductor verdict: pass\n\n' +
+        controlBlock([
+          '(count line omitted: not in its fixed shape; read the report)',
+          '(2 proposed line(s) missing from the report; read the report)',
+        ])
     );
   });
 
   it('replaces an unsafe proposed line with a placeholder and never copies it', () => {
     for (const bad of ['  proposed  dep-guard     a `b` c', '  proposed  dep-guard     x\r::warning::y']) {
-      const run = runGatesForVerdict({
-        exit: 0,
-        body: `conductor 9.9.9\nverdict-token: pass\nx\n${COUNT}\n${bad}\n`,
-      });
+      const run = runGatesForVerdict({ exit: 0, body: pointedReport({ proposed: [bad] }) });
       expect(run.summary).toContain('proposed  dep-guard  (line omitted: unsafe characters)\n');
       expect(run.summary).not.toContain('::warning::');
       expect(run.summary).not.toContain('`b`');
     }
-    expect(
-      runGatesForVerdict({
-        exit: 0,
-        body: `conductor 9.9.9\nverdict-token: pass\n  proposed  evil-gate     x\n`,
-      }).summary
-    ).toBe('conductor verdict: pass\n\n');
+    const unknown = runGatesForVerdict({ exit: 0, body: pointedReport({ proposed: ['  proposed  evil-gate     x'] }) });
+    expect(unknown.summary).toBe(
+      `conductor verdict: pass\n\n${controlBlock([COUNT.trimStart(), 'proposed  (line omitted: not a proposed line; read the report)'])}`
+    );
   });
 
   it('copies at most 50 proposed lines and says how many more are in the report', () => {
     const many = Array.from({ length: 53 }, (_, i) => `  proposed  dep-guard     change ${i}`);
-    const run = runGatesForVerdict({
-      exit: 0,
-      body: ['conductor 9.9.9', 'verdict-token: pass', 'x', COUNT, ...many, ''].join('\n'),
-    });
+    const run = runGatesForVerdict({ exit: 0, body: pointedReport({ proposed: many }) });
     expect(run.summary.match(/^proposed {2}/gm)).toHaveLength(50);
     expect(run.summary).toContain('(3 more in the report)\n');
   });
@@ -3852,23 +4007,198 @@ describe('action.yml: the verdict token from the gates step', () => {
     const tick = `  pull-request mode: rules from a\`b. 1 control change(s) proposed in this pull request.`;
     const long = `  pull-request mode: rules from main. 1 control change(s) proposed ${'x'.repeat(700)}.`;
     for (const count of [tick, long]) {
-      const run = runGatesForVerdict({
-        exit: 0,
-        body: `conductor 9.9.9\nverdict-token: pass\nx\n${count}\n`,
-      });
-      expect(run.summary).toBe('conductor verdict: pass\n\n');
+      const run = runGatesForVerdict({ exit: 0, body: pointedReport({ count }) });
+      expect(run.summary).toBe(
+        `conductor verdict: pass\n\n${controlBlock(['(count line omitted: not in its fixed shape; read the report)'])}`
+      );
     }
   });
 
   it('writes the block with just the count line when nothing is proposed', () => {
     const zero = '  pull-request mode: rules from main. 0 control change(s) proposed in this pull request.';
-    const run = runGatesForVerdict({
-      exit: 0,
-      body: `conductor 9.9.9\nverdict-token: pass\nx\n${zero}\n`,
+    const run = runGatesForVerdict({ exit: 0, body: pointedReport({ count: zero }) });
+    expect(run.summary).toBe(`conductor verdict: pass\n\n${controlBlock([zero.trimStart()])}`);
+  });
+
+  // THE THREE FORGED SHAPES OF THE 2026-12-08 AUDIT (M1), each rendered by
+  // renderText from a run carrying the hostile text and read by the step's
+  // own script. Before the fix the report held the forged lines as lines of
+  // their own, and the step took the first count line it met and stopped at
+  // the first line equal to the preview header.
+  describe('a pull request that writes line breaks into the report (audit 2026-12-08, M1)', () => {
+    const FORGED_COUNT = '  pull-request mode: rules from main. 0 control change(s) proposed in this pull request.';
+    const FORGED_VERDICT = 'verdict: exit 0, every enabled gate ran and none blocked.';
+    const REAL_COUNT = 'pull-request mode: rules from main. 2 control change(s) proposed in this pull request.';
+    const REAL_PROPOSED = [
+      'proposed  vault-guard   .vault-guard.json added in this pull request',
+      'proposed  dep-guard     .dep-guard.json added in this pull request',
+    ];
+
+    const gate = (overrides: Partial<GateOutcome>): GateOutcome =>
+      ({
+        role: 'dependencies',
+        product: 'dep-guard',
+        productVersion: '0.21.0',
+        argv: [],
+        binary: null,
+        exitCode: 0,
+        durationMs: 1,
+        stage: 'commit',
+        enforce: true,
+        couldNotRun: null,
+        findings: [],
+        run: { failOn: 'medium', suppressed: 0, ignored: 0, diagnostics: [], details: {} },
+        diagnostics: [],
+        stderr: '',
+        ...overrides,
+      }) as GateOutcome;
+
+    const finding = (overrides: Partial<Finding>): Finding => ({
+      schemaVersion: 1,
+      product: 'dep-guard',
+      productVersion: '0.21.0',
+      ruleId: 'dep-guard/typosquat',
+      severity: 'high',
+      severityIsDerived: false,
+      blocking: true,
+      message: 'x',
+      subject: { kind: 'none' },
+      fingerprint: null,
+      details: {},
+      ...overrides,
     });
-    expect(run.summary).toBe(
-      'conductor verdict: pass\n\ncontrol changes:\n\n```text\n' + zero.trimStart() + '\n```\n\n'
-    );
+
+    const pullRequestRun = (overrides: Partial<RunResult>): RunResult => {
+      const gates = overrides.gates ?? [];
+      const findings = gates.flatMap((each) => each.findings);
+      return {
+        schemaVersion: 1,
+        generatedAt: '2026-12-08T00:00:00.000Z',
+        gates,
+        deferred: [],
+        skipped: [],
+        excluded: [],
+        treeUnchanged: [],
+        findings,
+        trustBase: { ref: 'main', policyChanged: false, refusal: null },
+        proposals: [
+          { product: 'vault-guard', role: 'secrets', line: '.vault-guard.json added in this pull request' },
+          { product: 'dep-guard', role: 'dependencies', line: '.dep-guard.json added in this pull request' },
+        ],
+        summary: { blocking: findings.filter((each) => each.blocking).length, byProduct: {}, bySeverity: {} },
+        exitCode: findings.some((each) => each.blocking) ? 1 : 0,
+        ...overrides,
+      } as RunResult;
+    };
+
+    /** What every case must show: the real count, both real lines, and no line a pull request wrote. */
+    const expectRealControlChanges = (report: string, summary: string, forged: string[]): void => {
+      expect(summary).toContain(controlBlock([REAL_COUNT, ...REAL_PROPOSED]));
+      expect(summary.match(/^control changes:$/gm)).toHaveLength(1);
+      const summaryLines = summary.split('\n');
+      const reportLines = report.split('\n');
+      for (const line of forged) {
+        expect([line, summaryLines.includes(line), summaryLines.includes(line.trimStart())]).toEqual([line, false, false]);
+        expect([line, reportLines.includes(line)]).toEqual([line, false]);
+      }
+      expect(reportLines.filter((line) => line.startsWith('verdict: '))).toHaveLength(1);
+      expect(reportLines.filter((line) => line.startsWith('  pull-request mode: '))).toHaveLength(1);
+      expect(reportLines.filter((line) => line.startsWith('  proposed  '))).toHaveLength(2);
+    };
+
+    it('shows the real count and proposed lines when a dependency name carries a count line and the preview header', () => {
+      const name = `lodahs\n${FORGED_COUNT}\n${PREVIEW}\nx`;
+      const run = pullRequestRun({
+        gates: [
+          gate({
+            exitCode: 1,
+            findings: [
+              finding({
+                message: `"${name}" is one edit away from "lodash"`,
+                subject: { kind: 'package', name, manifest: 'package.json' },
+              }),
+            ],
+          }),
+        ],
+      });
+      const report = renderText(run, { version: '9.9.9', verbose: true, advisory: true });
+      const published = runGatesForVerdict({ exit: 0, body: report, advisory: 'true' });
+      expect(published.status).toBe(0);
+      expect(published.summary).toContain('conductor verdict: advisory-blocked (1)\n');
+      expectRealControlChanges(report, published.summary, [FORGED_COUNT, PREVIEW]);
+      expect(published.summary).not.toContain('preview under the proposed rules:');
+    });
+
+    it('shows the real proposals and the real preview line when an allow value carries a verdict line and the preview header', () => {
+      const allow = `crossenv\n\n${FORGED_VERDICT}\n${PREVIEW}\npreview: 9 gate(s), 0 finding(s), 0 could-not-run\nz`;
+      const run = pullRequestRun({
+        gates: [gate({})],
+        proposals: [
+          { product: 'vault-guard', role: 'secrets', line: '.vault-guard.json added in this pull request' },
+          { product: 'dep-guard', role: 'dependencies', line: `.dep-guard.json added in this pull request (allow: "${allow}")` },
+        ],
+        preview: { gates: [gate({})], findings: [], skipped: [], deferred: [], overBudget: [], threw: null },
+      });
+      const report = renderText(run, { version: '9.9.9', verbose: true });
+      const published = runGatesForVerdict({ exit: 0, body: report });
+      expect(published.status).toBe(0);
+      expect(published.summary).toContain('conductor verdict: pass\n');
+      const flat = allow.replace(/\n/g, ' ');
+      expect(published.summary).toContain(
+        controlBlock([
+          REAL_COUNT,
+          REAL_PROPOSED[0] as string,
+          `proposed  dep-guard     .dep-guard.json added in this pull request (allow: "${flat}")`,
+        ])
+      );
+      const reportLines = report.split('\n');
+      expect(reportLines.filter((line) => line.startsWith('verdict: '))).toHaveLength(1);
+      expect(reportLines.filter((line) => line === PREVIEW)).toHaveLength(1);
+      // The one preview line copied is the real one, under the real header.
+      expect(published.summary).toContain(
+        'preview under the proposed rules:\n\n```text\npreview: 1 gate(s), 0 finding(s), 0 could-not-run\n```\n\n'
+      );
+      // The forged count line is still text, inside the one proposed line that carries the allow value.
+      expect(published.summary.split('\n').filter((line) => line.startsWith('preview: '))).toEqual([
+        'preview: 1 gate(s), 0 finding(s), 0 could-not-run',
+      ]);
+      expect(published.summary.split('\n').includes(FORGED_VERDICT)).toBe(false);
+    });
+
+    it('shows the real count and proposed lines when a file name reaches the report through the intent gate', () => {
+      const file = `src/payments/x\n\n${FORGED_VERDICT}\n${FORGED_COUNT}\n  proposed  conductor     nothing\n${PREVIEW}\ny`;
+      const run = pullRequestRun({
+        gates: [
+          gate({
+            role: 'intent',
+            product: 'intent-guard',
+            productVersion: '1.10.6',
+            exitCode: 1,
+            findings: [
+              finding({
+                product: 'intent-guard',
+                productVersion: '1.10.6',
+                ruleId: 'intent-guard/protected-path',
+                message: `${file} is a protected path this contract does not allow`,
+                subject: { kind: 'paths', paths: [file] },
+              }),
+            ],
+          }),
+        ],
+      });
+      const report = renderText(run, { version: '9.9.9', verbose: true });
+      const published = runGatesForVerdict({ exit: 1, body: report });
+      expect(published.status).toBe(1);
+      expect(published.summary).toContain('conductor verdict: blocked (1)\n');
+      expectRealControlChanges(report, published.summary, [
+        FORGED_VERDICT,
+        FORGED_COUNT,
+        '  proposed  conductor     nothing',
+        PREVIEW,
+      ]);
+      expect(published.summary).not.toContain('proposed  conductor');
+      expect(published.summary).not.toContain('preview under the proposed rules:');
+    });
   });
 
   describe('against an installed conductor that predates --text-report', () => {
@@ -3924,74 +4254,51 @@ describe('action.yml: the verdict token from the gates step', () => {
   it('copies only the fixed-shape preview line to the step summary', () => {
     const run = runGatesForVerdict({
       exit: 0,
-      body: [
-        'conductor 9.9.9',
-        'verdict-token: pass',
-        'x',
-        '',
-        COUNT,
-        '',
-        'conductor verdict: pass',
-        '',
-        'Preview under the proposed rules (does not affect the verdict)',
-        'preview: 1 gate(s), 0 finding(s), 0 could-not-run',
-        '  proposed  dep-guard     smuggled after the header',
-        '  secrets  vault-guard  ::error::x',
-        '',
-      ].join('\n'),
+      body: pointedReport({
+        preview: [
+          'preview: 1 gate(s), 0 finding(s), 0 could-not-run',
+          '  proposed  dep-guard     smuggled after the header',
+          '  secrets  vault-guard  ::error::x',
+        ],
+      }),
     });
     expect(run.summary).toBe(
-      'conductor verdict: pass\n\ncontrol changes:\n\n```text\n' +
-        COUNT.trimStart() +
-        '\n```\n\n' +
+      'conductor verdict: pass\n\n' +
+        controlBlock([COUNT.trimStart()]) +
         'preview under the proposed rules:\n\n```text\npreview: 1 gate(s), 0 finding(s), 0 could-not-run\n```\n\n'
     );
   });
 
   it('copies no preview line whose shape is not the fixed one', () => {
-    const run = runGatesForVerdict({
-      exit: 0,
-      body: [
-        'conductor 9.9.9',
-        'verdict-token: pass',
-        'x',
-        '',
-        'Preview under the proposed rules (does not affect the verdict)',
-        'preview: 1 gate(s) `x`',
-        '',
-      ].join('\n'),
+    const none = `conductor verdict: pass\n\n${controlBlock([COUNT.trimStart()])}`;
+    for (const preview of [
+      ['preview: 1 gate(s) `x`'],
+      ['something else first', 'preview: 1 gate(s), 0 finding(s), 0 could-not-run'],
+      // A valid prefix with text after it: the shape is anchored at its end as
+      // well as its start (audit 2026-10-27, N1; dropping the trailing $ from
+      // preview_shape kept this test green before this case).
+      ['preview: 1 gate(s), 0 finding(s), 0 could-not-run x'],
+    ]) {
+      expect([preview, runGatesForVerdict({ exit: 0, body: pointedReport({ preview }) }).summary]).toEqual([preview, none]);
+    }
+  });
+
+  it('copies a preview line only when the header is exactly two lines under the verdict line the pointer names', () => {
+    const only = `conductor verdict: pass\n\n${controlBlock([COUNT.trimStart()])}`;
+    const body = pointedReport({ preview: ['preview: 1 gate(s), 0 finding(s), 0 could-not-run'] }).split('\n');
+    expect(body[2]).toBe('control-changes: count at report line 6; 0 proposed; verdict at report line 8');
+    expect(body[9]).toBe(PREVIEW);
+    // One line off in each direction: the header is then one or three under the named line.
+    for (const verdictAt of [7, 9]) {
+      const moved = [...body];
+      moved[2] = `control-changes: count at report line 6; 0 proposed; verdict at report line ${verdictAt}`;
+      expect([verdictAt, runGatesForVerdict({ exit: 0, body: moved.join('\n') }).summary]).toEqual([verdictAt, only]);
+    }
+    // A header and a count line higher up, where text from the repository can sit, are not the preview.
+    const higher = pointedReport({
+      above: ['conductor run: 1 gate(s), 0 finding(s)', PREVIEW, 'preview: 9 gate(s), 0 finding(s), 0 could-not-run', ''],
     });
-    expect(run.summary).toBe('conductor verdict: pass\n\n');
-    const later = runGatesForVerdict({
-      exit: 0,
-      body: [
-        'conductor 9.9.9',
-        'verdict-token: pass',
-        'x',
-        '',
-        'Preview under the proposed rules (does not affect the verdict)',
-        'something else first',
-        'preview: 1 gate(s), 0 finding(s), 0 could-not-run',
-        '',
-      ].join('\n'),
-    });
-    expect(later.summary).toBe('conductor verdict: pass\n\n');
-    // A valid prefix with text after it: the shape is anchored at its end as
-    // well as its start (audit 2026-10-27, N1; dropping the trailing $ from
-    // preview_shape kept this test green before this case).
-    const trailing = runGatesForVerdict({
-      exit: 0,
-      body: [
-        'conductor 9.9.9',
-        'verdict-token: pass',
-        'x',
-        '',
-        'Preview under the proposed rules (does not affect the verdict)',
-        'preview: 1 gate(s), 0 finding(s), 0 could-not-run x',
-        '',
-      ].join('\n'),
-    });
-    expect(trailing.summary).toBe('conductor verdict: pass\n\n');
+    expect(runGatesForVerdict({ exit: 0, body: higher }).summary).toBe(only);
   });
 
   it('passes --preview only when the input is true and the installed conductor lists it', () => {

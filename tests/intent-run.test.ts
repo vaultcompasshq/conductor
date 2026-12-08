@@ -2182,6 +2182,8 @@ describe('a committed unfrozen contract under require-frozen: false (issue 174)'
     draftOnHead?: boolean;
     /** Where the draft lives; the canonical path unless said. */
     draftPath?: string;
+    /** A second path main carries the same draft at. */
+    secondDraftPath?: string;
     /** main also carries the widget spec and plan the branch name matches. */
     specOnBase?: boolean;
     /** What the branch does to the draft main carries. */
@@ -2194,6 +2196,9 @@ describe('a committed unfrozen contract under require-frozen: false (issue 174)'
     write(root, POLICY_FILE_NAME, options.basePolicy);
     if (options.draftOnBase !== false) {
       write(root, draftPath, DRAFT);
+    }
+    if (options.secondDraftPath !== undefined) {
+      write(root, options.secondDraftPath, DRAFT);
     }
     if (options.specOnBase === true) {
       write(root, SPEC, SPEC_BODY);
@@ -2587,6 +2592,50 @@ describe('a committed unfrozen contract under require-frozen: false (issue 174)'
       `read its unfrozen draft contract from ${LEGACY_NATIVE_CONTRACT_PATH}, the state directory`
     );
     expect(notice?.message.text).not.toContain('its frozen contract');
+  });
+
+  // Two of the four admissions the issue 174 text carried with no test
+  // (audit 2026-12-08, L6). The other two are not here: a spec lookup at the
+  // base that fails or throws (nothing a test can put in a repository makes
+  // it fail without failing the run earlier), and a real gate against an
+  // empty or invalid base draft, which needs a real intent-guard.
+  it('names and hands over the canonical draft when a draft sits at both contract paths', () => {
+    const canonical = { kind: 'native', path: NATIVE_CONTRACT_PATH, unfrozen: true };
+    const { root, mainSha } = draftRepo({ basePolicy: OFF, secondDraftPath: LEGACY_NATIVE_CONTRACT_PATH });
+
+    // A run with no preparation reads the working tree, which holds both.
+    const plain = runAll(parsePolicy(OFF, POLICY_FILE_NAME), {
+      repoRoot: root,
+      staged: false,
+      pathValue: stub(CHECK_PASSING).bin,
+      env: {},
+    });
+    expect(plain.gates[0].intent?.contractSource).toEqual(canonical);
+
+    // A trust-base run reads the base commit, which holds both too. The head
+    // removes the pre-1.3 copy, so the working tree itself holds one.
+    rmSync(path.join(root, path.dirname(LEGACY_NATIVE_CONTRACT_PATH)), { recursive: true });
+    commit(root, 'drop the pre-1.3 copy');
+    const trusted = trustBaseRun(root, mainSha, stub(CHECK_PASSING).bin);
+    expect(trusted.gates.map((gate) => gate.couldNotRun)).toEqual([null]);
+    expect(trusted.gates[0].intent?.contractSource).toEqual(canonical);
+  });
+
+  it('counts an untracked draft, and a symbolic link to one, on a run without a trust base', () => {
+    const expected = { kind: 'native', path: NATIVE_CONTRACT_PATH, unfrozen: true };
+
+    const untracked = draftRepo({ basePolicy: OFF, draftOnBase: false });
+    write(untracked.root, NATIVE_CONTRACT_PATH, DRAFT);
+    expect(git(untracked.root, ['status', '--porcelain']).trim()).not.toBe('');
+    const first = baseRun(OFF, untracked.root, stub(CHECK_PASSING).bin);
+    expect(first.gates[0].intent?.contractSource).toEqual(expected);
+    expect(first.gates[0].argv).toContain('--no-require-frozen');
+
+    const linked = draftRepo({ basePolicy: OFF, draftOnBase: false });
+    write(linked.root, 'drafts/contract.yaml', DRAFT);
+    mkdirSync(path.dirname(path.join(linked.root, NATIVE_CONTRACT_PATH)), { recursive: true });
+    symlinkSync(path.join(linked.root, 'drafts/contract.yaml'), path.join(linked.root, NATIVE_CONTRACT_PATH));
+    expect(baseRun(OFF, linked.root, stub(CHECK_PASSING).bin).gates[0].intent?.contractSource).toEqual(expected);
   });
 
   it('reports a frozen contract as frozen under require-frozen: false, with no unfrozen marker', () => {

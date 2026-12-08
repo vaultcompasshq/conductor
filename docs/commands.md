@@ -223,10 +223,14 @@ has `properties.proposal: true`.
 
 When a gate the proposed policy **enforces** could not run, the run is not
 a proposal: it exits 2 with `could-not-run`, like any other run, and prints
-no `proposal:` line. A gate with `enforce: false` that could not run does
-not change the exit code, as on every run: the run is still a proposal, the
-gate is not counted in N (so the token is `proposal (0)` when nothing else
-would block), and the closing sentence names the gate that could not run.
+no `proposal:` line. A gate with `enforce: false` that ran and failed, or
+timed out mid-scan, does not change the exit code, as on every run: the run
+is still a proposal, the gate is not counted in N (so the token is
+`proposal (0)` when nothing else would block), and the closing sentence
+names the gate that could not run. What conductor refuses before a gate has
+judged anything is exit 2 whatever `enforce` says, here as on every run with
+a trust base: the list is under `enforce` in
+[The policy file](policy-file.md).
 
 A proposal is refused, and the run exits 2 as it does without the flag,
 unless all of the following hold. Each refusal says which one failed.
@@ -382,7 +386,18 @@ then `findings: T (B blocking)` and under it the first ten findings that
 block, by name, each starting `finding: BLOCKING `, then `and N more
 blocking` (when none blocks the count line stands alone). The Action
 copies those lines to the job summary and the pull request comment leads
-with them. The `conductor run:` count line follows the head block.
+with them. On a run that read its rules from a trust base the head block
+ends with one more line,
+`control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`,
+which says where in this report the control-change count line, the
+`proposed` lines and the closing verdict sentence are; the Action reads
+those lines by number for the job summary instead of looking for them. The
+`conductor run:` count line follows the head block.
+
+Every line of the text report is one line: a control character, a line
+break or a Unicode line separator in text a gate or the repository supplied
+(a file name, a package name, a message) is printed as a space, and in a
+path or a package name as a `\uXXXX` escape. SARIF keeps the characters.
 
 - `pass`: exit 0, and no gate, enforced or not, has a blocking finding or
   could not run. Under `present-on-base: report` a `pass` can carry known
@@ -408,7 +423,11 @@ with them. The `conductor run:` count line follows the head block.
   it exit 0. N is the blocking findings on enforced gates.
 - `unenforced-findings (N)`: exit 0, but a gate with `enforce: false` had
   blocking findings or could not run. N counts those findings plus those
-  gates. Exit 0 here is not a pass, and the token says so.
+  gates. Exit 0 here is not a pass, and the token says so. Not every
+  could-not-run of such a gate lands here: on a pull request, and under the
+  Action's version pin, what conductor refuses before the gate has judged
+  anything is `could-not-run`, exit 2, whatever `enforce` says (the list is
+  under `enforce` in [The policy file](policy-file.md)).
 - `blocked (N)`: exit 1. N as for `advisory-blocked`.
 - `could-not-run`: exit 2, a refused trust base included.
 - `proposal (N)` and `proposal-nothing-checked`: exit 0 on a

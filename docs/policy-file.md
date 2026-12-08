@@ -79,10 +79,29 @@ commit.
 
 **`enforce`** defaults to true. A gate with `enforce: false` runs, reports,
 and its findings appear in the text report and the SARIF log exactly as an
-enforced gate's do. The only thing it cannot do is change the exit code: its
-blocking findings do not raise it, and its failing to run at all does not
-make the run exit 2. That is the adoption ramp, so a gate can be switched on
-and read for a few weeks before it is allowed to refuse anybody's commit.
+enforced gate's do. What it finds cannot change the exit code: its blocking
+findings do not raise it, and a gate that ran and failed, or timed out
+mid-scan, does not make the run exit 2. That is the adoption ramp, so a gate
+can be switched on and read for a few weeks before it is allowed to refuse
+anybody's commit.
+
+`enforce: false` is a decision about a gate's findings, so it does not cover
+what conductor itself refuses before the gate has judged anything. Those are
+exit 2 whatever `enforce` says:
+
+- on a run with a trust base (every pull request under the Action):
+  `gate-program-refused`, `history-shallow`, `trust-base-unverified`, a gate
+  older than its pull-request-mode minimum (`gate-version-unsupported`), an
+  intent gate that could not be prepared or whose preparation timed out
+  (`preparation-failed`, `timed-out`), a history gate on a git older than
+  2.31 (`preparation-failed`), and a version probe that timed out
+  (`timed-out`);
+- under the Action's version pin, on every trigger: `version-skew`,
+  `version-unverified`, and a version probe that timed out;
+- a refused trust base, where no gate ran at all.
+
+A local run with no trust base keeps the policy's own `enforce` for all of
+them.
 `init` writes it out for every gate. For the intent gate it writes `true`
 (and see `present-on-base` below for the vulnerabilities gate)
 when a frozen contract already exists at init time

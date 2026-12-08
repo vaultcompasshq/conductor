@@ -49,8 +49,11 @@ repository, or a hook another tool owns), it still writes `.guardrails.yaml`,
 says what it wrote and what it refused, and exits 2; the dry run shows the
 same refusal first.
 
-The hook runs every enabled gate on each commit and, when the commit is
-clean, prints one summary line, plus one status line per gate on stderr.
+The hook runs the commit stage on each commit: the gates whose `stage` is
+`commit`, which in the policy init writes are the dependency and secrets
+gates. A gate with a later stage (the intent gate, at `ci`) is deferred to
+CI, and its status line says so. When the commit is clean the hook prints one
+summary line, plus one status line per gate on stderr.
 Each gate can also be installed and run on its own.
 
 Then the same gates on every pull request, a lighter run on each push to
@@ -651,7 +654,7 @@ jobs:
           # From 0.8.0 a shallow checkout on a pull-request run is
           # could-not-run for the history gate.
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.4'
       - id: conductor
@@ -746,7 +749,7 @@ jobs:
           # it: a base ref that will not resolve is exit 2 for every enabled
           # gate.
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           # Not a bare major: Node 22.0.0 ships npm 10.5.1, which the action
           # refuses because that client reports a clean install as tampered
@@ -797,7 +800,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.4'
           cache: pnpm
@@ -953,16 +956,20 @@ do not belong in the same recipe. Set a step `timeout-minutes` as well: the
 Action already caps each gate's own subprocess (by default 120 seconds for
 the three family gates, 600 for gitleaks and 300 for osv-scanner, see the
 time limits above) and reports one that exceeds it as could-not-run, so the
-timeout is an outer bound around the whole run rather than the primary
-control. It must not undercut those limits, because a step killed by its
-own timeout has no verdict at all, where a gate stopped at its limit is
-reported. Make it at least the sum of the enabled gates' limits plus 300
-seconds for the preview under the proposed rules, which can use up to that
-much on a pull request that changes a gate's `enabled` or `stage`, plus the
-time the step spends installing the gates before any of them runs. With all
-five gates at their defaults that is 1260 plus 300 seconds, 26 minutes,
-before the install, so the recipe below says 30; raise it with any
-`timeout-seconds` you raise. Check
+timeout is a backstop for a hung job rather than the primary control. It
+must not undercut those limits, because a step killed by its own timeout
+has no verdict at all, where a gate stopped at its limit is reported. Make
+it at least the sum of the enabled gates' limits plus 300 seconds for the
+preview under the proposed rules, which can use up to that much on a pull
+request that changes a gate's `enabled` or `stage`, plus the time the step
+spends installing the gates before any of them runs. With all five gates at
+their defaults that is 1260 plus 300 seconds, 26 minutes, before the
+install, so the recipe below says 30; raise it with any `timeout-seconds`
+you raise. That sum is one limit per gate, not the longest a run can take:
+each spawn of a gate has the gate's whole limit to itself (the version
+probe, and for the intent gate its import, freeze and check steps), so a
+run in which several of them stall can pass 30 minutes. GitHub then kills
+the step: the check is red, with no report and no verdict. Check
 out with `persist-credentials: false` so the gates never run with a token
 left in the checkout's git config.
 
@@ -985,7 +992,7 @@ jobs:
           # could-not-run for the history gate.
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.4'
       - id: conductor

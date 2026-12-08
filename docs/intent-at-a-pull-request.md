@@ -34,8 +34,12 @@ the exit code. Read a local `BLOCKING` line on the intent gate as "there is
 no contract for the umbrella to import here yet," not as "this pull request
 will fail."
 
-A git failure here is **fail-closed**: could-not-run, so exit 2 for an
-enforced gate and a note for an unenforced one. There is deliberately no
+A git failure here is **fail-closed**: could-not-run. On a run with a trust
+base, which is every pull request under the Action, that is exit 2 whatever
+`enforce` says: an intent gate that could not be prepared judged nothing, and
+`enforce: false` is a decision about findings. On a run with no trust base it
+is exit 2 for an enforced gate and a note for an unenforced one. There is
+deliberately no
 fallback to an empty path set, because an empty path set is what a passing
 gate looks like. In Actions this is almost always a shallow checkout, so
 **`actions/checkout` needs `fetch-depth: 0`** for the merge base to exist.

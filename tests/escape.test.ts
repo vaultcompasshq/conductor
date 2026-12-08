@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from '@jest/globals';
 
-import { summaryField } from '../src/escape.js';
+import { oneLine, summaryField } from '../src/escape.js';
 
 describe('summaryField', () => {
   it('leaves an ordinary path, package name and sentence as they were', () => {
@@ -63,5 +63,63 @@ describe('summaryField', () => {
   it('returns its own output unchanged', () => {
     const once = summaryField('a`b<c>\n::d', 400);
     expect(summaryField(once, 400)).toBe(once);
+  });
+});
+
+// oneLine: the ONE function that keeps text a gate or the scanned repository
+// supplied from starting a line of its own (audit 2026-12-08, M1). The text
+// report puts every line it prints through it, and cleanOutputLine
+// (src/gate-runner.ts) is built on it, so each class of character that some
+// reader of the report treats as a line break has a case here.
+describe('oneLine', () => {
+  const codes = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+  it('leaves printable text as it was, accents and all', () => {
+    for (const text of ['src/app_main/index.test.ts:12', "Possible secret of type 'github-token'", 'caf\u00e9 \u65e5\u672c', '']) {
+      expect(oneLine(text)).toBe(text);
+    }
+  });
+
+  it('turns a line feed and a carriage return into a space, alone and as a pair', () => {
+    expect(oneLine('a\nb')).toBe('a b');
+    expect(oneLine('a\rb')).toBe('a b');
+    expect(oneLine('a\r\nb')).toBe('a  b');
+    expect(oneLine('\nverdict: exit 0\n')).toBe(' verdict: exit 0 ');
+  });
+
+  it('turns every C0 control character and DEL into a space', () => {
+    for (const code of [...codes(0x00, 0x1f), 0x7f]) {
+      expect([code, oneLine(`a${String.fromCharCode(code)}b`)]).toEqual([code, 'a b']);
+    }
+  });
+
+  it('turns every C1 control character into a space, NEL (U+0085) included', () => {
+    for (const code of codes(0x80, 0x9f)) {
+      expect([code, oneLine(`a${String.fromCharCode(code)}b`)]).toEqual([code, 'a b']);
+    }
+  });
+
+  it('turns the Unicode line separator and paragraph separator into a space', () => {
+    expect(oneLine('a\u2028b')).toBe('a b');
+    expect(oneLine('a\u2029b')).toBe('a b');
+  });
+
+  it('never returns anything a reader splits a line at, whatever it is given', () => {
+    const every = [...codes(0x00, 0x1f), ...codes(0x7f, 0x9f), 0x2028, 0x2029]
+      .map((code) => `x${String.fromCharCode(code)}`)
+      .join('');
+    const out = oneLine(every);
+    expect(out).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+    expect(out.split(/\r\n|\r|\n|\u0085|\u2028|\u2029|\v|\f/)).toHaveLength(1);
+  });
+
+  it('keeps the length: one character in, one character out, nothing cut', () => {
+    const long = `${'x'.repeat(5000)}\n${'y'.repeat(5000)}`;
+    expect(oneLine(long)).toHaveLength(long.length);
+  });
+
+  it('returns its own output unchanged', () => {
+    const once = oneLine('a\nb\u2028c\u0085d');
+    expect(oneLine(once)).toBe(once);
   });
 });

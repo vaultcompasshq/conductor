@@ -192,24 +192,33 @@ conductor run --staged --stage commit || conductor_status=$?
 # that: exit 2 means a gate could not run, so nothing was checked, and
 # calling that a blocked commit describes a decision nobody made.
 #
-# Neither line mentions a bypass flag. Every gate already has a recorded,
+# No line mentions a bypass flag. Every gate already has a recorded,
 # reviewable, scoped escape: an allow entry, an ignore path, a baseline, or
 # enforce: false in .guardrails.yaml. A bypass skips every gate invisibly,
 # including the ones that would have caught something unrelated to the
 # finding somebody disagreed with, and leaves no trace of the decision.
 if [ "$conductor_status" -eq 1 ]; then
   echo "conductor: a gate blocked this commit. Review the report above. If you disagree with a finding, record the decision where the next reader can see it: an allow entry, an ignore path, or a baseline in that gate's own configuration, or enforce: false for the gate in .guardrails.yaml." >&2
+elif [ "$conductor_status" -eq 126 ] || [ "$conductor_status" -eq 127 ]; then
+  # The shell's own two statuses for a command that was found and did not
+  # start: 127 when its interpreter is missing ("env: node: No such file or
+  # directory", the usual shape in a shell with a stripped PATH and a global
+  # install) and 126 when it cannot be executed. conductor itself never
+  # exits with either. No gate was involved, so the line below must not say
+  # one could not run: that sends the reader to look for a gate.
+  echo "conductor: conductor itself could not start (exit status $conductor_status), so NOTHING was checked: no gate ran, and no gate is at fault. The usual cause is that node is not on the PATH of the shell that runs git. Put node on that PATH, or run 'conductor init --revert' to remove this hook." >&2
 elif [ "$conductor_status" -ne 0 ]; then
   # "If there is a report above" rather than "the report above". This branch
-  # also catches an umbrella that crashed or was not executable, and exit 127
-  # with no output at all is one of the shapes that reaches here. Sending
-  # somebody to read a report that was never printed makes them hunt for
-  # output rather than for the gate.
+  # also catches an umbrella that crashed, and a status with no output at
+  # all is one of the shapes that reaches here. Sending somebody to read a
+  # report that was never printed makes them hunt for output rather than for
+  # the gate.
   echo "conductor: a gate could not run, so NOTHING was checked and this commit was not verified by any gate. If there is a report above, it names the gate and says why. Fix that before committing." >&2
 fi
 
 # Passed straight through. 1 means a gate blocked; 2 means a gate could not
-# run at all. Collapsing 2 into 1 would report findings never looked for.
+# run at all; 126 and 127 mean conductor did not start. Collapsing 2 into 1
+# would report findings never looked for. Every one of them blocks the commit.
 exit "$conductor_status"
 `;
 

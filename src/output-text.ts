@@ -41,7 +41,7 @@ import { isLegacyContractPath, legacyChangedSentence } from './intent-prepare.js
 import type { ReportedMatch } from './intent-prepare.js';
 import { SPEC_DIR } from './intent-spec.js';
 import { POLICY_FILE_NAME, PRODUCT_FOR_ROLE } from './policy.js';
-import { summaryField } from './escape.js';
+import { oneLine, summaryField } from './escape.js';
 import { escapeNonAscii } from './policy-diff.js';
 import {
   type RunResult,
@@ -54,13 +54,15 @@ import {
 // A file path in a finding is the head's choice on any pull-request run (a
 // file named with a right-to-left override in it), so in the text report,
 // and so in the pull-request comment, every path is printed with
-// escapeNonAscii (audit 2026-10-27 fix round, N3). SARIF keeps the real path:
-// code scanning has to find the file.
+// escapeNonAscii (audit 2026-10-27 fix round, N3). A package name is the
+// head's choice in the same way (a dependency named with line feeds in it,
+// audit 2026-12-08, M1) and is printed the same way. SARIF keeps the real
+// path and name: code scanning has to find the file.
 function subjectLabel(finding: Finding): string {
   const subject = finding.subject;
   switch (subject.kind) {
     case 'package':
-      return `${subject.name} (${escapeNonAscii(subject.manifest)})`;
+      return `${escapeNonAscii(subject.name)} (${escapeNonAscii(subject.manifest)})`;
     case 'location':
       return `${escapeNonAscii(subject.file)}:${subject.line}:${subject.column}`;
     case 'paths':
@@ -120,7 +122,7 @@ function osvSubject(entry: Finding[]): string {
   const fixed = typeof first.details.fixedVersion === 'string' ? `fix ${first.details.fixedVersion}` : 'no fix listed';
   const dev = entry.filter(isDev).length;
   const devLabel = dev === 0 ? '' : dev === entry.length ? '  dev' : `  dev in ${dev} of ${entry.length}`;
-  return `${name}@${installed} ${where}  ${fixed}${devLabel}`;
+  return `${escapeNonAscii(name)}@${installed} ${where}  ${fixed}${devLabel}`;
 }
 
 /**
@@ -812,17 +814,18 @@ function nodeModulesSkippedLine(result: RunResult): string[] {
  * to, which gates were not covered by any of it, and where the programs that
  * did run came from.
  */
-function trustBaseLines(result: RunResult): string[] {
+function trustBaseLines(result: RunResult): TrustBlock {
+  const fixed = (line: string): TrustBlock => ({ lines: [line], countAt: null, proposedAt: 0, proposed: 0 });
   if (result.trustBase === null) {
-    return [];
+    return { lines: [], countAt: null, proposedAt: 0, proposed: 0 };
   }
   if (result.trustBase.notGiven === true) {
-    return ['  pull-request mode: no trust base was given, so no rules were read.'];
+    return fixed('  pull-request mode: no trust base was given, so no rules were read.');
   }
   // A refused ref gave no rules and no gate was asked what the pull request
   // proposes, so neither "rules from <ref>" nor a proposal count is true.
   if (result.trustBase.refusal !== null && result.trustBase.refusal !== undefined) {
-    return ['  pull-request mode: the trust base was refused, so no rules were read.'];
+    return fixed('  pull-request mode: the trust base was refused, so no rules were read.');
   }
   // A run of the policy the pull request adds took no rule from the ref: it
   // has none. The count that follows is of what the head wrote and this run
@@ -835,6 +838,9 @@ function trustBaseLines(result: RunResult): string[] {
           'listed as proposed and was not applied.',
       ]
     : [`  pull-request mode: rules from ${result.trustBase.ref}. ${proposalCount(result)}.`];
+  // The count line is the first line and the proposed lines are one run
+  // directly under the lead: the two places the head block points at.
+  const proposedAt = lines.length;
   for (const proposal of result.proposals) {
     lines.push(`  proposed  ${proposal.product.padEnd(13)} ${proposal.line}`);
   }
@@ -842,7 +848,56 @@ function trustBaseLines(result: RunResult): string[] {
     lines.push(`  NOT in pull-request mode  ${gate.role}  ${gate.product}  ${reason}`);
   }
   lines.push(...baseMovedSentences(result).map((moved) => `  ${moved}`), ...nodeModulesSkippedLine(result));
-  return lines;
+  return { lines, countAt: 0, proposedAt, proposed: result.proposals.length };
+}
+
+/**
+ * The pull-request-mode block and where two things sit in it: the count line
+ * (null when no rules were read, so there is no count) and the run of
+ * `proposed` lines. Indexes into `lines`.
+ */
+interface TrustBlock {
+  lines: string[];
+  countAt: number | null;
+  proposedAt: number;
+  proposed: number;
+}
+
+/**
+ * THE POINTER LINE, the last line of the head block on a run that read its
+ * rules from a trust base (audit 2026-12-08, M1). The step summary shows the
+ * control-change count line, the `proposed` lines and the preview's count
+ * line, and all three sit further down the report, among lines that carry
+ * text a pull request chose. The Action used to find them by looking through
+ * the whole report for a line of the right shape, so any text that reached
+ * the report as a line of its own could stand in for them or end the search
+ * early. Now conductor says where they are, in the head block, which is read
+ * by position, and the Action reads those line numbers and no others.
+ *
+ * A CLOSED SHAPE: fixed words and line numbers, counted from 1 as `sed -n`
+ * counts them, with no leading zero. The numbers are computed in renderText
+ * from the finished list of lines, every one of which goes through oneLine,
+ * so a number here is the line it says it is whatever text the report
+ * carries.
+ *
+ * The verdict line is named for the preview: the preview block, when there
+ * is one, is printed directly under the verdict sentence, a blank line and
+ * then its header (previewLines), so its header is two lines under the line
+ * named here and its count line three. Naming the verdict line instead of the
+ * preview keeps this line, and every line above the preview, the same with a
+ * preview and without one.
+ */
+export function controlChangesPointer(
+  countLine: number,
+  proposedFirst: number,
+  proposed: number,
+  verdictLine: number
+): string {
+  const lines =
+    proposed === 0
+      ? '0 proposed'
+      : `${proposed} proposed, at report lines ${proposedFirst} to ${proposedFirst + proposed - 1}`;
+  return `control-changes: count at report line ${countLine}; ${lines}; verdict at report line ${verdictLine}`;
 }
 
 /**
@@ -983,7 +1038,8 @@ export function gateOutcomeWords(gate: GateOutcome): string {
 /**
  * The header the preview block starts with, in the report and the comment.
  * scripts/lib/pr-comment.mjs spells it too, to cut the preview first from a
- * comment over the limit, and action.yml stops its summary scan at it.
+ * comment over the limit, and action.yml checks that the line two under
+ * the verdict line the head block names is this one (controlChangesPointer).
  */
 export const PREVIEW_HEADER = 'Preview under the proposed rules (does not affect the verdict)';
 
@@ -1119,7 +1175,9 @@ export function gateLogLines(result: RunResult, options: { terminal?: boolean } 
   for (const gate of result.treeUnchanged) {
     lines.push(notRun(gate.role, gate.product, 'head tree equals the base tree'));
   }
-  return lines;
+  // One job-log line each, whatever a gate's version string holds: the
+  // quoted reasons are cleaned where they are made, the version is not.
+  return lines.map(oneLine);
 }
 
 /**
@@ -2323,14 +2381,16 @@ function versionLine(version: string | undefined): string[] {
 /**
  * THE HEAD BLOCK: the version line, the verdict-token line directly under it
  * (the first line without a version), then the run-level fixed lines, then
- * one line per gate, then the named findings. Contiguous, in that order. A
+ * one line per gate, then the named findings, then the pointer line
+ * renderText adds on a run that read rules from a trust base
+ * (controlChangesPointer). Contiguous, in that order. A
  * reader of the report (the Action, the comment poster) takes lines from the
  * third on for as long as each matches and stops at the first that does not.
  * Down to the last per-gate line every line is a closed shape: no text from
  * a gate or a pull request sits there. The named findings under them do
  * carry such text, each field escaped and capped by summaryField, each line
- * starting with a fixed word. The closing verdict sentence is a separate
- * thing and stays where it was.
+ * starting with a fixed word. The pointer line is a closed shape again.
+ * The closing verdict sentence is a separate thing and stays where it was.
  */
 function headerLines(result: RunResult, options: TextOptions): string[] {
   return [
@@ -2340,6 +2400,18 @@ function headerLines(result: RunResult, options: TextOptions): string[] {
     ...gateSummaryLines(result),
     ...findingSummaryLines(result, findingsHeading(result)),
   ];
+}
+
+/**
+ * The report as text: every line through oneLine (src/escape.ts), then joined.
+ * This is the one place a report line is finished, on every path through
+ * renderText, so no entry of `lines` can become two lines of the report,
+ * whatever a gate or the scanned repository put into it (audit 2026-12-08,
+ * M1). The line numbers in the head block's pointer line rely on exactly
+ * that: entry N is line N.
+ */
+function finishReport(lines: string[]): string {
+  return `${lines.map(oneLine).join('\n')}\n`;
 }
 
 export function renderText(result: RunResult, options: TextOptions = {}): string {
@@ -2357,18 +2429,16 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
       verdict(result, Boolean(options.advisory)),
       ...refusal,
     ];
-    return `${lines.join('\n')}\n`;
+    return finishReport(lines);
   }
 
   // The preview, when there is one, goes after everything else: after the
   // one-line summary here and after the verdict line below, so every report
   // line above it is byte for byte the same run's without one.
   const preview = previewLines(result, Boolean(options.verbose));
-  const withPreview = (report: string): string =>
-    preview.length === 0 ? report : `${report}${preview.join('\n')}\n`;
 
   if (refusal.length === 0 && !options.verbose && isFullyClean(result)) {
-    return withPreview(`${summaryLine(result)}\n`);
+    return finishReport([summaryLine(result), ...preview]);
   }
 
   // Counted over EVERY gate, unenforced ones included, and deliberately not
@@ -2391,8 +2461,8 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
   // enabled gate, so "N gate(s), N finding(s)" described a run that did not
   // happen (the same defect jobLogSummary was fixed for, issue #46).
   const refused = refusal.length > 0;
+  const head = headerLines(result, options);
   const lines: string[] = [
-    ...headerLines(result, options),
     ...refusal,
     ...(refused ? [''] : []),
     refused
@@ -2418,8 +2488,10 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
   }
 
   const trust = trustBaseLines(result);
-  if (trust.length > 0) {
-    lines.push('', ...trust);
+  // Where the pull-request-mode block starts, as an index into `lines`.
+  const trustAt = lines.length + 1;
+  if (trust.lines.length > 0) {
+    lines.push('', ...trust.lines);
   }
 
   // A derived severity is marked with a trailing asterisk above; say what
@@ -2444,7 +2516,29 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
   }
 
   lines.push('', verdict(result, Boolean(options.advisory)));
-  return withPreview(`${lines.join('\n')}\n`);
+
+  // THE POINTER LINE, last in the head block: where the count line, the
+  // proposed lines and the verdict sentence are in the finished report. A
+  // report line number is the head block's length, the pointer line itself,
+  // and the index under them, counted from 1. The verdict sentence is the
+  // last entry of `lines`; the preview, when there is one, follows it.
+  const pointers = trust.countAt === null ? 0 : 1;
+  const lineNumber = (index: number): number => head.length + pointers + index + 1;
+  return finishReport([
+    ...head,
+    ...(trust.countAt === null
+      ? []
+      : [
+          controlChangesPointer(
+            lineNumber(trustAt + trust.countAt),
+            lineNumber(trustAt + trust.proposedAt),
+            trust.proposed,
+            lineNumber(lines.length - 1)
+          ),
+        ]),
+    ...lines,
+    ...preview,
+  ]);
 }
 
 /**
