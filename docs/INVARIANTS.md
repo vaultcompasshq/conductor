@@ -6705,6 +6705,31 @@ closes the case the audit ran:
   neither is dropped in silence, since the head block said they are there.
   The preview's count line is copied only when the line two under V is the
   preview header, whole, and the line after it has the fixed shape.
+- a missing pointer is said, not left out, where one is owed (review of
+  M1). conductor writes the pointer line on every report of a run that
+  read its rules from a trust base, and on no other: a run with no trust
+  base, and a run whose trust base was refused or not given, has none
+  (it prints a fixed `trust-base:` run-level line in the head block
+  instead). So the gates step notes whether it passed `--trust-base` (the
+  `trust-base` input set, or `GITHUB_BASE_REF` set with the commit id the
+  fetch step published), and when it did, the head block carried no
+  `trust-base:` line and the scan read no pointer, the summary says the
+  control changes could not be read, with a line telling the reader to
+  read the report. That covers a conductor older than the pointer and a
+  newer one whose head block has a line this Action's shapes do not know,
+  where the scan stops above the pointer. A run with no trust base shows
+  no control-changes block and no placeholder.
+- each copied `proposed` line is cut to 1000 bytes, its last three bytes
+  `...` (the marker `summaryField` uses), and kept whole at 1000 or under.
+  The count line was already refused over 700 and the preview's line over
+  200, but a proposed line carries an allow value a pull request writes,
+  of any length, and GitHub drops a step summary over 1 MiB whole, verdict
+  included: 50 proposals with a 30,000-character allow value made a 1.5 MB
+  summary. At 1000 the 50 lines are at most about 51 KB, and the whole
+  summary stays under about 120 KB at worst (the head block scan reads at
+  most 100 lines of at most 600 bytes, the count line is at most 700, the
+  preview line 200, and the rest is fixed words and one SARIF path of at
+  most 200).
 
 WHY A PULL REQUEST CANNOT FORGE OR SUPPRESS THEM. The pointer line cannot be
 written by anything but conductor: it is read by position at the end of the
@@ -6716,15 +6741,23 @@ the report is not read by this block at all, so its shape does not matter.
 What a pull request can still influence in the summary is what it could
 always influence by really proposing something: how many `proposed` lines
 there are, and the text after the product name on each, which is the gate's
-own description of the change (an allow value included) on one line,
-replaced when it is not printable ASCII or holds a backtick; and the fields
+own description of the change (an allow value included) on one line, cut
+to 1000 bytes, replaced when it is not printable ASCII or holds a
+backtick; and the fields
 of the named findings, under rule two below. With an Action older than the
 pointer and a conductor that prints it, the old search still runs, over a
 report that no longer holds a forged line. With a conductor older than the
-pointer the summary has no control-changes block and no preview line (the
-report and the comment still carry them); on a pull request the Action
-refuses a conductor pinned below its own tag, so that pairing needs an
-explicit trust-base input off a pull request.
+pointer, on a run handed a trust base, the summary has one line saying the
+control changes could not be read, and no preview line (the report and the
+comment still carry them). On a pull request the validate step refuses a
+`conductor-version` below the `TAG_CONDUCTOR_*` constants in action.yml.
+As of this commit those constants and the input's default are still
+0.19.2, a conductor that writes no pointer, so until the release that
+raises them to a version that does, a trust-base run of the Action at this
+commit shows that line rather than the control changes. Once they are
+raised, a pull-request run can no longer pair the Action with a conductor
+older than the pointer, and only an explicit trust-base input off a pull
+request can.
 Pinned by tests/action.test.ts (describe block "a pull request that writes line breaks into the report (audit 2026-12-08, M1)"),
 one test per shape the audit forged, each rendering a hostile run with
 `renderText` and reading it with the step's own script; by
@@ -6732,7 +6765,10 @@ tests/action.test.ts ("reads the lines the pointer names and not a line of the s
 "reads the pointer line only as the last line of the head block, and only one",
 "copies no pointer line that is not the closed shape whole, a leading zero included",
 "says the control changes could not be read when the pointer names lines that cannot be them",
-"says so, and copies nothing, when a line the pointer names is not a count line or a proposed line" and
+"says so, and copies nothing, when a line the pointer names is not a count line or a proposed line",
+"says the control changes could not be read when a trust-base run has no pointer line in its head block",
+"shows no control changes and no placeholder when a run with no trust base has no pointer line",
+"cuts a proposed line over 1000 characters to 1000 with a ... marker, and keeps 50 of 30000 under 1 MiB" and
 "copies a preview line only when the header is exactly two lines under the verdict line the pointer names");
 and by tests/output-text.test.ts ("points, from the head block, at the real count line, proposed lines and verdict sentence" and
 "prints no pointer line without a trust base, or when the trust base gave no rules").

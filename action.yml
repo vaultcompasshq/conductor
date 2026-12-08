@@ -1153,6 +1153,10 @@ runs:
         # containing a bracket or a star is matched against the workspace,
         # handing the gate whatever happens to be checked out.
         ARGS=(run --stage "$STAGE" --format sarif --output "$OUTPUT")
+        # 1 once --trust-base is added to ARGS below, on either branch. The
+        # step summary reads it: a run handed a trust base whose report
+        # names no control-change lines says so rather than show nothing.
+        trust_base_passed=0
 
         # ONE RUN, TWO OUTPUTS (issue #85). The same run that writes the SARIF
         # log and sets this step's exit code also writes the text report, with
@@ -1239,6 +1243,7 @@ runs:
         # would be settable by the very pull request the mode exists to judge.
         if [ -n "$TRUST_BASE" ]; then
           ARGS+=(--trust-base "$TRUST_BASE")
+          trust_base_passed=1
         elif [ -n "${GITHUB_BASE_REF:-}" ]; then
           # THE BASE COMMIT COMES FROM THE "Fetch the trust base" STEP, which
           # holds a token that no conductor-running step holds, and it is passed as a FULL
@@ -1257,6 +1262,7 @@ runs:
             exit 2
           fi
           ARGS+=(--trust-base "$TRUST_BASE_SHA")
+          trust_base_passed=1
           # THE ADOPTION PROPOSAL (issue 101): on a base with no policy, a
           # pull request that adds one is reported as a proposal, exit 0,
           # instead of refused. That is a run which enforces nothing and
@@ -1523,6 +1529,10 @@ runs:
               control_first=0
               control_last=0
               verdict_at=""
+              # 1 when the head block carried a "trust-base: refused" or
+              # "trust-base: not given" run-level line: no rules were read,
+              # so conductor writes no pointer line and none is owed.
+              trust_base_no_rules=0
               while IFS= read -r head_line || [ -n "$head_line" ]; do
                 head_line_number=$((head_line_number + 1))
                 if [ "$head_line_number" -le 2 ]; then
@@ -1556,6 +1566,9 @@ runs:
                 elif [ "$head_stage" -eq 0 ]; then
                   if [ "${#gate_lines[@]}" -eq 0 ] && [[ "$head_line" =~ $run_level_shape ]]; then
                     printf '%s\n\n' "$head_line" >> "$GITHUB_STEP_SUMMARY"
+                    if [[ "$head_line" == 'trust-base: '* ]]; then
+                      trust_base_no_rules=1
+                    fi
                     head_end="$head_line_number"
                     continue
                   elif [[ "$head_line" =~ $gate_shape ]]; then
@@ -1631,7 +1644,12 @@ runs:
               # and never copied, since the block is a code fence. A line that
               # is not what the pointer said it would be is replaced by a
               # placeholder too: it is never dropped in silence, because the
-              # head block said a control change is there. At most 50 lines.
+              # head block said a control change is there. At most 50 lines,
+              # and each copied line is cut to 1000 bytes, its last three
+              # "..." (the marker summaryField in src/escape.ts uses), so the
+              # block is at most about 51 KB: GitHub drops a step summary over
+              # 1 MiB whole, verdict included, and an allow value a pull
+              # request writes has no length of its own (review of M1).
               # The count line has two leads: rules from the ref, or, on a run
               # of the policy the pull request adds, no policy on the ref.
               #
@@ -1695,7 +1713,11 @@ runs:
                         if [[ "$proposal_rest" == *'`'* ]] || ! [[ "$proposal_rest" =~ $printable_shape ]]; then
                           proposal_lines+=("proposed  ${proposal_product}  (line omitted: unsafe characters)")
                         else
-                          proposal_lines+=("${report_line#  }")
+                          proposal_copy="${report_line#  }"
+                          if [ "${#proposal_copy}" -gt 1000 ]; then
+                            proposal_copy="${proposal_copy:0:997}..."
+                          fi
+                          proposal_lines+=("$proposal_copy")
                         fi
                       else
                         proposal_lines+=('proposed  (line omitted: not a proposed line; read the report)')
@@ -1719,6 +1741,21 @@ runs:
               fi
               if [ "$control_unreadable" -eq 1 ]; then
                 printf 'control changes:\n\n```text\n(could not be read from the report: its head block names lines that cannot be the control changes; read the report)\n```\n\n' >> "$GITHUB_STEP_SUMMARY"
+              elif [ -z "$control_count_at" ] && [ "$trust_base_passed" -eq 1 ] && [ "$trust_base_no_rules" -eq 0 ]; then
+                # NO POINTER ON A RUN HANDED A TRUST BASE (audit 2026-12-08,
+                # review of M1). conductor writes the pointer line on every
+                # report of a run that read its rules from a trust base, and
+                # only there (src/output-text.ts, renderText); a refused or
+                # not-given trust base reads no rules, prints its fixed
+                # "trust-base:" line in the head block instead, and owes none.
+                # Any other run handed one and showing no pointer is an older
+                # conductor that does not write it, or a newer one whose head
+                # block holds a line this Action's shapes do not know, so the
+                # scan ended above it. Either way the control changes are in
+                # the report and were not read: said, never left out in
+                # silence. A run with no trust base has no pointer to miss,
+                # and shows nothing here.
+                printf 'control changes:\n\n```text\n(could not be read from the report: its head block does not say where they are; read the report)\n```\n\n' >> "$GITHUB_STEP_SUMMARY"
               elif [ -n "$control_count_at" ]; then
                 {
                   printf 'control changes:\n\n```text\n'

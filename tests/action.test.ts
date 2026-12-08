@@ -2852,6 +2852,8 @@ describe('action.yml: the verdict token from the gates step', () => {
     shell?: string;
     /** LANG and LC_ALL for the step; neither is set when left out. */
     locale?: string;
+    /** The trust-base input; empty, so no trust base is passed, when left out. */
+    trustBase?: string;
   }): VerdictRun {
     const supportsFlag = options.supportsFlag ?? true;
     const dir = tempDir();
@@ -2917,7 +2919,7 @@ describe('action.yml: the verdict token from the gates step', () => {
       GITHUB_BASE_REF: '',
       GITHUB_HEAD_REF: '',
       BASE_REF: '',
-      TRUST_BASE: '',
+      TRUST_BASE: options.trustBase ?? '',
       SPEC: '',
       STAGE: 'ci',
       OUTPUT: options.output ?? 'conductor.sarif',
@@ -4001,6 +4003,65 @@ describe('action.yml: the verdict token from the gates step', () => {
     const run = runGatesForVerdict({ exit: 0, body: pointedReport({ proposed: many }) });
     expect(run.summary.match(/^proposed {2}/gm)).toHaveLength(50);
     expect(run.summary).toContain('(3 more in the report)\n');
+  });
+
+  it('cuts a proposed line over 1000 characters to 1000 with a ... marker, and keeps 50 of 30000 under 1 MiB', () => {
+    const value = 'a'.repeat(30000);
+    const many = Array.from({ length: 50 }, (_, i) => `  proposed  dep-guard     .dep-guard.json changed ${i} (allow: "${value}")`);
+    const run = runGatesForVerdict({ exit: 0, trustBase: 'main', body: pointedReport({ proposed: many }) });
+    expect(run.status).toBe(0);
+    expect(Buffer.byteLength(run.summary)).toBeLessThan(1024 * 1024);
+    const copied = run.summary.split('\n').filter((line) => line.startsWith('proposed  '));
+    expect(copied).toHaveLength(50);
+    copied.forEach((line, i) => {
+      const whole = (many[i] as string).trimStart();
+      expect(line).toBe(`${whole.slice(0, 997)}...`);
+      expect(line).toHaveLength(1000);
+    });
+    // At the cap a line is copied whole, with no marker.
+    const exact = `  proposed  dep-guard     ${'b'.repeat(1000 - 'proposed  dep-guard     '.length)}`;
+    const atCap = runGatesForVerdict({ exit: 0, body: pointedReport({ proposed: [exact] }) });
+    expect(atCap.summary).toBe(`conductor verdict: pass\n\n${controlBlock([COUNT.trimStart(), exact.trimStart()])}`);
+  });
+
+  it('says the control changes could not be read when a trust-base run has no pointer line in its head block', () => {
+    const unread = controlBlock([
+      '(could not be read from the report: its head block does not say where they are; read the report)',
+    ]);
+    // An older conductor that writes no pointer line.
+    const older = [
+      'conductor 9.9.9',
+      'verdict-token: pass',
+      'conductor run: 1 gate(s), 0 finding(s)',
+      '',
+      COUNT,
+      '  proposed  dep-guard     a change',
+      '',
+      'verdict: exit 0, every enabled gate ran and none blocked.',
+      '',
+    ].join('\n');
+    // A newer conductor whose head block has a line this Action does not know
+    // above the pointer, so the scan ends before it.
+    const newer = pointedReport({ head: ['some-future-line: 1'], proposed: ['  proposed  dep-guard     a change'] });
+    for (const body of [older, newer]) {
+      const run = runGatesForVerdict({ exit: 0, trustBase: 'main', body });
+      expect([run.status, run.summary]).toEqual([0, `conductor verdict: pass\n\n${unread}`]);
+    }
+    // A refused trust base reads no rules, so no pointer is owed and none is asked for.
+    const refused = runGatesForVerdict({
+      exit: 2,
+      trustBase: 'main',
+      body: 'conductor 9.9.9\nverdict-token: could-not-run\ntrust-base: refused, no rules were read and no gate ran\n',
+    });
+    expect(refused.summary).toBe(
+      'conductor verdict: could-not-run\n\ntrust-base: refused, no rules were read and no gate ran\n\n'
+    );
+  });
+
+  it('shows no control changes and no placeholder when a run with no trust base has no pointer line', () => {
+    const body = 'conductor 9.9.9\nverdict-token: pass\nconductor run: 1 gate(s), 0 finding(s)\n\nverdict: exit 0, x\n';
+    const run = runGatesForVerdict({ exit: 0, body });
+    expect([run.status, run.summary]).toEqual([0, 'conductor verdict: pass\n\n']);
   });
 
   it('never copies a count line that holds a backtick, or one over 700 characters', () => {
