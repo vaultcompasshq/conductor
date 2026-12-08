@@ -841,9 +841,9 @@ Five properties, each load-bearing:
   gate conductor runs on a pull-request run, however it was installed; a
   build below it is could-not-run there. The TAG constants are the tested
   versions this TAG ships. One constant serving both is how raising one
-  silently raises the other. As of v0.19.2 the two differ for dep-guard (TAG
-  constant 0.21.0, floor 0.10.1), vault-guard (TAG constant 1.13.6, floor
-  1.9.1) and intent-guard (TAG constant 1.10.6, floor 1.8.1); a tag that ships
+  silently raises the other. As of v1.0.0 the two differ for dep-guard (TAG
+  constant 0.22.1, floor 0.10.1), vault-guard (TAG constant 1.15.0, floor
+  1.9.1) and intent-guard (TAG constant 1.11.0, floor 1.8.1); a tag that ships
   a newer gate raises the TAG constants and need not raise the floor.
 - The comparison is against those hardcoded constants, never against anything
   derived from an input. An input looks identical whether a consumer pinned the
@@ -6751,13 +6751,13 @@ pointer, on a run handed a trust base, the summary has one line saying the
 control changes could not be read, and no preview line (the report and the
 comment still carry them). On a pull request the validate step refuses a
 `conductor-version` below the `TAG_CONDUCTOR_*` constants in action.yml.
-As of this commit those constants and the input's default are still
-0.19.2, a conductor that writes no pointer, so until the release that
-raises them to a version that does, a trust-base run of the Action at this
-commit shows that line rather than the control changes. Once they are
-raised, a pull-request run can no longer pair the Action with a conductor
-older than the pointer, and only an explicit trust-base input off a pull
-request can.
+As of v1.0.0 those constants and the input's default are 1.0.0, the first
+conductor that writes the pointer, so a pull-request run can no longer
+pair the Action with a conductor older than the pointer, and only an
+explicit trust-base input off a pull request can. Between the fix and
+v1.0.0 those constants were still 0.19.2, which writes no pointer, so a
+trust-base run of the Action at a commit in that range shows the
+could-not-be-read line rather than the control changes.
 Pinned by tests/action.test.ts (describe block "a pull request that writes line breaks into the report (audit 2026-12-08, M1)"),
 one test per shape the audit forged, each rendering a hostile run with
 `renderText` and reading it with the step's own script; by

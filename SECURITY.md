@@ -7,8 +7,8 @@
 | Latest published minor | :white_check_mark: |
 | Any earlier minor      | :x:                |
 
-conductor is pre-1.0, so an earlier minor is not patched. The latest published
-minor is the one `npm view @vaultcompass/conductor version` reports.
+An earlier minor is not patched. The latest published minor is the one
+`npm view @vaultcompass/conductor version` reports.
 
 ## Reporting a vulnerability
 
