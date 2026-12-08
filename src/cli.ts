@@ -936,7 +936,7 @@ export function buildProgram(): Command {
     )
     .option(
       '--spec <path>',
-      'the spec the intent gate imports its contract from, outranking a Spec: line in the pull request body and the branch-name convention. On a pull-request run (--trust-base) the spec is read from the base ref, and a frozen contract on the base takes precedence over it'
+      'the spec the intent gate imports its contract from, outranking a Spec: line in the pull request body and the branch-name convention. On a pull-request run (--trust-base) the spec is read from the base ref, and a frozen contract on the base takes precedence over it, as does an unfrozen one when the policy sets require-frozen: false'
     )
     .option(
       '--verbose',
