@@ -14,7 +14,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-XX
+## [1.0.0] - 2026-12-08
 
 **The first 1.x release.** The version moves from 0.19.2 to 1.0.0. This
 repository has written down no compatibility policy beyond what this file's
