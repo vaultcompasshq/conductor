@@ -20,6 +20,14 @@ if you are changing anything that touches the gates, get it running.
 
 ## Tests
 
+`pnpm test` runs in two passes (`scripts/run-tests.mjs`): every suite in
+parallel except the few that assert a real wall-clock deadline against a stub
+gate, then those one at a time. A suite whose assertion depends on a limit of
+a few seconds on a real clock goes in `SERIAL_SUITES` there, rather than
+getting a wider limit; `scripts/tests/run-tests.test.mjs` checks that the
+first pass leaves out exactly that list. Arguments (`pnpm test
+tests/some.test.ts`) skip the split and run one jest pass as given.
+
 Fixtures under `tests/fixtures` are the literal stdout of a real gate
 binary, captured once and committed unchanged, with the gate version in the
 file name. Do not hand-write one. A hand-written fixture only proves the
