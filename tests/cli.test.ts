@@ -656,6 +656,23 @@ describe('conductor init --project (issue #55)', () => {
     expect(readFileSync(hookPath(withProject), 'utf8')).toBe(readFileSync(hookPath(withoutProject), 'utf8'));
   });
 
+  it('exits 2 and still writes the policy file when only the hook is refused (issue 206)', () => {
+    const repo = gitRepo();
+    const shared = tempDir();
+    spawnSync('git', ['config', 'core.hooksPath', shared], { cwd: repo });
+
+    const result = runCli(repo, ['init', '--hook'], tempDir());
+
+    // The exit code stays a refusal: the hook the command was asked for is
+    // not there. The policy file is, and the message says both.
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/^conductor init: wrote everything except the pre-commit hook, which was refused\.$/m);
+    expect(result.stderr).toMatch(/hooks-path-outside-repository/);
+    expect(existsSync(path.join(repo, '.guardrails.yaml'))).toBe(true);
+    expect(existsSync(path.join(shared, 'pre-commit'))).toBe(false);
+  });
+
   it('exits 2 naming the path when --project is not inside a git repository', () => {
     const outside = tempDir();
 

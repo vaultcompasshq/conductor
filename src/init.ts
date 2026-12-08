@@ -283,6 +283,14 @@ export interface InitResult {
    */
   hookRequested: boolean;
   /**
+   * True when --hook was given and the HOOK was refused, and nothing else
+   * was (issue 206): the policy file and the manifest are planned and
+   * written as on a run without --hook, `conflicts` says why the hook was
+   * not, and `ok` stays false so the exit code stays a refusal. Absent on
+   * every other result, and false once apply itself has refused or failed.
+   */
+  hookRefused?: boolean;
+  /**
    * Which hook manager owns this repository's pre-commit hook, as detected.
    * `husky` means hookPath is the TRACKED file rather than the generated
    * one git executes.
@@ -514,7 +522,10 @@ export function planInit(options: InitOptions): InitResult {
         'install this repository hook on every repository on the machine. Set a repository-local ' +
         'core.hooksPath (git config core.hooksPath .git/hooks) and re-run init.',
     });
-    return { ...base, repoRoot: root };
+    return refuseHook(options, root, policyPath, base, actions, writes, records, {
+      hookPath: '',
+      hookManager: 'native',
+    });
   }
 
   // What git executes. Under husky this is a generated dispatcher rather
@@ -547,7 +558,10 @@ export function planInit(options: InitOptions): InitResult {
           reason: 'generated-hook',
           guidance: generatedHookGuidance(generatedBy, rel),
         });
-        return { ...base, repoRoot: root, hookPath: executedHookPath, hookManager: generatedBy };
+        return refuseHook(options, root, policyPath, base, actions, writes, records, {
+          hookPath: executedHookPath,
+          hookManager: generatedBy,
+        });
       }
     }
 
@@ -578,12 +592,10 @@ export function planInit(options: InitOptions): InitResult {
         reason: 'managed-hooks',
         guidance: managedHooksGuidance(managedBy.manager, rel, managedBy.detectedIn),
       });
-      return {
-        ...base,
-        repoRoot: root,
+      return refuseHook(options, root, policyPath, base, actions, writes, records, {
         hookPath: executedHookPath,
         hookManager: managedBy.manager,
-      };
+      });
     }
 
     // HUSKY ON A FRESH CLONE. core.hooksPath is set by husky's own install
@@ -676,7 +688,7 @@ export function planInit(options: InitOptions): InitResult {
         reason: 'changed-since-init',
         guidance: editedManagedGuidance(relHook),
       });
-      return { ...base, repoRoot: root, hookPath, hookManager };
+      return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
     }
   } else if (existingHook !== undefined && existingHook.trim().length > 0) {
     const gateProduct = detectGateHook(existingHook);
@@ -692,7 +704,7 @@ export function planInit(options: InitOptions): InitResult {
             : ' Note that husky is not installed in this clone (core.hooksPath is not set), so that hook ' +
               "does not run at all until the install (husky's prepare script) has run."),
       });
-      return { ...base, repoRoot: root, hookPath, hookManager };
+      return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
     }
     if (!options.adopt) {
       conflicts.push({
@@ -700,7 +712,7 @@ export function planInit(options: InitOptions): InitResult {
         reason: 'gate-hook',
         guidance: gateHookGuidance(gateProduct, relHook),
       });
-      return { ...base, repoRoot: root, hookPath, hookManager };
+      return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
     }
     adoptedFrom = { product: gateProduct, content: existingHook };
     actions.push({
@@ -964,6 +976,35 @@ function finishPlanWithoutHook(
   });
 }
 
+/**
+ * The plan when --hook was given and the hook is refused (issue 206): the
+ * refusal is about the hook alone, so everything else is planned exactly as
+ * on a run without --hook. Refusing the policy file too left a machine with
+ * a global core.hooksPath two commands from done, and the first of the two
+ * said "nothing was written" about a file nothing was wrong with. `ok` stays
+ * false: the hook the command was asked for is not there, and the exit code
+ * says so.
+ *
+ * Called only before any hook write or record is planned, so the plan it
+ * returns never touches the hook file.
+ */
+function refuseHook(
+  options: InitOptions,
+  root: string,
+  policyPath: string,
+  base: InitResult,
+  actions: InitAction[],
+  writes: InitResult['writes'],
+  records: InitResult['records'],
+  hook: { hookPath: string; hookManager: HookManager }
+): InitResult {
+  return {
+    ...finishPlan(options, root, policyPath, base, actions, writes, records, { ...hook, adoptedFrom: null }),
+    ok: false,
+    hookRefused: true,
+  };
+}
+
 /** The conflict for a manifest path that resolves outside the repository. */
 function manifestOutsideConflict(): InitConflict {
   return {
@@ -992,7 +1033,9 @@ function writeManifestFile(target: string, body: string): void {
 }
 
 export function applyInit(plan: InitResult, options: InitOptions): InitResult {
-  if (!plan.ok || plan.dryRun || plan.alreadyInstalled) {
+  // A refused hook is the one not-ok plan that still has something to write:
+  // the policy file and the manifest (issue 206). It stays not ok throughout.
+  if ((!plan.ok && plan.hookRefused !== true) || plan.dryRun || plan.alreadyInstalled) {
     return plan;
   }
 
@@ -1024,7 +1067,7 @@ export function applyInit(plan: InitResult, options: InitOptions): InitResult {
   // The manifest's own path first, and before any write at all, so the
   // manifest is written inside the repository or nothing is written.
   if (!manifestPathInsideRepo(plan.repoRoot, path.join(plan.repoRoot, MANIFEST_RELATIVE_PATH))) {
-    return { ...plan, ok: false, conflicts: [...plan.conflicts, manifestOutsideConflict()] };
+    return { ...plan, ok: false, hookRefused: false, conflicts: [...plan.conflicts, manifestOutsideConflict()] };
   }
   const escaping = [
     ...plan.writes.map((write) => write.path),
@@ -1034,6 +1077,7 @@ export function applyInit(plan: InitResult, options: InitOptions): InitResult {
     return {
       ...plan,
       ok: false,
+      hookRefused: false,
       conflicts: [
         ...plan.conflicts,
         ...escaping.map((candidate) => ({
@@ -1097,6 +1141,7 @@ export function applyInit(plan: InitResult, options: InitOptions): InitResult {
     return {
       ...plan,
       ok: false,
+      hookRefused: false,
       conflicts: [
         ...plan.conflicts,
         {
@@ -1411,8 +1456,49 @@ export function revertInit(options: InitOptions): RevertResult {
   return { ok: false, actions, conflicts, dryRun };
 }
 
+/**
+ * A run whose hook was refused and whose policy file was not (issue 206):
+ * what was written, then what was refused and why, in that order, so the
+ * refusal never reads as "nothing was written" and the files never read as
+ * a success.
+ */
+function renderHookRefused(result: InitResult): string {
+  const wrote = result.actions.some((action) => action.kind !== 'skip');
+  const lines: string[] = [
+    !wrote
+      ? `conductor init${result.dryRun ? ' (dry run)' : ''}: the pre-commit hook ${
+          result.dryRun ? 'would be' : 'was'
+        } refused; nothing else needed writing.`
+      : result.dryRun
+        ? 'conductor init (dry run): would write everything except the pre-commit hook, which would be refused.'
+        : 'conductor init: wrote everything except the pre-commit hook, which was refused.',
+  ];
+  for (const action of result.actions) {
+    const verb = action.kind === 'skip' ? 'skip' : result.dryRun ? 'would write' : 'wrote';
+    lines.push(`  ${verb} ${action.path} (${action.detail})`);
+  }
+  for (const conflict of result.conflicts) {
+    lines.push(`  ${result.dryRun ? 'would refuse' : 'refused'} ${conflict.path} (${conflict.reason})`);
+    lines.push(`    ${conflict.guidance}`);
+  }
+  lines.push(...(result.notes ?? []));
+  lines.push(
+    result.dryRun
+      ? 'No pre-commit hook was written, and nothing else: this was a dry run. Without --dry-run the hook ' +
+          'is refused the same way and the command exits 2.'
+      : 'No pre-commit hook was written, so no gate runs at commit time yet; the refused entry above says ' +
+          `what to do about it. ${POLICY_FILE_NAME} is in place and "conductor run" reads it. This command ` +
+          'exits 2 because the hook it was asked for was refused.'
+  );
+  return lines.join('\n');
+}
+
 export function renderInitHuman(result: InitResult): string {
   const lines: string[] = [];
+
+  if (result.hookRefused === true) {
+    return renderHookRefused(result);
+  }
 
   if (result.conflicts.length > 0) {
     lines.push('conductor init: nothing was written.');

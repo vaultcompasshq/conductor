@@ -24,6 +24,8 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   previous `--hook` run left behind, whether or not this invocation passes
   `--hook` itself.
 - `--dry-run` prints every file it would write or change and writes nothing.
+  With `--hook` it also prints a hook it would refuse, so
+  `conductor init --hook --dry-run` is the preview of `conductor init --hook`.
 - `--revert` removes exactly what a previous init wrote, and nothing else.
   A file changed since init is reported and left alone. The one exception is
   the `.guardrails/` line init appends to `.gitignore`: `--revert` does not
@@ -51,6 +53,18 @@ The rest of this section, on hook managers already wired into the
 repository, applies only when `--hook` is given: none of it is consulted,
 and none of it can block the policy file from being written, on a plain
 `conductor init`.
+
+A refused hook refuses only the hook. When `--hook` is given and init will
+not write the hook (a `core.hooksPath` that points outside the repository, a
+hook it does not recognise, another gate's own hook without `--adopt`, a hook
+manager's generated hook, or a managed hook somebody has edited), it still
+writes the policy file and the manifest, exactly as a run without `--hook`
+would, prints what it wrote and then what it refused and why, and exits 2:
+the hook the command was asked for is not there. Once the refusal is dealt
+with, `conductor init --hook` again adds only the hook. The refusals that
+are not about the hook write nothing: a directory that is not a git
+repository, `--adopt` or `--force` without `--hook`, and a manifest path that
+resolves outside the repository.
 
 Init recognises the hook manager already wired into the repository. husky is
 redirected to the tracked hook it maintains rather than the generated
@@ -326,6 +340,23 @@ checkout a tracked lockfile that is not on disk is still handed over and
 osv-scanner exits 127 on it, a false could-not-run that fails closed. Any other osv-scanner exit
 (127 is its error code) is could-not-run. A gitleaks older than 8.19 or an
 osv-scanner older than 2.0 is could-not-run, naming the floor.
+
+When an osv-scanner advisory blocks and lists a fix, the text report adds,
+once under that gate's findings, how to clear it: raise the package in your
+own manifest; or, when another package brings it in, upgrade that package or
+pin the fixed version with the override field of the package manager that
+wrote the lockfile (`overrides` for npm and bun, `overrides` in
+`pnpm-workspace.yaml` or `pnpm.overrides` in `package.json` for pnpm,
+`resolutions` for yarn); or, when neither can be done yet, an
+`[[IgnoredVulns]]` entry in `osv-scanner.toml`, which stops the advisory
+blocking while the vulnerable version stays installed and, on a pull
+request, counts only once it is on the base branch. The lines are built from
+the lockfile's name and the fix osv-scanner listed. osv-scanner does not say
+whether a package is direct or transitive or what brings it in, and
+conductor reads no lockfile to find out, so the lines give both routes and
+name the command that shows which applies (`npm explain`, `pnpm why`,
+`yarn why`). They are words only: no count, SARIF field or exit code reads
+them.
 
 `run --advisory` maps exit 1 to exit 0. It never touches exit 2: a gate that
 could not run is a different failure from a blocking finding, and advisory

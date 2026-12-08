@@ -103,6 +103,14 @@ already have a published advisory; a lockfile it is not handed is not
 scanned, and the report says which tracked dependency files were not handed
 to it.
 
+osv-scanner's report names the package, its version, the fixed version and
+the lockfile. It does not say whether your own manifest names the package or
+another dependency brings it in, and it gives no dependency path, so
+conductor cannot say which upgrade clears a blocking advisory. The report
+gives both routes instead (raise it in your manifest; or upgrade the package
+that brings it in, or pin the fixed version with your package manager's
+override field) and names the command that shows which applies.
+
 ## conductor itself
 
 conductor scans nothing. It adds no finding about your code. It reports on

@@ -3228,15 +3228,35 @@ and tests/init.test.ts ("advertises no bypass, in any branch of the hook it writ
 
 ## What init refuses to touch
 
-Six refusals, each returning early with a conflict and writing nothing. Five
-of them (foreign-hook, gate-hook, generated-hook, managed-hooks,
-hooks-path-outside-repository, the five below that mention a hook or
-`core.hooksPath`) live inside the `--hook` branch of `planInit` and cannot
+Six rules. Five of them are refusals of the HOOK (foreign-hook, gate-hook,
+generated-hook, managed-hooks, hooks-path-outside-repository, the five below
+that mention a hook or `core.hooksPath`), and so is the edited managed hook
+(changed-since-init, under "Re-running init over a hook conductor itself
+wrote"). They live inside the `--hook` branch of `planInit` and cannot
 fire at all without `--hook`: `finishPlanWithoutHook` (src/init.ts) skips
 hook detection entirely when `--hook` is not given, so a plain
 `conductor init` refuses none of them. Only the sixth, the existing-policy-
 file rule below, is unconditional: the policy file is checked in
 `finishPlan`, which every init reaches whether or not `--hook` was given.
+
+A REFUSED HOOK REFUSES ONLY THE HOOK (issue 206). Each of those refusals
+returns through `refuseHook` (src/init.ts#refuseHook), which plans the policy
+file, the manifest and the `.gitignore` line exactly as a run without
+`--hook` does, and returns the conflict with `ok: false` and
+`hookRefused: true`. `applyInit` writes that plan (src/init.ts#applyInit),
+and the hook file is in none of its writes: `refuseHook` is reached only
+before a hook write or record is planned. The result stays not ok, so the
+CLI still exits 2 and prints to stderr: the hook the command was asked for
+is not there. `renderInitHuman` (src/init.ts#renderInitHuman) says what was
+written and then what was refused, and never "nothing was written", which is
+kept for the refusals that write nothing: not-a-git-repository,
+flag-requires-hook, and apply's own (a manifest or write path outside the
+repository, a failed write), which also clear `hookRefused`. Before this, a
+refused hook wrote nothing at all, so a machine with a global
+`core.hooksPath` was two commands from done and the first of them printed
+"nothing was written" about a policy file nothing was wrong with. Pinned by
+tests/init.test.ts (describe block "a refused hook refuses only the hook (issue 206)")
+and, for the exit code, by tests/cli.test.ts ("exits 2 and still writes the policy file when only the hook is refused (issue 206)").
 
 There is a seventh refusal outside this list, and it is the one that fires
 on exactly the runs that do NOT have `--hook`: `flag-requires-hook`.
@@ -3362,7 +3382,7 @@ never runs once anything ahead of it fails.
 Pinned by tests/init.test.ts ("refuses on a bare clone that only DECLARES %s, with no hook file yet") (the bare clone: the key alone, with no
 hook file, for both managers), tests/init.test.ts ("does not let --force override the %s refusal") (`--force` and `--adopt` together do
 not override it), tests/init.test.ts ("reports the %s refusal under --dry-run too") (the same refusal under `--dry-run`, with no
-actions), tests/init.test.ts ("refuses on the hook %s really wrote, with no package.json at all") (the file each tool really wrote, with no package.json at
+hook action and nothing written), tests/init.test.ts ("refuses on the hook %s really wrote, with no package.json at all") (the file each tool really wrote, with no package.json at
 all, over three captured fixtures), tests/init.test.ts ("says nothing about %s when core.hooksPath takes .git/hooks out of play") (a custom `core.hooksPath` takes
 both managers out of play and init says nothing about them), tests/init.test.ts ("still refuses %s when core.hooksPath is set to the default .git/hooks") (setting
 `core.hooksPath` to the default `.git/hooks` does NOT, which is what makes
@@ -6040,6 +6060,41 @@ name `fetch-depth: 0`, and the enforcement rule above is unchanged
 no base, speaks of the whole history and never of a range or a pull request")
 and tests/gate-runner.test.ts ("under a trust base, keeps the range and
 pull-request wording").
+
+## How to clear a blocking advisory: both routes, from what osv-scanner printed
+
+Unreleased (issue 205). When an osv-scanner advisory blocks and lists a fix,
+the vulnerabilities gate's section of the text report adds, once and under
+its findings, how to clear it (src/output-text.ts#clearingLines): raise the
+package in your own manifest; or, when another package brings it in, upgrade
+that package or pin the fixed version with the package manager's override
+field; or an `[[IgnoredVulns]]` entry in `osv-scanner.toml`, with its cost.
+
+THE LINES READ THREE FACTS, ALL OF THEM OSV-SCANNER'S: that the finding
+blocks, that it carries a fixed version, and the NAME of the lockfile it was
+found through. The override field and the command that shows what brings a
+package in come from a fixed table keyed by that name
+(src/output-text.ts#OVERRIDE_ROUTES); a name the table does not hold gets
+"your package manager's own override mechanism", never a guess. No lockfile
+or manifest is opened, nothing is queried, and no dependency graph is
+resolved: the umbrella scans nothing.
+
+THE LINES NEVER SAY WHETHER A PACKAGE IS DIRECT OR TRANSITIVE, AND NEVER NAME
+A PARENT. osv-scanner's JSON, as the normalizer reads it
+(src/normalize.ts#normalizeOsvScanner), carries the package, its version and
+ecosystem, the advisory, the lockfile and a dev marker; it carries no
+dependency path and no direct-or-transitive mark. So both routes are given
+and the missing fact is named. The path the issue asked for (`parent > child`)
+is not printed, because nothing the gate reports supports it.
+
+WORDS ONLY. The lines are in the text report's gate section and nowhere
+else: not in the head block, the SARIF log, a count or the exit code. They
+are fixed text plus table entries, so no text a pull request chooses is
+printed by them. Nothing is said when no advisory blocks, when no blocking
+advisory lists a fix, under any other gate, or for a gate that could not
+run.
+
+Pinned by tests/output-text.test.ts (describe block "how to clear a blocking advisory that lists a fix (issue 205)").
 
 ## The repository root comes from --project or the cwd, and is passed explicitly everywhere
 
