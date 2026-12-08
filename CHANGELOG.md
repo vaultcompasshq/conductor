@@ -14,6 +14,57 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-XX
+
+**The first 1.x release.** The version moves from 0.19.2 to 1.0.0. This
+repository has written down no compatibility policy beyond what this file's
+header says: the action tag and the npm package version are two numbers, as
+in the guard repositories, and SECURITY.md supports the latest published
+minor only. 1.0.0 adds no promise to that; it is the release after the
+pre-1.0 audit of 2026-12-08, and the changes below are what it ships. On a
+pull request the Action now refuses any `conductor-version` pin in 0.x, since
+every one of them is below 1.0.0.
+
+The Action's default gates move to dep-guard 0.22.1 (from 0.21.0),
+vault-guard 1.15.0 (from 1.13.6) and intent-guard 1.11.0 (from 1.10.6);
+gitleaks and osv-scanner are still installed by the adopter, not by the
+Action. Each gate release can newly block or change a run that passed:
+dep-guard 0.22.0 reports a newly added npm name that is one swapped or
+doubled character from one of the 500 most downloaded names at medium, which
+the default threshold blocks, and 0.22.1 withholds from `online: true`
+lookups a Python project name the repository declares in `setup.cfg` or
+`setup.py`, which on a pull request makes a name only the head declares
+could-not-run. vault-guard 1.14.0 and 1.15.0 replace the content fingerprint
+(`vg-fp-v3`) and the marker-only `file_digest` (`vg-fd-v2`) that a baseline
+holds with slow scrypt digests; conductor's SARIF carries vault-guard's
+positional fingerprint, which does not change. intent-guard 1.11.0 makes
+`allow_new_dependencies: false` report more manifest and lockfile names, so
+a contract with it can newly soft-block. Each gate's own CHANGELOG has the
+detail.
+
+The security fix in this release is to the Action's step summary: a pull
+request could forge or drop the control-change lines it showed, and write
+lines of its own into the text report (Security, below). The fix needs both
+halves, this Action and this conductor; at 1.0.0 the Action's
+`conductor-version` default and the constant its pull-request backward-pin
+rule measures that input against are both 1.0.0.
+
+On upgrade: leave the four `*-version` inputs unset, or raise an explicit
+pin to at least the defaults above, since on a pull request a pin below
+them is refused. Do not regenerate a vault-guard baseline (`vault-guard
+baseline --write`) until every runner that reads it is on vault-guard
+1.15.0, which this release gives the Action, and which any hook, laptop or
+separate vault-guard workflow needs on its own: a 1.14.x scanner cannot
+match the new file digests, and an older one neither new form, so those
+findings come back there. vault-guard 1.15.0 still matches a baseline in the
+old forms and says it is outdated. A script that reads the text report on a
+pull-request run will see one new `control-changes:` line at the end of the
+head block. Two entries below also change what a script reads: the SARIF
+run list (a gate that ran and failed now has its own run, issue 104), and
+`conductor init --hook`, which now writes the policy file when it refuses
+the hook and still exits 2 (issue 206). docs/upgrading.md has the table row
+and the baseline note.
+
 ### Added
 
 - docs/limits.md: what each gate does not catch, and what failing closed costs, linked from the README.
@@ -23,11 +74,14 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Security
 
-- **A pull request could change what the Action's step summary said it proposed, and write lines of its own into the text report (pre-1.0 audit, 2026-12-08, M1).** Text a pull request chooses reaches the report: a dependency name, an allow value quoted in a gate's proposal line, a file name in a finding's message. A line break in it started a new report line, and the Action built the summary's control-changes block by looking through the whole report for a count line, `proposed` lines and the preview header. So a pull request could make the summary say `0 control change(s)` and drop the real `proposed` lines, or stop the summary before them, and could put a second `verdict:` line and a preview header into the report body, on a run with no finding at all. What it could not do: change the exit code, the verdict token, the `gates:` and findings blocks at the top of the summary and the comment, the SARIF log or the job-log lines. The full report in the comment still carried the real lines, below the forged ones. Fixed at both ends. Every line of the text report now goes through one function that turns each control character, line feed, carriage return, NEL and Unicode line or paragraph separator into a space, so text from a gate or the repository cannot start a line; a package name is also escaped as a path already was. And the Action no longer searches: on a run with rules from a trust base the report's head block ends with `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`, and the summary reads exactly those lines (the preview's count line only when the preview header is two lines under the verdict line), still checking each one's shape. A line it was pointed at that is not what it should be is replaced by a placeholder, not dropped. Visible changes: that one new line in the text report on pull-request runs; a gate message that held a line break is now on one line; and on a run handed a trust base whose report names no control-change lines (a conductor older than this one, or a newer one whose head block has a line this Action does not know), the step summary says the control changes could not be read and points at the report, rather than showing no control-changes block; a run with no trust base, which has no such lines, shows no control-changes block. Each `proposed` line copied to the step summary is cut to 1000 bytes, ending `...`: an allow value has no length limit of its own, and GitHub drops a step summary over 1 MiB whole, verdict included (50 proposals with a 30,000-character allow value made one of 1.5 MB). On a pull request the Action refuses a `conductor-version` below its own pinned one, which is still 0.19.2 until the release that ships this, so until then a pull-request summary from this Action shows the could-not-be-read line in place of the control changes.
+- **A pull request could change what the Action's step summary said it proposed, and write lines of its own into the text report (pre-1.0 audit, 2026-12-08, M1).** Text a pull request chooses reaches the report: a dependency name, an allow value quoted in a gate's proposal line, a file name in a finding's message. A line break in it started a new report line, and the Action built the summary's control-changes block by looking through the whole report for a count line, `proposed` lines and the preview header. So a pull request could make the summary say `0 control change(s)` and drop the real `proposed` lines, or stop the summary before them, and could put a second `verdict:` line and a preview header into the report body, on a run with no finding at all. What it could not do: change the exit code, the verdict token, the `gates:` and findings blocks at the top of the summary and the comment, the SARIF log or the job-log lines. The full report in the comment still carried the real lines, below the forged ones. Fixed at both ends. Every line of the text report now goes through one function that turns each control character, line feed, carriage return, NEL and Unicode line or paragraph separator into a space, so text from a gate or the repository cannot start a line; a package name is also escaped as a path already was. And the Action no longer searches: on a run with rules from a trust base the report's head block ends with `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`, and the summary reads exactly those lines (the preview's count line only when the preview header is two lines under the verdict line), still checking each one's shape. A line it was pointed at that is not what it should be is replaced by a placeholder, not dropped. Visible changes: that one new line in the text report on pull-request runs; a gate message that held a line break is now on one line; and on a run handed a trust base whose report names no control-change lines (a conductor older than this one, or a newer one whose head block has a line this Action does not know), the step summary says the control changes could not be read and points at the report, rather than showing no control-changes block; a run with no trust base, which has no such lines, shows no control-changes block. Each `proposed` line copied to the step summary is cut to 1000 bytes, ending `...`: an allow value has no length limit of its own, and GitHub drops a step summary over 1 MiB whole, verdict included (50 proposals with a 30,000-character allow value made one of 1.5 MB). On a pull request the Action refuses a `conductor-version` below its own pinned one, which is 1.0.0 from this release, so a pull-request run of this Action always gets a conductor that writes the line numbers. A commit of the Action between this fix and the 1.0.0 release still pinned 0.19.2, and its pull-request summary shows the could-not-be-read line in place of the control changes.
 - Development-only dependency override: glob moves to 14.0.6 (GHSA-c6wh-w8c3-cv3g and GHSA-qxr8-q827-836c, moderate). It is not a runtime dependency of the published package.
 
 ### Changed
 
+- The Action's `conductor-version` default and tag constant move to 1.0.0, `dep-guard-version` to 0.22.1, `vault-guard-version` to 1.15.0 and `intent-guard-version` to 1.11.0. The README's sample reports show conductor 1.0.0 with dep-guard 0.22.1 and vault-guard 1.15.0.
+- SECURITY.md no longer calls conductor pre-1.0; the supported-versions table is unchanged (the latest published minor only).
+- docs/upgrading.md gains the v1.0.0 row and a section on when to regenerate a vault-guard baseline.
 - The clean summary line, which is all the pre-commit hook prints on a clean run, now says when the secrets gate skipped matches as placeholders: `secrets (vault-guard): N match(es) skipped as a placeholder, not reported; "vault-guard scan --verbose" lists the file and line of each.` (vault-guard issue 276). vault-guard has reported the count in its JSON since 1.13.4 (`run.placeholder_skips`); conductor ran the gate for that JSON and dropped it, so a test credential on a host such as example.net was skipped without a word. The clause appears only above zero, changes no count or exit code, and the full report lists the count with the gate's other run facts. In SARIF the vault-guard run's `properties.details` gains `placeholderSkips`, a number, or null from a gate older than 1.13.4. conductor never sees the skipped values.
 - **`conductor init --hook` now writes the policy file when it refuses the hook (issue 206).** Before, any hook refusal (a `core.hooksPath` outside the repository, a foreign hook, another gate's hook without `--adopt`, a hook manager's generated or declared hook, an edited managed hook) wrote nothing and printed "nothing was written". It now writes `.guardrails.yaml` and the manifest exactly as a run without `--hook` would, prints what it wrote and then what it refused, and still exits 2, so the fix the refusal names is one command from done. `--json` output for such a run carries `hookRefused: true` beside `ok: false`, with the policy and manifest writes in `actions`. A script that read exit 2 from `init --hook` as "nothing was written" should read `hookRefused`. Refusals that are not about the hook (not a git repository, `--adopt` or `--force` without `--hook`, a manifest path outside the repository) still write nothing. Three refusal sentences that said "nothing was changed" now say the hook was not changed or written, and the refusal of another gate's own hook ends "or leave that hook as it is" where it said not to run init there.
 - README quick start: the dry run is `conductor init --hook --dry-run`, so it previews the command that follows it, and the workflow recipe says the first pull request gets one "code scanning has recently been set up" comment per tool from GitHub's bot (issue 206).

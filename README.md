@@ -294,7 +294,7 @@ required.
 
    Your terminal also shows one status line per gate, written to stderr so a
    CI job log has a per-gate record even when the report goes to a file,
-   such as `conductor: gate dependencies (dep-guard 0.21.0): ok, exit 0` or
+   such as `conductor: gate dependencies (dep-guard 0.22.1): ok, exit 0` or
    a `skipped (deferred to stage ci)` line for a deferred gate. They carry
    nothing the summary does not; to see only the summary, redirect stderr
    (`conductor run --staged --stage commit 2>/dev/null` in the hook).
@@ -302,20 +302,20 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 0.19.2
+   conductor 1.0.0
    verdict-token: blocked (1)
-   gate dependencies (dep-guard 0.21.0): ran, exit 0, 0 blocking
-   gate secrets (vault-guard 1.13.6): ran, exit 1, 1 blocking
+   gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
+   gate secrets (vault-guard 1.15.0): ran, exit 1, 1 blocking
    gate intent (intent-guard): skipped (deferred to stage ci)
    findings: 1 (1 blocking):
    finding: BLOCKING vault-guard vault-guard/anthropic jest.config.mjs:14: Possible secret of type 'anthropic'
    conductor run: 2 gate(s), 1 finding(s)
 
-   dependencies  dep-guard 0.21.0  exit 0  153ms  via dep-guard on path
+   dependencies  dep-guard 0.22.1  exit 0  153ms  via dep-guard on path
      threshold medium   suppressed 0   ignored 0
      mode staged   corpusBuiltAt 2026-09-20T06:16:40.340Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
 
-   secrets  vault-guard 1.13.6  exit 1  105ms  via vault-guard on path
+   secrets  vault-guard 1.15.0  exit 1  105ms  via vault-guard on path
      BLOCKING  critical  vault-guard/anthropic  jest.config.mjs:14:12
          Possible secret of type 'anthropic'
      threshold medium   suppressed 0   ignored not reported
@@ -1182,8 +1182,8 @@ them, one click away:
 ```text
 conductor verdict: blocked (1)
 
-gate dependencies (dep-guard 0.21.0): ran, exit 0, 0 blocking
-gate secrets (vault-guard 1.13.6): ran, exit 1, 1 blocking
+gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
+gate secrets (vault-guard 1.15.0): ran, exit 1, 1 blocking
 gate vulnerabilities (osv-scanner version unknown): did not run (binary-missing)
 
 findings: 14 (12 blocking), the first 10:

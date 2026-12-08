@@ -2100,10 +2100,10 @@ describe('action.yml installs the gates without trusting them first', () => {
     // the install; they are not what makes the check cover the right thing.
     // Naming a package that is not installed is the quiet case: the audit
     // skips it and still exits 0.
-    expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.13.6');
-    expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.10.6');
-    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('0.19.2');
-    expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.21.0');
+    expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.15.0');
+    expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.11.0');
+    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.0.0');
+    expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.22.1');
   });
 
   it('carries a version override into the manifest as well as the install', () => {
@@ -2135,10 +2135,10 @@ describe('action.yml installs the gates outside the tree', () => {
     for (const input of VERSION_INPUTS) {
       expect(String(action.inputs?.[input]?.default ?? '')).toMatch(/^\d+\.\d+\.\d+$/);
     }
-    expect(action.inputs?.['conductor-version']?.default).toBe('0.19.2');
-    expect(action.inputs?.['dep-guard-version']?.default).toBe('0.21.0');
-    expect(action.inputs?.['vault-guard-version']?.default).toBe('1.13.6');
-    expect(action.inputs?.['intent-guard-version']?.default).toBe('1.10.6');
+    expect(action.inputs?.['conductor-version']?.default).toBe('1.0.0');
+    expect(action.inputs?.['dep-guard-version']?.default).toBe('0.22.1');
+    expect(action.inputs?.['vault-guard-version']?.default).toBe('1.15.0');
+    expect(action.inputs?.['intent-guard-version']?.default).toBe('1.11.0');
   });
 
   it('accepts an exact version', () => {
@@ -2182,10 +2182,10 @@ describe('action.yml installs the gates outside the tree', () => {
       'install',
       '-g',
       '--ignore-scripts',
-      '@vaultcompass/conductor@0.19.2',
-      '@vaultcompass/dep-guard@0.21.0',
-      '@vaultcompass/vault-guard@1.13.6',
-      '@vaultcompass/intent-guard@1.10.6',
+      '@vaultcompass/conductor@1.0.0',
+      '@vaultcompass/dep-guard@0.22.1',
+      '@vaultcompass/vault-guard@1.15.0',
+      '@vaultcompass/intent-guard@1.11.0',
       'audit',
       'signatures',
     ]);
@@ -2467,8 +2467,12 @@ function tagVersion(prefix: string): string {
  * below 1.9.0, 10 intent-guard below 1.8.0. Each constant has since moved
  * past the version it named then: 14 conductor below 0.8.1, 28 vault-guard
  * below 1.9.1, 11 intent-guard below 1.8.1, and 15 dep-guard below 0.11.1,
- * which counts 0.10.1 and the withdrawn 0.11.0. Sixty-eight pins in all that a
- * consumer could write and this tag refuses on a pull request.
+ * which counts 0.10.1 and the withdrawn 0.11.0: sixty-eight pins by those
+ * counts. Counted again on 2026-12-08 against this tag's constants, the registry
+ * held 30 conductor versions below 1.0.0 (every one published, all 0.x, so the
+ * conductor value below is now refused by the major comparison), 31 dep-guard
+ * below 0.22.1, 41 vault-guard below 1.15.0 and 20 intent-guard below 1.11.0:
+ * 122 pins a consumer could write and this tag refuses on a pull request.
  *
  * Each value here is a version somebody could really have pinned, not a number
  * invented to be low. A raised constant leaves them valid, since they only have
@@ -2600,15 +2604,17 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // pin_not_backward's third arm: pin_major == tag_major, pin_minor ==
     // tag_minor, and pin_patch below tag_patch. Every case above this one
     // drives the major or minor comparison. As of this tag the TAG constants
-    // are 0.19.2 (conductor), 0.21.0 (dep-guard), 1.13.6 (vault-guard) and
-    // 1.10.6 (intent-guard). Only an input whose shipped patch is above 0 has a
-    // lower patch to refuse on the UNMODIFIED step, and as of this tag
-    // conductor, vault-guard and intent-guard do while dep-guard ships
-    // patch 0. The arm is also driven on the same step with
-    // one constant's patch advanced by one (the shipped version itself is the
-    // lower patch), the way the minor arm is driven in the cases above, and any
-    // input that does ship a patch above 0 is also driven on the unmodified
-    // step. Either way the arm cannot go untested without somebody noticing.
+    // are 1.0.0 (conductor), 0.22.1 (dep-guard), 1.15.0 (vault-guard) and
+    // 1.11.0 (intent-guard). Only an input whose shipped patch is above 0 has a
+    // lower patch to refuse on the UNMODIFIED step, and as of this tag only
+    // dep-guard does (0.22.0, a real published version), while conductor,
+    // vault-guard and intent-guard ship patch 0, so for those three the arm is
+    // reachable only on a copy. For all four it is driven on the same step
+    // with one constant's patch advanced by one (the shipped version itself is
+    // the lower patch), the way the minor arm is driven in the cases above,
+    // and any input that does ship a patch above 0 is also driven on the
+    // unmodified step. Either way the arm cannot go untested without somebody
+    // noticing.
     for (const input of VERSION_INPUTS) {
       const prefix = TAG_CONSTANTS[input];
       const shipped = tagVersion(prefix);
@@ -2664,24 +2670,70 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // enforce: that a newer gate is at least as strict. Forward pins are not
     // bounded.
     //
-    // The `.10.` values are the ones a lexicographic comparison gets wrong:
-    // `1.10.0` sorts BELOW `1.8.0` as text and above it as a version, and
-    // refusing it would refuse the very direction this rule leaves open.
+    // The `.100.` values are the ones a lexicographic comparison gets wrong
+    // against this tag's constants: `1.100.0` sorts BELOW `1.11.0` as text and
+    // above it as a version (and `0.100.0` below `0.22.1`), and refusing them
+    // would refuse the very direction this rule leaves open. The versions the
+    // previous tag shipped, which this list carried then, are below this tag's
+    // constants and are refused in the case after this one.
     const forward: Array<[string, string]> = [
-      ['INTENT_GUARD_VERSION', '1.10.6'],
       ['INTENT_GUARD_VERSION', '1.11.0'],
+      ['INTENT_GUARD_VERSION', '1.12.0'],
+      ['INTENT_GUARD_VERSION', '1.100.0'],
       ['INTENT_GUARD_VERSION', '2.0.0'],
       ['INTENT_GUARD_VERSION', '10.0.0'],
-      ['DEP_GUARD_VERSION', '0.21.0'],
-      ['DEP_GUARD_VERSION', '0.22.0'],
-      ['VAULT_GUARD_VERSION', '1.13.6'],
-      ['VAULT_GUARD_VERSION', '1.14.0'],
-      ['CONDUCTOR_VERSION', '0.19.2'],
-      ['CONDUCTOR_VERSION', '0.20.0'],
+      ['DEP_GUARD_VERSION', '0.22.1'],
+      ['DEP_GUARD_VERSION', '0.23.0'],
+      ['DEP_GUARD_VERSION', '0.100.0'],
+      ['VAULT_GUARD_VERSION', '1.15.0'],
+      ['VAULT_GUARD_VERSION', '1.16.0'],
+      ['CONDUCTOR_VERSION', '1.0.0'],
+      ['CONDUCTOR_VERSION', '1.0.1'],
+      ['CONDUCTOR_VERSION', '1.1.0'],
+      ['CONDUCTOR_VERSION', '2.0.0'],
     ];
     for (const [variable, value] of forward) {
       const run = runValidate({ [variable]: value }, { GITHUB_BASE_REF: 'main' });
       expect([variable, value, run.status]).toEqual([variable, value, 0]);
+    }
+  });
+
+  it('refuses the versions the previous tag shipped, and conductor 0.x below a 1.x tag', () => {
+    // THE VERSIONS v0.19.2 SHIPPED, and the next minor or patch of each that
+    // the forward case carried at that tag, on the UNMODIFIED step. Each is
+    // below this tag's constant now, so a pull request that keeps an old
+    // explicit pin after the action ref moves is refused here, which is what
+    // docs/upgrading.md tells an adopter to expect.
+    //
+    // CONDUCTOR CROSSES A MAJOR. While TAG_CONDUCTOR_MAJOR was 0 no pin could
+    // sit below it, so pin_not_backward's major test never refused a
+    // conductor-version on the shipped step; a 0.x pin was decided by the
+    // minor or patch comparison. At 1.0.0 a 0.x pin is neither above the tag's
+    // major nor equal to it, so pin_ok stays 0 and the step refuses before any
+    // minor or patch is read. 0.20.0 is the case that tells the two apart: its
+    // minor is ABOVE the tag's 0, so a check that compared minors before
+    // majors, or let a higher minor win across majors, would accept it.
+    expect(Number(tagPart('TAG_CONDUCTOR', 'MAJOR'))).toBeGreaterThanOrEqual(1);
+    const previous: Array<[(typeof VERSION_INPUTS)[number], string]> = [
+      ['conductor-version', '0.19.2'],
+      ['conductor-version', '0.20.0'],
+      ['dep-guard-version', '0.21.0'],
+      ['dep-guard-version', '0.22.0'],
+      ['vault-guard-version', '1.13.6'],
+      ['vault-guard-version', '1.14.0'],
+      ['intent-guard-version', '1.10.6'],
+    ];
+    for (const [input, asked] of previous) {
+      const shipped = tagVersion(TAG_CONSTANTS[input]);
+      const run = runValidate({ [VERSION_VARS[input]]: asked }, { GITHUB_BASE_REF: 'main' });
+      expect([input, asked, run.status]).toEqual([input, asked, 1]);
+      expect(run.stderr).toContain(input);
+      expect(run.stderr).toContain(`it asks for ${asked}, which is older than ${shipped}`);
+      expect(run.stderr).toContain('REMOVE the input');
+      // The scope of the rule, as in the cases above: off a pull request the
+      // same pin is accepted.
+      const push = runValidate({ [VERSION_VARS[input]]: asked }, {});
+      expect([input, asked, push.status]).toEqual([input, asked, 0]);
     }
   });
 

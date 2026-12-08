@@ -21,9 +21,9 @@ an explicit pin is unaffected, which is how a stale pin can sit unnoticed
 until the first pull request after the upgrade.
 
 **Pin the action ref to a full commit SHA** with the tag as a comment, for
-example `uses: vaultcompasshq/conductor@<40-character SHA> # v0.19.2`. To
+example `uses: vaultcompasshq/conductor@<40-character SHA> # v1.0.0`. To
 find the SHA for a tag, run
-`gh api repos/vaultcompasshq/conductor/git/ref/tags/v0.19.2` or read it off
+`gh api repos/vaultcompasshq/conductor/git/ref/tags/v1.0.0` or read it off
 the Releases page.
 
 **Dependabot or Renovate bumping that SHA changes the action ref only.** It
@@ -44,6 +44,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
+| v1.0.0 | package | 1.0.0 | dep-guard 0.22.1 (from 0.21.0), vault-guard 1.15.0 (from 1.13.6), intent-guard 1.11.0 (from 1.10.6) |
 | v0.19.2 | package | 0.19.2 | dep-guard 0.21.0 (from 0.20.1), vault-guard 1.13.6 (from 1.13.5) |
 | v0.19.1 | package | 0.19.1 | vault-guard 1.13.5 (from 1.13.4) |
 | v0.19.0 | package | 0.19.0 | dep-guard 0.20.1 (from 0.20.0), vault-guard 1.13.4 (from 1.13.3) |
@@ -68,6 +69,21 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.5.1 | action-only | 0.5.0 | dep-guard 0.8.0 (from 0.7.0), intent-guard 1.6.0 (from 1.5.2) |
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
+
+## Upgrading to v1.0.0: vault-guard baselines
+
+v1.0.0 moves the default secrets gate from vault-guard 1.13.6 to 1.15.0,
+which changes what a committed vault-guard baseline holds: content
+fingerprints are `vg-fp-v3` (since 1.14.0) and the `file_digest` of a
+marker-only entry is `vg-fd-v2` (since 1.15.0). 1.15.0 still matches a
+baseline written by an older vault-guard, and says it is outdated. Do not
+regenerate the baseline (`vault-guard baseline --write`) until every runner
+that reads it is on vault-guard 1.15.0: the Action, through this tag, and
+also any pre-commit hook, laptop or separate vault-guard workflow. A 1.14.x
+scanner cannot match the new file digests and a 1.13.x one cannot match
+either new form, so those findings come back on the runners still on them.
+vault-guard's own CHANGELOG has the detail, including when a secret should
+be rotated rather than only re-baselined.
 
 ## Upgrading intent-guard past its contract directory rename
 
