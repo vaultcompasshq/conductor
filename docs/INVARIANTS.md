@@ -134,15 +134,23 @@ Two more arrived in 0.2.3, both about the intent gate's state directory,
 and both belong here rather than only in their own sections because this
 list is supposed to be the whole of it:
 
-1. THE CANONICAL-FIRST ORDER OF `NATIVE_CONTRACT_PATHS` IS A DECLARATION
-   WITH NO OBSERVABLE EFFECT. One test pins the declaration and nothing
-   can pin more, because no consumer distinguishes the two entries today:
-   the conflict rule refuses every repository that could hold both, so
-   `frozenNativeContracts` never returns more than one and only `[0]` is
-   read, and `frozenContractIn` is compared to `null` with its value
-   discarded. Reversing the pair turns one assertion red and changes no
-   behaviour. This is a convention until something reads WHICH of the two
-   answered.
+1. THE CANONICAL-FIRST ORDER OF `NATIVE_CONTRACT_PATHS` IS PINNED ONLY AS
+   A DECLARATION, AND NO TEST PINS WHAT IT DECIDES. For a frozen contract
+   inside a prepared run it decides nothing: the conflict rule refuses
+   every working tree that could hold both, so `frozenNativeContracts`
+   never returns more than one there and only `[0]` is read, and
+   `frozenContractIn` is compared to `null` with its value discarded.
+   Since issue 174 two consumers do read WHICH of the two answered, for an
+   unfrozen draft under `require-frozen: false`. `draftNativeContract`
+   takes the first path holding a file (a `find` over the pair), and a run
+   with no preparation reaches it without the conflict rule. And
+   `frozenContractAtRef` keeps the first draft it meets on the trust base
+   (its `draft === null` guard), where the conflict rule, which reads the
+   working tree, says nothing about the base commit. In both, a draft at
+   each path means the canonical one is the one named and handed over.
+   One test pins the declaration, and none builds a repository with a
+   draft at both paths, so reversing the pair still turns only that one
+   assertion red.
 2. THE IMPORT-AND-FREEZE CHAIN IS NEVER DRIVEN AGAINST A REAL
    INTENT-GUARD. Every test of it uses `stubIntentGuard`, and the dogfood
    suite exercises only the native flow: it passes neither `--base` nor
@@ -3865,6 +3873,83 @@ consulted for whether a frozen contract governs the pull request:
 - A base contract that is a symlink, a directory, a submodule or a missing
   blob is could-not-run at the contract-source step.
 
+AN UNFROZEN DRAFT IS HANDED TO THE GATE ONLY WHEN THE TRUSTED POLICY SAYS THE
+GATE SCORES ONE (issue 174). With `require-frozen: false` the intent gate is
+run with `--no-require-frozen` and scores an unfrozen contract itself, so the
+umbrella hands it a draft in the frozen contract's place instead of
+skipping before the call (`nativeContractSource` in
+src/intent-prepare.ts#nativeContractSource, and the trust-base half in
+src/intent-prepare.ts#frozenContractAtRef). Whether that flag is passed is
+read off the rendered option flags of the policy the run uses
+(src/run.ts#draftAccepted), which on a trust-base run is the base's
+(src/cli.ts#policyForRun), and the draft itself is read from the base ref.
+A frozen contract still comes first. The umbrella judges nothing about the
+draft, and the verdict is the gate's. What counts as one differs by path. On
+a run without a trust base it is the working tree's file: `statSync` says a
+file is at a contract path (src/intent-prepare.ts#draftNativeContract), which
+follows a symbolic link and does not ask whether the file is committed,
+tracked or ignored, because that is the file the gate reads from
+`--project .`. On a trust-base run it is a regular blob at the base ref,
+whatever its bytes, an empty file included; a symbolic link, a directory or a
+submodule there is could-not-run, as for a frozen contract. Pinned by
+tests/intent-run.test.ts ("hands the draft to the gate on
+a --base run and reports the block the gate said", "hands the base draft
+to the gate on a --trust-base run when the BASE policy sets require-frozen:
+false", "does not hand a draft to the gate when only the HEAD policy sets
+require-frozen: false on a --trust-base run" and "does not hand the gate a
+draft that only the head adds, even when the base policy sets
+require-frozen: false"). With require-frozen true or unset nothing changed:
+tests/intent-run.test.ts ("still skips before calling the gate with
+require-frozen %s"). The other spelling of the key and the pre-1.3 path
+behave the same: tests/intent-run.test.ts ("accepts the no-require-frozen:
+true spelling of the key, on both paths" and "hands over a draft at the
+pre-1.3 path, and both reports call it an unfrozen draft"). The working-tree
+half of what counts (an untracked file, a symbolic link) has no test of its
+own.
+
+THE ACCEPTED DRAFT OUTRANKS A SPEC, AS A FROZEN CONTRACT DOES, AND THE REPORT
+SAYS SO. The draft takes the frozen contract's place in the order, so a spec
+the run would otherwise have imported is not used: one named by a "Spec:"
+line or matched to the branch by name, and on a trust-base run one named by
+`--spec` (without a trust base `--spec` outranks every native contract).
+The run then carries a note naming the spec
+(src/intent-prepare.ts#passedOverSpecNote), printed under the contract line,
+and a run with a note is never folded into the one-line summary. On the
+plain path the note costs nothing, since the spec was already discovered. On
+the trust-base path the spec is looked for at the base after the contract is
+decided (src/intent-prepare.ts#passedOverSpecAtBase), and a lookup that
+fails or throws only drops the note: it cannot change the contract source,
+the verdict or the exit code. Pinned by tests/intent-run.test.ts ("uses the
+draft ahead of the spec the branch name matched on a --base run, and says
+the spec was passed over", "says the same of a spec the pull request body
+names", "uses the base draft ahead of a spec on the base on a --trust-base
+run, and says the spec was passed over" and "says --spec was not used when
+the base draft outranks it, with the article right"). The failing lookup
+has no test of its own.
+
+A pull request that edits or deletes the base's draft is still judged
+against the base's copy, and the umbrella adds no proposal line of its own:
+the gate, handed the trust base, reports the change, and its line is
+carried. Pinned, with the gate's line stubbed, by tests/intent-run.test.ts
+("still hands the gate the base draft when the pull request has %s it, and
+reports what the gate says is proposed"). A draft only the head carries is a proposal,
+and its line depends on the base's policy: with `require-frozen: false`
+there it says pull requests are judged against the file as soon as it is on
+the base branch, without being frozen; otherwise, once it is frozen on the
+base branch (src/intent-prepare.ts#headContractProposals), pinned by
+tests/intent-run.test.ts ("keeps the once-it-is-frozen wording for a
+head-only draft with base require-frozen %s"). The skip details stop saying
+"frozen" in the same case: tests/intent-run.test.ts ("does not say frozen in
+the no-contract detail of a --base run under require-frozen: false").
+
+IT FAILS CLOSED, AND THAT CAN LOCK A REPOSITORY OUT. With
+`require-frozen: false`, an empty or invalid draft on the base branch is
+handed to the gate on every trust-base run, the repairing pull request's
+included, since that run reads the base's copy too. The way out is to fix or
+remove the draft on the base branch directly, an administrator merge. It is
+documented in docs/intent-at-a-pull-request.md and docs/policy-file.md, and
+nothing in this repository runs a real gate against such a draft.
+
 Pinned by tests/intent-prepare.test.ts ("uses the base frozen contract,
 native, when the pull request deletes it"), tests/intent-prepare.test.ts
 ("uses the base contract path when the head carries a different frozen
@@ -6315,6 +6400,14 @@ files a missing contract that BLOCKED as checked nothing" and, for the
 pre-1.10.4 shape with no skipReason and its fallback SARIF sentence,
 "reports an older intent-guard that found no contract with require-frozen
 off, and sends no skipReason, the same way").
+
+The gate's own row in the text report for that state carries the skip reason
+(the gate's, or the same fallback sentence SARIF uses) and none of the drift
+or budget fields, since no scoring ran and the normalizer's drift default
+would otherwise print as a drift verdict (src/output-text.ts#INTENT_SCORING_KEYS,
+issue 174). Pinned by tests/intent-run.test.ts ("prints the skip reason on
+the gate row and no drift fields, since no drift ran (issue 174)" and "keeps
+the drift fields on the row of an intent gate that did score").
 
 THE ONE PLACE A SECOND RUN REMAINS, and why. The action installs whatever
 `conductor-version` says, and a version older than the one that added
