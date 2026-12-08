@@ -383,7 +383,9 @@ required.
    and require the job's own check context in branch protection: `gates`
    in the recipes below, the job name, never the context the SARIF-upload
    step reports under. That is the whole of turning this from an advisory
-   job into the one required check.
+   job into the one required check. The
+   [adopter runbook](docs/adopter-runbook.md) is the same path on one page,
+   with the checklist to go through first.
 
 There is deliberately no mode in which the pull request's own policy file
 decides a verdict. The proposal in step 2 is the one run that reads it, and
@@ -490,6 +492,7 @@ it.
 
 ## Reference
 
+- From advisory to required, one page to follow in order: see [docs/adopter-runbook.md](docs/adopter-runbook.md).
 - The policy file: see [docs/policy-file.md](docs/policy-file.md).
 - Commands, exit codes and the verdict token: see [docs/commands.md](docs/commands.md).
 - The pull-request trust boundary: see [docs/pull-request-trust-boundary.md](docs/pull-request-trust-boundary.md).

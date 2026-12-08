@@ -1,0 +1,412 @@
+# Adopter runbook: from advisory to required
+
+Back to the [README](../README.md).
+
+One page to follow top to bottom. It starts with a repository that has no
+policy and ends with conductor as a required check. Each step links to the
+page that explains the mechanism; this page only says what to do, in what
+order, and what you should see.
+
+The path:
+
+1. Write the policy file.
+2. Add one workflow, in advisory mode.
+3. Open the first pull request. It is reported as a proposal.
+4. Merge, and read a few ordinary runs.
+5. Fix every could-not-run.
+6. Record the findings you have reviewed, in each gate's own file.
+7. Go through the checklist, then make the check required.
+
+Before you start, read [what failing closed costs](limits.md#what-failing-closed-costs).
+A required conductor check blocks a pull request when a gate could not run,
+not only when a gate found something. That is the design, and it is the
+price you are agreeing to in step 7.
+
+## 1. Write the policy file
+
+Install conductor and the gates as the README's
+[careful path](../README.md#adopting-conductor-the-careful-path) describes,
+then, from the repository root:
+
+```
+conductor init --dry-run
+conductor init
+```
+
+The first prints every file it would write and writes nothing. The second
+writes `.guardrails.yaml` and `.guardrails/manifest.json`. Commit
+`.guardrails.yaml`. Do not commit `.guardrails/`: init adds it to
+`.gitignore` for you, or prints the line when it cannot. `conductor init
+--hook` also writes a pre-commit hook; a CI-only adopter does not need it.
+
+Check three things in the file before you commit it. All three are covered
+in [The policy file](policy-file.md).
+
+- **`stage`.** The stage split below relies on the defaults init writes:
+  `commit` for `dependencies` and `secrets`, `ci` for `intent`,
+  `secrets-history` and `vulnerabilities`.
+- **`enforce`.** A gate with `enforce: false` runs and reports and cannot
+  change the exit code. init writes the intent gate with `enforce: false`
+  and `require-frozen: false` when there is no frozen contract yet.
+- **The two external gates.** `secrets-history` (gitleaks) and
+  `vulnerabilities` (osv-scanner) are written enabled only when init found
+  the binary on the machine that ran it. If they are enabled, the workflow
+  must install both tools, as the one below does. conductor never downloads
+  either.
+
+Run `conductor run --verbose` once on the same checkout to see the full
+report for the dependencies and secrets gates. It is not a preview of the
+intent gate on a pull request; see
+[Intent at a pull request](intent-at-a-pull-request.md).
+
+## 2. Add one workflow, in advisory mode
+
+Save this as a workflow file under `.github/workflows/`. It is the README's
+[quick start](../README.md#quick-start) workflow with the two inputs of the
+[advisory recipe](../README.md#running-the-gates-as-an-advisory-check),
+`advisory: true` and `pr-comment: true`, and that recipe's checkout and
+timeout settings.
+
+```yaml
+name: guardrails
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.4'
+      # Nothing from the pull request runs before the action in this job:
+      # no install, build or test step. Those belong in a separate job.
+      - name: Install gitleaks and osv-scanner
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/external-gates"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+          curl -sSLO https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks_8.30.1_linux_x64.tar.gz -C "$bin" gitleaks
+          curl -sSL -o "$bin/osv-scanner" https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64
+          echo "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108  $bin/osv-scanner" | sha256sum -c -
+          chmod +x "$bin/osv-scanner"
+          echo "$bin" >> "$GITHUB_PATH"
+      - id: conductor
+        timeout-minutes: 30
+        uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+        with:
+          stage: ${{ github.event_name == 'push' && 'push' || 'ci' }}
+          advisory: true
+          pr-comment: true
+      - uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: ${{ steps.conductor.outputs.sarif }}
+```
+
+Every part of this comes from a recipe in the README, but the parts have not
+been run together on a real runner as one file, and the README says the same
+of the stage expression. Check the first run of each trigger against the
+table below before you rely on it.
+
+Leave the four `*-version` inputs out, so the gates follow the action pin.
+Drop the install step if the policy enables neither external gate. If you
+change the action pin, see [Upgrading](upgrading.md).
+
+### What each trigger runs
+
+| Trigger | Stage | What runs | What it is judged by |
+| --- | --- | --- | --- |
+| `pull_request` | `ci` | Every enabled gate. The history scan reads only the pull request's own range. | The policy and every gate's control files on the base branch |
+| `push` to main | `push` | The gates whose stage is `commit` or `push`: dependencies and secrets with the default policy. | The files in the pushed tree |
+| `schedule`, `workflow_dispatch` | `ci` | Every enabled gate, with no base: all of git history and every tracked lockfile. | The files in the checked-out tree |
+
+On a push run the gates held back are named, never silent. The report head
+says `gate secrets-history (gitleaks): skipped (deferred to stage ci)` and
+the full report says `deferred  secrets-history  gitleaks  did not run
+here; it runs from stage ci onwards`. On the first push run, check that
+secrets-history and vulnerabilities are listed as deferred. On the first
+scheduled run, check that they are not.
+
+What the split gives up: a secret pushed straight to main with no pull
+request, and a new advisory against a dependency already on main, are seen
+at the next scheduled run, up to a day later.
+
+The scheduled run is a recipe, not a feature: conductor has no schedule of
+its own, and the run is an ordinary `ci`-stage run that has no base. Three
+things follow.
+
+- It includes the intent gate when that gate is enabled, and with no base
+  the intent gate runs as it does on a local run, not as it does on a pull
+  request. See [Intent at a pull request](intent-at-a-pull-request.md).
+- Expect it to be red at first on a repository with history. It is the
+  backlog, and step 6 is how you work through it.
+- GitHub disables scheduled workflows in a public repository after a period
+  without activity, so check now and then that it still runs.
+
+To size the history scan and its time limit, see
+[What a history scan costs](../README.md#what-a-history-scan-costs).
+
+### Checkout depth and permissions
+
+There is one job, and each setting on it has one reason.
+
+| Setting | Why |
+| --- | --- |
+| `fetch-depth: 0` | The history gate reads git history. On a shallow checkout it is could-not-run (`history-shallow`), on every trigger, and on a pull request that is exit 2 whatever `enforce` says. The intent gate needs the merge base, the base ref has to resolve for the rules to be read, and the first pull request's proposal is refused in a shallow checkout. conductor does not deepen the checkout itself. |
+| `persist-credentials: false` | The gates never run with a token left in the checkout's git config. |
+| `contents: read` | The checkout, and the action's own fetch of the base branch into a private ref on a pull request. A failed fetch fails the job. |
+| `pull-requests: write` | Only for `pr-comment: true`. On a pull request from a fork the token is read-only anyway: the comment step warns and continues, and the verdict is unaffected. |
+| `security-events: write` | Only for the `upload-sarif` step. The action writes the SARIF log and never uploads it. |
+| `timeout-minutes: 30` | An outer bound: the five gates' default limits plus the preview, rounded up. Raise it with any `timeout-seconds` you raise in the policy. |
+| `continue-on-error` on the upload step only | The SARIF file does not exist when the run failed before writing it, and a private repository without GitHub Code Security gets no alerts from the upload. Never put it on the conductor step or the job: it turns a crash into a green check. |
+
+Do not add a `paths:` filter, and if you add a `branches:` filter to
+`pull_request`, include every branch whose merges reach users. Both are
+explained under [The Action](../README.md#the-action).
+
+## 3. Open the first pull request
+
+Put `.guardrails.yaml` and the workflow in one pull request into the default
+branch. Leave the check out of branch protection.
+
+The base branch has no policy yet, so nothing can be enforced. The run is a
+**proposal**: conductor runs the policy the pull request adds, taking only
+`enabled`, `stage` and `enforce` from it, and reports what it would do.
+
+- The verdict token is `proposal (N)`, or `proposal-nothing-checked`.
+- The report's third line is `proposal: no .guardrails.yaml on the base
+  branch, so nothing here was enforced; N would block once this policy is
+  on the base branch`.
+- The step exits 0 whatever the gates found. `advisory` plays no part.
+- The step exits 2 when a gate the proposed policy enforces could not run.
+  Fix that before you merge; step 5 says how to read it.
+
+A green check on this pull request means the enforced gates could all run,
+and nothing more. Read N and the findings listed under `would block once
+the policy is on the base`.
+
+GitHub's `github-advanced-security` bot also comments once per tool in the
+SARIF log on this pull request. Those comments are GitHub's and appear once.
+
+A proposal is only for a first adoption into the default branch. A pull
+request into any other branch that has no policy is refused with exit 2,
+under `advisory: true` as well. Carry the policy onto a release branch
+before you open a pull request against it. The full rules are under
+[A proposal](commands.md#a-proposal).
+
+## 4. Merge, and read a few ordinary runs
+
+After the merge every pull request is judged by the policy on the base
+branch. The push and scheduled triggers start running too.
+
+Each run says its state in three places: the job summary (`conductor
+verdict: <token>`, then one line per gate, then the blocking findings), the
+pull request comment, and the action's `verdict` output. Read the token, not
+the colour of the check. With `advisory: true` a run that would have failed
+on a finding exits 0.
+
+| Token | Exit | Meaning while you are advisory |
+| --- | --- | --- |
+| `pass` | 0 | Every gate ran and none blocked. |
+| `nothing-checked` | 0 | No gate ran, or none that ran had anything to check. Not a pass. |
+| `advisory-blocked (N)` | 0 | N findings would have failed this run without `advisory: true`. |
+| `unenforced-findings (N)` | 0 | A gate with `enforce: false` had blocking findings or could not run. |
+| `blocked (N)` | 1 | Without `advisory: true`: N blocking findings on enforced gates. |
+| `could-not-run` | 2 | An enforced gate could not run. `advisory` never hides this. |
+
+The gate lines read `gate <role> (<product> <version>): ran, exit N, M
+blocking`, or `did not run (<reason>)`, or `skipped (<why>)`, or `disabled
+(enabled: false)`. The full definitions are under
+[The verdict token](commands.md#the-verdict-token).
+
+A change to `.guardrails.yaml`, or to a gate's own control file, in a pull
+request is reported as a proposal line on that pull request and takes effect
+after its own merge. See
+[The pull-request trust boundary](pull-request-trust-boundary.md).
+
+## 5. Fix every could-not-run
+
+Exit 2 means an enabled gate could not run, so nothing is called clean. The
+head of the report names the gate and the reason:
+
+```
+gate vulnerabilities (osv-scanner version unknown): did not run (binary-missing)
+```
+
+In the full report the gate's section starts `DID NOT RUN (<reason>)`, and
+the lines under it give the detail, which states the fix when there is one,
+then `gate said: "..."` when the gate itself gave a reason. The job log
+carries the same on one line per gate, as `could-not-run (<reason>)` or
+`missing (<reason>)`.
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `binary-missing` | The gate is enabled and its binary is not on `PATH`. On a pull request `node_modules/.bin` is not searched. | For gitleaks or osv-scanner, add the install step from step 2, or set `enabled: false` on that gate. |
+| `configured-command-missing` | The policy's `command:` names a program that is not there. | Fix `command:` in `.guardrails.yaml`. |
+| `history-shallow` | The checkout is shallow and the history gate reads history. | `fetch-depth: 0` on the checkout. |
+| `version-skew`, `version-unverified` | Under the action, the gate that was found is not the version the action pinned, or its version could not be read. The usual cause is a devDependency on a gate, found in `node_modules/.bin` on a push run. Exit 2 whatever `enforce` and `advisory` say. | Bump the devDependency to the pin, or remove it. |
+| `gate-version-unsupported` | gitleaks older than 8.19 or osv-scanner older than 2.0; or, on a pull request, a family gate older than dep-guard 0.10.1, vault-guard 1.9.1 or intent-guard 1.8.1. | Upgrade the tool, or remove the old version pin. |
+| `trust-base-unverified` | On a pull request, the gate's version could not be read, so conductor cannot tell that it would take its rules from the base. | Read the detail line. |
+| `gate-program-refused` | On a pull request, the gate's program is a file the pull request controls. | Run the gate from `PATH`, or follow [the program rules](pull-request-trust-boundary.md). |
+| `timed-out` | conductor stopped the gate at its time limit. | Raise `timeout-seconds` on that gate in `.guardrails.yaml`. On a pull request the value comes from the base branch. |
+| `gate-error` | The gate exited with its own could-not-run code (gitleaks stopped by its own `options.timeout`, for one), or gitleaks exited clean after logging an error (a base ref the checkout never fetched). The cases where a family gate refuses to run are listed under [what failing closed costs](limits.md#what-failing-closed-costs). | Read the `gate said:` line and the gate's output under it, and fix what they name. |
+| `unparseable-output` | The gate exited 1 with nothing readable on stdout, which is what a rejected config file looks like from two of the family gates. | Run the gate on its own and fix its config. |
+| `report-missing` | gitleaks exited with no report file behind it. | Read the gate's output under the section header. |
+| `spawn-failed` | The program was found and could not be started. | Read the detail line. |
+| `preparation-failed` | The run could not be set up for this gate: a base ref that does not resolve, a spec that would not import, a control file on the base that is not a regular file. | Read the detail line. For a base ref, check `fetch-depth: 0`. |
+| `lockfile-emptied`, `lockfile-emptied-unverified` | On a pull request, a lockfile that had packages on the base reads none at the head, or that could not be checked. | Read the detail line. |
+
+Some refusals stop the whole run before any gate starts. Each is one fixed
+line near the top of the report:
+
+- `trust-base: refused, no rules were read and no gate ran`. The reason is
+  printed under it. Every gate line then reads `did not run (trust base
+  refused)`.
+- `trust-base: not given on a pull-request job, no rules were read and no
+  gate ran`. This is the CLI run directly in a pull-request job without
+  `--trust-base`. Use the action, which always passes one.
+- `no-policy: this workflow checks nothing until .guardrails.yaml is on the
+  base branch; run conductor init and merge it`. Neither side has a policy
+  file.
+
+The action can also fail before conductor runs: the validate step refuses a
+version input that is not an exact version, a version input pinned below
+what the action tag ships (on a pull request), and the `trust-base` input on
+a pull request. When the gate packages could not be verified, the summary
+says `conductor verdict: could-not-run (<reason>)`. All of these are under
+[The Action](../README.md#the-action).
+
+Two rules for reading exit 2 while advisory. `advisory: true` never turns it
+into exit 0. And a gate with `enforce: false` that could not run does not
+make the run exit 2: it shows in the token `unenforced-findings (N)`, so
+look for it there before you set that gate to `enforce: true`.
+
+## 6. Record reviewed findings, in each gate's own file
+
+conductor has no baseline or ignore file of its own, writes none of the
+files below, and never edits a gate's config. Each gate reads its own file.
+You write the entry, and you review it like any other control change.
+
+**On a pull request every one of these files is read from the base branch.**
+So the pull request that adds an entry is still judged without it, and the
+entry counts from the next pull request after it merges. Land these while
+the check is advisory.
+
+| Gate | Where a reviewed finding is recorded | How |
+| --- | --- | --- |
+| dependencies (dep-guard) | `.dep-guard.baseline.json` at the repository root | A JSON file of accepted fingerprints, `{"version": 1, "fingerprints": [...]}`. You write it by hand; each finding in dep-guard's own JSON output carries its fingerprint. To accept a package everywhere, use `allow` in `.dep-guard.json` instead. See dep-guard's [configuration](https://github.com/vaultcompasshq/dep-guard/blob/main/docs/configuration.md). |
+| secrets (vault-guard) | `.vault-guard.baseline.json` at the repository root | `vault-guard baseline` lists what would be accepted and writes nothing. `vault-guard baseline --write` writes the file. Critical findings are refused unless you pass `--include-critical`: rotate those instead. See the [vault-guard README](https://github.com/vaultcompasshq/vault-guard). |
+| intent (intent-guard) | The contract itself, `.intent-guard/intent-contract.yaml` | intent-guard has no ignore file. A change the contract does not allow is recorded by changing the contract, on the base branch. A judged pull request that retires or replaces a frozen contract is refused by the gate and needs an administrator to merge it. See [Intent at a pull request](intent-at-a-pull-request.md). |
+| secrets-history (gitleaks) | `.gitleaksignore` at the repository root | One fingerprint per line, in the form `commit:file:rule:line`. The report prints the fingerprint for each gitleaks finding with `--verbose`, and so does the pull request comment. Add one line per commit the finding lists, its own and each "also in". For rule tuning and path allowlists use `.gitleaks.toml`. |
+| vulnerabilities (osv-scanner) | `osv-scanner.toml` at the repository root | An `[[IgnoredVulns]]` entry with a reason and an `ignoreUntil` date. See the [osv-scanner configuration docs](https://google.github.io/osv-scanner/configuration/). Only the root file is read from the base on a pull request. |
+
+What each one costs, briefly:
+
+- **`.gitleaksignore`.** gitleaks drops an ignored finding without reporting
+  it, so conductor does not count it and nothing in the report shows it. One
+  line silences every secret on that line in that commit that the same rule
+  matches. On a pull request an inline `gitleaks:allow` comment is not
+  honoured.
+- **`osv-scanner.toml`.** The advisory stops blocking while the vulnerable
+  version stays installed. Ignored advisories do show, as suppressed.
+- **vault-guard's baseline.** On a pull request vault-guard scans the whole
+  head tree, so without a baseline a finding already on the default branch
+  blocks every unrelated pull request. The pull request that adds the
+  baseline is itself red, for the reason above.
+- **A key that was ever live must be rotated.** Recording it does not make
+  it safe, and deleting the file does not remove it from history.
+
+For vulnerabilities there is also a policy key, not a record of anything:
+`present-on-base: report` on the vulnerabilities gate reports advisories
+already on the base branch without blocking and blocks only on what the pull
+request introduced. init writes it for a new repository. It has no effect on
+a run with no base. See [The policy file](policy-file.md).
+
+**The scheduled run is where the backlog shows.** When the history or
+vulnerabilities gate blocks on a run with no base, the report adds a section
+that starts `existing findings:` and says how many of the history findings
+are only in commits made before `.guardrails.yaml` was first committed, how
+many are in files that are gone at HEAD, and which file records a reviewed
+one. Work through it in that order: read them, rotate what was live, then
+record what you have reviewed. More under
+[Adoption ramp](../README.md#adoption-ramp).
+
+## 7. Make the check required
+
+Go through the list first. Every item is something a required check will
+otherwise turn into a blocked pull request or a false green.
+
+- [ ] `.guardrails.yaml` is on the default branch, and on every other
+  branch that is a pull request base (release and production branches).
+- [ ] Several ordinary pull requests in a row reported `pass`, or
+  `advisory-blocked (N)` for findings that were real. None reported
+  `could-not-run`.
+- [ ] No recent run reported `nothing-checked` or `unenforced-findings (N)`
+  that you cannot explain. Neither is a pass.
+- [ ] The first push run listed secrets-history and vulnerabilities as
+  deferred, and the first scheduled run did not.
+- [ ] Each finding you decided to accept is recorded in its gate's own
+  file, and that change is merged to the base branch.
+- [ ] Every gate you want to be able to refuse a merge has `enforce: true`
+  on the base branch.
+- [ ] The checkout has `fetch-depth: 0`, and the install step pins gitleaks
+  and osv-scanner by version and checksum.
+- [ ] No step before the conductor step runs code from the pull request.
+- [ ] There is no `continue-on-error` on the conductor step or the job, and
+  no `paths:` filter on the workflow. A required check whose workflow a
+  `paths:` filter skipped stays pending, and the pull request cannot merge.
+- [ ] Branch protection requires review for `.github/workflows`. On a pull
+  request the workflow file is the pull request's own, and nothing in the
+  action replaces that review.
+- [ ] The default branch is protected against force pushes.
+- [ ] Somebody is allowed to merge without this check passing, and you know
+  who. Three states can only be repaired on the base branch directly: a
+  policy file that was deleted from it
+  ([Adopting conductor](../README.md#adopting-conductor)), a control file on
+  it that is not a regular file
+  ([the trust boundary](pull-request-trust-boundary.md)), and, with
+  `require-frozen: false`, an empty or invalid draft contract on it
+  ([The policy file](policy-file.md)).
+- [ ] You have read [what failing closed costs](limits.md#what-failing-closed-costs)
+  and accept it.
+
+Then make two changes, in this order.
+
+1. **Remove `advisory: true`** from the conductor step, in a pull request.
+   Keep `pr-comment: true` if you want the comment. From here a blocking
+   finding on an enforced gate exits 1.
+2. **Require the job's own check** in branch protection: `gates`, the job
+   name in the workflow above. Not the workflow name, and not the
+   code-scanning check the SARIF upload can add. Only the job carries
+   conductor's exit code.
+
+Afterwards:
+
+- If you rename the job, update the required-checks list in the same
+  change, or pull requests wait on a check that never reports.
+- The scheduled run is not a required check. A red one is the backlog.
+- A `merge_group` run never gets a proposal, and the backward-pin rule does
+  not cover it. If you use a merge queue, keep the `pull_request` run
+  required as well.
+- Moving the action pin later is one line; see [Upgrading](upgrading.md).
+
+If a run blocks you and the reason does not say how to move forward, that is
+a bug: open an issue.

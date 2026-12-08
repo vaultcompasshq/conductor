@@ -17,6 +17,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 ### Added
 
 - docs/limits.md: what each gate does not catch, and what failing closed costs, linked from the README.
+- docs/adopter-runbook.md: one page an adopter follows from advisory to required (issue 196), linked from the README. One workflow in advisory mode and what each trigger runs (pull requests at stage `ci`, pushes to main at stage `push`, a daily scheduled run with no base), what `fetch-depth: 0` and each permission are for, every could-not-run reason with what to do, where a reviewed finding is recorded in each gate's own file, and a checklist to go through before making the check required. Documentation only: no behaviour changes.
 - The text report says how to clear a blocking vulnerability that lists a fix (issue 205). Once under the vulnerabilities gate's findings: raise the package in your own manifest; or, when another package brings it in, upgrade that package or pin the fixed version with the override field of the package manager that wrote the lockfile (npm, pnpm, yarn and bun are named; any other lockfile gets "your package manager's own override mechanism"); or an `[[IgnoredVulns]]` entry in `osv-scanner.toml`, with what that costs. osv-scanner's report does not say whether a package is direct or transitive, or what brings it in, and conductor resolves no dependency graph, so the lines give both routes, say which fact is missing, and name the command that shows it. Words only: no count, SARIF field or exit code changes.
 
 ### Security

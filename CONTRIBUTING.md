@@ -179,6 +179,8 @@ check every hit, in the same pull request:
   name the tag itself, which is a separate thing from the four `*-version`
   lines above that default an input: a reader copies the tag pin as-is, so a
   stale one hands them a release this one supersedes.
+- `docs/adopter-runbook.md`, the workflow's `uses: vaultcompasshq/conductor@`
+  line, for the same reason as the README's: a reader copies it as-is.
 - `README.md`, the sample text-report output (the `conductor <version>`
   first line shown under the full-report example). It is real output the
   tag actually prints, not narration, and drifts from it the same way a
