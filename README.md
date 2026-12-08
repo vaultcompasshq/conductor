@@ -41,8 +41,14 @@ write it with one pre-commit hook:
 ```sh
 npm install -g @vaultcompass/conductor @vaultcompass/dep-guard @vaultcompass/vault-guard @vaultcompass/intent-guard
 conductor init --hook --dry-run   # prints every file it would write, writes nothing
-conductor init --hook             # writes .guardrails.yaml and one pre-commit hook
+conductor init --hook             # writes .guardrails.yaml, .guardrails/manifest.json and one pre-commit hook
 ```
+
+Init also adds a `.guardrails/` line to `.gitignore` when it is missing
+(the dry run lists them), and it turns on the gitleaks and osv-scanner gates
+only when it finds those programs on `PATH` on the machine that runs it,
+with a warning saying so. Install them first if you want them in the
+policy, or enable them by hand later.
 
 If init refuses the hook (a `core.hooksPath` that points outside the
 repository, or a hook another tool owns), it still writes `.guardrails.yaml`,
