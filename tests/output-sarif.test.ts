@@ -1406,7 +1406,9 @@ describe('the umbrella own findings', () => {
     expect(vg?.properties).toEqual({
       enforced: true,
       stage: 'commit',
-      details: { filesScanned: 2, patternsActive: 59, ignoredReported: false },
+      // placeholderSkips is null here: the captured run is vault-guard
+      // 1.4.2, older than the 1.13.4 that first reports the count.
+      details: { filesScanned: 2, patternsActive: 59, placeholderSkips: null, ignoredReported: false },
     });
   });
 

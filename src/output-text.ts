@@ -2101,6 +2101,19 @@ function deadlineCoverage(gate: GateOutcome): string | null {
 }
 
 /**
+ * How many matches a vault-guard run declined as placeholders, or null when
+ * there were none or the gate did not say. Read from the count the gate
+ * reported; the umbrella never sees the values.
+ */
+function placeholderSkips(gate: GateOutcome): number | null {
+  if (gate.product !== 'vault-guard' || gate.couldNotRun !== null) {
+    return null;
+  }
+  const count = gate.run.details.placeholderSkips;
+  return typeof count === 'number' && count > 0 ? count : null;
+}
+
+/**
  * The gates' own notes, and only those.
  *
  * The umbrella's own diagnostics are deliberately not added in. They force
@@ -2238,6 +2251,23 @@ function summaryLine(result: RunResult): string {
     const coverage = deadlineCoverage(gate);
     if (coverage !== null) {
       parts.push(`${gate.role} (${gate.product}): ${coverage}.`);
+    }
+  }
+
+  // A value the secrets gate saw and declined as a placeholder is not a
+  // finding and does not change the exit code, but this line is all a
+  // pre-commit hook prints on a clean run, and vault-guard's own "Skipped as
+  // placeholder" text line never reaches it: the gate is run for its JSON.
+  // Without the count here, somebody whose test credential was skipped is
+  // told nothing was seen (vault-guard issue 276). Only above zero: a gate
+  // older than 1.13.4 reports no count, and a zero on every commit is noise.
+  for (const gate of result.gates) {
+    const skips = placeholderSkips(gate);
+    if (skips !== null) {
+      parts.push(
+        `${gate.role} (${gate.product}): ${skips} match(es) skipped as a placeholder, not reported; ` +
+          '"vault-guard scan --verbose" lists the file and line of each.'
+      );
     }
   }
 

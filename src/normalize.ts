@@ -460,6 +460,16 @@ export function normalizeVaultGuard(raw: unknown, version: string | null): Norma
       details: {
         filesScanned: run.files_scanned ?? null,
         patternsActive: run.patterns_active ?? null,
+        // Matches vault-guard declined as placeholders (issue vault-guard
+        // 276): a count the gate reports from 1.13.4 on, never a value or a
+        // location. null on an older gate, which has no such field, so the
+        // report does not print a zero no gate stated.
+        placeholderSkips:
+          typeof run.placeholder_skips === 'number' &&
+          Number.isSafeInteger(run.placeholder_skips) &&
+          run.placeholder_skips >= 0
+            ? run.placeholder_skips
+            : null,
         ignoredReported: false,
       },
     },

@@ -17,6 +17,7 @@ import {
   normalizeGitleaks,
   normalizeOsvScanner,
   normalizeUnparseableGate,
+  normalizeVaultGuard,
   osvSuppressions,
 } from '../src/normalize.js';
 import { renderSarif } from '../src/output-sarif.js';
@@ -552,5 +553,56 @@ describe('review fix round', () => {
       return { ...finding, details };
     });
     expect(renderText(result([outcome({ findings: noFix, run: TWO.run })], 1))).toContain('no fix listed');
+  });
+});
+
+// vault-guard issue 276. The hook runs the secrets gate for its JSON, so
+// vault-guard's own "Skipped as placeholder: N" text line never reaches the
+// person committing, and the clean summary line is all the hook prints.
+describe('a value vault-guard skipped as a placeholder, on the clean summary line', () => {
+  function secretsGate(run: Record<string, unknown>): GateOutcome {
+    const normalized = normalizeVaultGuard(
+      {
+        version: '1',
+        scannedAt: '2026-12-07T00:00:00.000Z',
+        summary: { files: 1, secrets: 0 },
+        run: { files_scanned: 1, patterns_active: 59, fail_on: 'medium', blocking_matches: 0, ...run },
+        results: [],
+      },
+      '1.14.0'
+    );
+    return outcome({
+      role: 'secrets',
+      product: 'vault-guard',
+      productVersion: '1.14.0',
+      exitCode: 0,
+      findings: [],
+      run: normalized.run,
+    });
+  }
+
+  it('says how many matches the secrets gate skipped as placeholders, still exit 0 and still one summary', () => {
+    const run = result([secretsGate({ placeholder_skips: 2 })], 0);
+    const summary = renderText(run);
+    expect(summary.split('\n')).toHaveLength(2);
+    expect(summary).toContain(
+      'secrets (vault-guard): 2 match(es) skipped as a placeholder, not reported; "vault-guard scan --verbose" lists the file and line of each.'
+    );
+    expect(run.exitCode).toBe(0);
+    expect(verdictToken(run, false)).toBe('pass');
+  });
+
+  it('says nothing at zero, and nothing for a gate that reports no count or one that is not a count', () => {
+    const silent = renderText(result([secretsGate({})], 0));
+    expect(silent).not.toContain('placeholder');
+    for (const value of [0, -1, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 2]) {
+      const gate = secretsGate({ placeholder_skips: value });
+      expect([value, renderText(result([gate], 0))]).toEqual([value, silent]);
+    }
+  });
+
+  it('reads the count as null from a gate older than 1.13.4, so no zero is stated for it', () => {
+    expect(secretsGate({}).run.details.placeholderSkips).toBeNull();
+    expect(secretsGate({ placeholder_skips: 0 }).run.details.placeholderSkips).toBe(0);
   });
 });
