@@ -16,6 +16,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Changed
 
+- Documentation only, from what adopting teams asked (no behaviour change). docs/upgrading.md: going back to a 0.x release (move the action ref, drop or lower the `*-version` inputs in the same pull request; a baseline regenerated at vault-guard 1.14.0 or later does not go back), and what to do when a package manager's minimum release age holds back a new gate version (wait, no exclusion for the guardrail packages, the action ref moves first, a devDependency on a gate that differs from the pin is `version-skew`). docs/adopter-runbook.md: what a red result looks like under `advisory: true` (check green, `advisory-blocked (N)` in the summary and comment, `could-not-run` still red), and not committing test fixtures shaped like a real key or token.
 - The README recipes and the adopter runbook pin the Action at v1.0.0 by commit (f84527160ff9ae193dc8225893ce5fb4f1ff0e40).
 
 ## [1.0.0] - 2026-12-08
