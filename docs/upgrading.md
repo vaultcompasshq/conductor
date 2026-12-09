@@ -23,8 +23,11 @@ until the first pull request after the upgrade.
 **Pin the action ref to a full commit SHA** with the tag as a comment, for
 example `uses: vaultcompasshq/conductor@<40-character SHA> # v1.0.0`. To
 find the SHA for a tag, run
-`gh api repos/vaultcompasshq/conductor/git/ref/tags/v1.0.0` or read it off
-the Releases page.
+`git ls-remote https://github.com/vaultcompasshq/conductor 'v1.0.0^{}'` or
+read it off the Releases page. The tags are annotated, so ask for the
+commit the tag points at (the `^{}` form) and not the tag object: a ref
+lookup such as `gh api .../git/ref/tags/v1.0.0` returns the tag object's
+SHA, which is not the commit to pin.
 
 **Dependabot or Renovate bumping that SHA changes the action ref only.** It
 does not touch a `dep-guard-version`, `vault-guard-version`,
