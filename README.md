@@ -507,6 +507,7 @@ it.
 - The pull-request trust boundary: see [docs/pull-request-trust-boundary.md](docs/pull-request-trust-boundary.md).
 - Intent at a pull request: see [docs/intent-at-a-pull-request.md](docs/intent-at-a-pull-request.md).
 - Upgrading and the defaults per action tag: see [docs/upgrading.md](docs/upgrading.md).
+- What a version number promises: see [docs/release/stability-policy.md](docs/release/stability-policy.md).
 - What each gate does not catch, and what failing closed costs: see [docs/limits.md](docs/limits.md).
 - The Action recipes and inputs are the section [The Action](#the-action) below.
 
@@ -590,9 +591,19 @@ provenance even though all four packages publish it.
 > install succeeds and this step then fails with `EMISSINGSIGNATUREKEY`. A
 > sigstore outage has the same effect. The audit is retried once after a short
 > pause before the step fails, to absorb a one-off registry hiccup. It fails
-> closed on purpose, so that is a red gate rather than a skipped check; pin to
-> `45d2ecc2213244408495c22d0b8da1dc0f1ed288` (v0.4.0), which does not verify,
-> if it blocks you.
+> closed on purpose, so that is a red gate rather than a skipped check, and no
+> input turns it off. The fix is on the runner: let npm reach a registry that
+> serves `/-/npm/v1/keys` (npmjs does) for this job, or have the mirror proxy
+> that path. Pinning the Action to a release before 0.4.1, which
+> predates the audit, is not a workaround either: it removes the verification
+> instead of satisfying it, and that release also predates every later audit
+> fix.
+
+The `working-directory` input (default `.`) is the repository root when the
+checkout is not at the workspace root, for instance a `path:` given to
+`actions/checkout`. The run and the pull request comment steps run there, and
+the `output` path is relative to it; the `sarif` output reports the log's path
+relative to the workspace, which is where your upload step runs.
 
 `--base` is passed only when the `base-ref` input names one; left empty, the
 umbrella reads `GITHUB_BASE_REF` itself and treats an empty value as "not a

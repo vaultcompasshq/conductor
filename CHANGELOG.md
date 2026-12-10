@@ -25,11 +25,14 @@ A minor release: the pre-commit hook gains behaviour and `conductor init --json`
 
 ### Changed
 
+- Documentation only, from what adopting teams asked (no behaviour change). docs/upgrading.md: going back to a 0.x release (move the action ref, drop or lower the `*-version` inputs in the same pull request; a baseline regenerated at vault-guard 1.14.0 or later does not go back), and what to do when a package manager's minimum release age holds back a new gate version (wait, no exclusion for the guardrail packages, the action ref moves first, a devDependency on a gate that differs from the pin is `version-skew`). docs/adopter-runbook.md: what a red result looks like under `advisory: true` (check green, `advisory-blocked (N)` in the summary and comment, `could-not-run` still red), and not committing test fixtures shaped like a real key or token.
 - The README recipes and the adopter runbook pin the Action at v1.0.0 by commit (f84527160ff9ae193dc8225893ce5fb4f1ff0e40).
 - A hook that cannot run now ends with one sentence saying the commit was not checked, why, and the fix, naming the path it searched or the recorded path that is gone (issue 215). Exit statuses are unchanged: 1 when no conductor was found, 126 and 127 passed through.
 - `conductor init --hook` says when `core.hooksPath` names a directory that does not exist, so git runs no pre-commit hook at all: in the refusal for one outside the repository, and beside the write for one inside it (issue 215).
 - Re-running `conductor init --hook` with the manifest gone (`git clean -fdx` removes `.guardrails/`) updates an unedited hook instead of refusing it as edited: one this version wrote with a different recorded node, or the body 1.0.0 wrote byte for byte. A hook somebody edited is still refused.
 - A `core.hooksPath`, or a recorded path, whose name merely starts with two dots (`..hooks`) is inside the repository, not outside it.
+- Documentation only, from the 2026-12-09 docs audit (no behaviour change). README: the note on a registry that does not serve `/-/npm/v1/keys` no longer advises pinning the Action to v0.4.0, a release that predates the signature audit; it says the fix is a registry that serves the keys, and that no input turns the audit off. The `working-directory` input is described. docs/commands.md: `conductor init --json`, and the diagnostics `conductor/requirements-direct-only`, `conductor/requirements-not-pinned`, `conductor/option-overridden`, `conductor/lockfile-no-longer-scanned` and `conductor/base-comparison-unavailable`. docs/pull-request-trust-boundary.md: the `conductor/base-moved` and `conductor/trust-base-refused` notifications. docs/adopter-runbook.md: the run-cost measurements are marked as not remeasured on 1.0.
+- Added docs/release/stability-policy.md, which writes down what a version of conductor promises (the public surface, how gate defaults move, the pin refusal, support), and linked it from the README.
 
 ## [1.0.0] - 2026-12-08
 

@@ -23,8 +23,11 @@ until the first pull request after the upgrade.
 **Pin the action ref to a full commit SHA** with the tag as a comment, for
 example `uses: vaultcompasshq/conductor@<40-character SHA> # v1.0.0`. To
 find the SHA for a tag, run
-`gh api repos/vaultcompasshq/conductor/git/ref/tags/v1.0.0` or read it off
-the Releases page.
+`git ls-remote https://github.com/vaultcompasshq/conductor 'v1.0.0^{}'` or
+read it off the Releases page. The tags are annotated, so ask for the
+commit the tag points at (the `^{}` form) and not the tag object: a ref
+lookup such as `gh api .../git/ref/tags/v1.0.0` returns the tag object's
+SHA, which is not the commit to pin.
 
 **Dependabot or Renovate bumping that SHA changes the action ref only.** It
 does not touch a `dep-guard-version`, `vault-guard-version`,
@@ -84,6 +87,36 @@ scanner cannot match the new file digests and a 1.13.x one cannot match
 either new form, so those findings come back on the runners still on them.
 vault-guard's own CHANGELOG has the detail, including when a secret should
 be rotated rather than only re-baselined.
+
+## Going back to a 0.x release
+
+To go back, move the action ref to the last 0.x tag you ran (a full commit
+SHA, as above), and in the same pull request remove any `*-version` input you
+set, or lower it to what that tag ships (the table above). Move the
+`@vaultcompass/conductor` devDependency back to that version too, if you
+have one. The backward-pin refusal does not stop this: it compares an input
+with the constants of the action tag the workflow names, so an old tag
+accepts its own versions. What is refused on a pull request is the other
+mix, the 1.0.0 tag with a `conductor-version`, `dep-guard-version`,
+`vault-guard-version` or `intent-guard-version` below the defaults it ships.
+One thing does not go back cleanly: a vault-guard baseline regenerated at
+1.14.0 or later holds the new digests, and an older vault-guard cannot match
+them, so those findings come back; see [Upgrading to v1.0.0: vault-guard baselines](#upgrading-to-v100-vault-guard-baselines).
+
+## When your package manager holds back new releases
+
+If your package manager refuses packages younger than a minimum age (pnpm's
+`minimumReleaseAge` of 7 days, for example), a gate version published this
+week cannot be installed locally until it is old enough. Wait. Do not add an
+exclusion for the guardrail packages. The action installs its gates itself
+under the runner temp, not through your package manager, so the action ref
+can move first. A devDependency on conductor can follow when it is old
+enough. A devDependency on a gate (dep-guard, vault-guard or intent-guard)
+is different: on a push run it shadows the action's pin, and a version that
+differs from the pin is could-not-run (`version-skew`, exit 2). Remove that
+devDependency, or hold the action ref, until the gate is old enough. Do not
+regenerate a vault-guard baseline until the hook and CI run the same
+vault-guard version; see [Upgrading to v1.0.0: vault-guard baselines](#upgrading-to-v100-vault-guard-baselines).
 
 ## Upgrading intent-guard past its contract directory rename
 

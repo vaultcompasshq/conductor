@@ -212,7 +212,7 @@ things follow.
 ### What a run costs
 
 What adopters measured on 2026-12-07, in their own repositories, on the
-v0.19 action:
+v0.19 action, and not remeasured on 1.0:
 
 - **The advisory CI job:** 24 to 38 seconds per pull request on one
   repository (ten pull requests), 30 to 60 seconds on another.
@@ -301,6 +301,16 @@ on a finding exits 0.
 | `unenforced-findings (N)` | 0 | A gate with `enforce: false` had blocking findings or could not run. |
 | `blocked (N)` | 1 | Without `advisory: true`: N blocking findings on enforced gates. |
 | `could-not-run` | 2 | An enforced gate could not run. `advisory` never hides this. |
+
+**What a red result looks like while you are advisory.** A finding on an
+enforced gate gives `advisory-blocked (N)`. The conductor step exits 0, so
+the job and its check are green. The step summary, the pull request comment
+(with `pr-comment: true`) and the `verdict` output all carry the
+`advisory-blocked (N)` token and the findings, so the finding is in the
+comment and the summary and not in the check colour. The SARIF upload is
+separate: it is the only thing that adds code-scanning alerts. A gate that
+could not run is not softened: the token is `could-not-run`, the step exits
+2 and the check is red, with or without `advisory`.
 
 The gate lines read `gate <role> (<product> <version>): ran, exit N, M
 blocking`, or `did not run (<reason>)`, or `skipped (<why>)`, or `disabled
@@ -441,6 +451,19 @@ What each one costs, briefly:
 - **A key that was ever live must be rotated.** Recording it does not make
   it safe, and deleting the file does not remove it from history.
 
+**Do not commit a fixture shaped like a real key or a signed token.** Use a
+value that is obviously fake in shape, not only in content: too short, with
+a plainly fake prefix, or assembled at run time, so no scanner takes it for
+a credential. A secret-shaped fixture on any branch can fail every pull
+request in the repository, not only its own, when a scan reads that branch.
+Whose scan it is matters. conductor's secrets-history gate reads the pull
+request's own range on a pull request, and all of history only on a run with
+no base (the scheduled run); vault-guard scans the whole head tree, so a
+fixture already on main is found by every pull request until it is changed
+or baselined. A separate gitleaks or secret-scan workflow of your own that
+checks every branch is not conductor's, and it fails every pull request
+while any branch still holds the value.
+
 For vulnerabilities there is also a policy key, not a record of anything:
 `present-on-base: report` on the vulnerabilities gate reports advisories
 already on the base branch without blocking and blocks only on what the pull
@@ -527,6 +550,8 @@ Afterwards:
   not cover it. If you use a merge queue, keep the `pull_request` run
   required as well.
 - Moving the action pin later is one line; see [Upgrading](upgrading.md).
+- If a release causes trouble, [Going back to a 0.x release](upgrading.md#going-back-to-a-0x-release)
+  says what to move back and what not to.
 
 If a run blocks you and the reason does not say how to move forward, that is
 a bug: open an issue.

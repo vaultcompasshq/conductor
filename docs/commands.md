@@ -59,6 +59,11 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   directory, resolved to its git top level the same way the current
   directory already is, so a script can point init at a repository without a
   `cd` compound.
+- `--json` prints the result as one line of JSON on stdout instead of the
+  human text, for a script. It applies to `--revert` as well. The exit code is
+  the same as without it: 0 when the result is ok, 2 when it is not, and on a
+  failed run the JSON is still written to stdout rather than the text to
+  stderr.
 
 The rest of this section, on hook managers already wired into the
 repository, applies only when `--hook` is given: none of it is consulted,
@@ -356,6 +361,27 @@ checkout a tracked lockfile that is not on disk is still handed over and
 osv-scanner exits 127 on it, a false could-not-run that fails closed. Any other osv-scanner exit
 (127 is its error code) is could-not-run. A gitleaks older than 8.19 or an
 osv-scanner older than 2.0 is could-not-run, naming the floor.
+
+The vulnerabilities gate raises five more notes of the same kind, none of
+which ever reaches the exit code.
+`conductor/requirements-direct-only` is one note per requirements file handed
+over, saying that only the requirements as written are scanned and no
+transitive package is (on a pull request it adds that the file is newly pinned,
+or that it is scanned under the base's pin). `conductor/requirements-not-pinned`
+is raised when a requirements file has an unpinned line on the head but is
+still scanned, because its copy on the base is pinned or could not be read; it
+names the lines and says they are read as written. `conductor/option-overridden`
+is raised when the policy file sets `options.no-resolve` and a requirements
+file is among those handed over: the option is not passed, because those
+files are always scanned with `--no-resolve`.
+`conductor/lockfile-no-longer-scanned` is raised on a pull request, once per
+lockfile the base tracks and the head does not (deleted, moved, or renamed to
+a name the matcher does not take); it says the file is no longer scanned and
+that the removal is visible in the diff. `conductor/base-comparison-unavailable`
+is raised when a lockfile's findings could not be compared with its copy on the
+base (the temporary directory is inside the repository, or the base copy is
+unpinned or unreadable): it names the files and the reason, and every finding
+there counts as introduced.
 
 When an osv-scanner advisory blocks and lists a fix, the text report adds,
 once under that gate's findings, how to clear it: raise the package in your
