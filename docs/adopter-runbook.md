@@ -205,7 +205,7 @@ things follow.
 ### What a run costs
 
 What adopters measured on 2026-12-07, in their own repositories, on the
-v0.19 action:
+v0.19 action, and not remeasured on 1.0:
 
 - **The advisory CI job:** 24 to 38 seconds per pull request on one
   repository (ten pull requests), 30 to 60 seconds on another.
