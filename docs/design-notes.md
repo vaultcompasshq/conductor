@@ -199,6 +199,61 @@ on `PATH` still blocks the commit. The hook also survives being run under
 blocked commit is printed there too rather than being cut off by the
 shell.
 
+**The hook can run the node and the conductor that installed it** (issue
+215). `conductor init --hook` writes the absolute path of the node running
+it and of the conductor CLI module itself into the hook. An agent shell that
+loaded no version manager has no `node` on `PATH`, a stale node can come
+first, and a fresh `git worktree` has no `node_modules`; none of them
+changes what the hook runs.
+
+What runs, first match wins: the checkout's own
+`node_modules/.bin/conductor`, as in 1.0.0, because a repository's pinned
+devDependency must not be overridden by a runtime recorded elsewhere; else
+the recorded pair, when both paths are still there; else `conductor` on
+`PATH`. `PATH` itself is, in order: the checkout's `node_modules/.bin`, or
+the recorded install's when the checkout has none (so conductor finds its
+gates in a fresh worktree); the `PATH` the hook was given; and last the
+recorded node's own directory, so a gate or shim started through
+`#!/usr/bin/env node` finds a node when `PATH` has none, without shadowing
+anything 1.0.0 found first. A directory that is empty or holds a `:` is
+never added; the recorded node still runs by its absolute path.
+
+Worktrees share the main checkout's hooks, so run `conductor init --hook`
+from the main checkout. From a linked worktree with no `core.hooksPath`
+init refuses the hook and says so in one sentence: that worktree's own git
+directory is not where git looks for hooks, and the shared hooks directory
+is outside the worktree. With a `core.hooksPath` inside the worktree it
+writes there as usual, recording nothing, since that file is in the
+working tree.
+
+An edit confined to the three `conductor_*` lines, kept in the single-quoted
+form the hook writes, still reads as conductor's own hook, and re-running
+`conductor init --hook` replaces it without asking; any other edit is
+refused as changed-since-init.
+
+The paths belong to one machine, so they are recorded only into a hook file
+that, resolved through every symbolic link on its way, sits under the git
+common directory, which git never tracks. husky's tracked hook, a
+`core.hooksPath` in the working tree, or a `.git/hooks` or hook file linked
+into the working tree, records nothing and finds conductor through
+`node_modules/.bin` and `PATH` as before; init says so. The paths come from
+the running process, never from a file in the repository. Each is resolved
+through its symbolic links, and the resolved path is both the one checked
+and the one written, so a tracked link cannot redirect the hook on another
+branch. A resolved path inside the working tree is recorded only under
+`node_modules`, the install the hook already searched, because a checkout
+could change any other file there. Each path is written as one
+single-quoted shell word. When a recorded path is gone or not executable
+the hook says which and falls back to `PATH`; when nothing is found there
+either it blocks the commit and exits 1.
+
+**A hook that could not run says so on its last line, in one sentence**:
+that the commit was not checked, why, and the fix, naming the path it
+looked in or the recorded path that is gone. Last, so a caller that keeps
+only the tail of the output still sees it. Exit statuses are unchanged: 1
+when no conductor was found, 126 and 127 passed through when it was found
+and could not start.
+
 ## Hook managers
 
 Two of the three gates write a marker comment into the hook they install,
@@ -212,7 +267,10 @@ reports before running `--adopt` on a hook you did not write.
 A relative `core.hooksPath` is resolved against the working-tree root,
 which is where git actually looks. An absolute one pointing outside the
 repository is refused rather than written to, since that directory serves
-every repository on the machine.
+every repository on the machine. When the directory `core.hooksPath` names
+does not exist, git runs no pre-commit hook at all, and init says so: in
+the refusal for one outside the repository, and beside the write for one
+inside it, which init creates.
 
 **Where git looks is not always the file to write.** husky 9 points
 `core.hooksPath` at `.husky/_`, a generated and gitignored directory it

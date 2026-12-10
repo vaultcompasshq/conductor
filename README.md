@@ -51,9 +51,9 @@ with a warning saying so. Install them first if you want them in the
 policy, or enable them by hand later.
 
 If init refuses the hook (a `core.hooksPath` that points outside the
-repository, or a hook another tool owns), it still writes `.guardrails.yaml`,
-says what it wrote and what it refused, and exits 2; the dry run shows the
-same refusal first.
+repository, or a hook another tool owns), it still writes `.guardrails.yaml`
+when there is none yet, says what it wrote and what it refused, and exits 2;
+the dry run shows the same refusal first.
 
 The hook runs the commit stage on each commit: the gates whose `stage` is
 `commit`, which in the policy init writes are the dependency and secrets
