@@ -3275,7 +3275,14 @@ resolved hook file is under the git common directory, which git never
 tracks, and only a resolved path outside the working tree or inside its
 `node_modules`, given as an absolute path with no control character; a
 husky tracked hook, a working-tree `core.hooksPath`, or a `.git/hooks` or
-hook file linked into the working tree records nothing and says why.
+hook file linked into the working tree records nothing and says why. So does
+a hook under a git directory that sits in the working tree under a name
+other than `.git` (a bare repository used through `GIT_DIR`), since git
+refuses to track a path only when it has a `.git` segment, and a hook file
+with more than one hard link, since the write reaches every name. Every
+path used for these decisions is canonicalised with `realpathSync.native`,
+which returns the file system's own case, so a case-variant spelling on a
+case-insensitive file system cannot read as outside the working tree.
 Containment is a real parent segment, never a string prefix
 (src/init.ts#isWithin), so a `..name` entry is inside. `renderHook`
 (src/init.ts#renderHook) writes each path as one single-quoted shell word.
@@ -3291,7 +3298,7 @@ back to `PATH`; with nothing there either it exits 1 with one last line
 naming that path and the fix. `init --hook` from a linked worktree with no
 `core.hooksPath` is refused as `linked-worktree` (src/init.ts#planInit),
 because git runs the common directory's hooks, which lie outside that
-worktree. The hook an installed one is compared against, for "already
+worktree; one with a `core.hooksPath` inside it is written to as usual. The hook an installed one is compared against, for "already
 installed", is the one this run would write. An installed hook that is
 this version's text for the values on its own three recorded lines
 (src/init.ts#isCurrentConductorHook), or byte for byte a released body

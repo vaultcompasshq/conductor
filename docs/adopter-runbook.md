@@ -30,7 +30,7 @@ A pre-commit hook that fails before it scans anything ends with one line
 starting `conductor: command not found, so this commit was NOT checked by any
 guardrail gate:` or `conductor: conductor itself could not start`, followed by
 the path it looked in and the fix. A hook written under `.git/hooks` by
-conductor 1.0.1 or later runs the node and conductor that ran
+conductor 1.1.0 or later runs the node and conductor that ran
 `conductor init --hook`, so the PATH of an agent shell that loads no version
 manager does not matter to it; one written earlier, or one whose recorded
 node has since moved, needs `conductor init --hook` re-run from a shell where

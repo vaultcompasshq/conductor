@@ -885,7 +885,7 @@ export function buildProgram(): Command {
             // is an embedder's own script when it calls buildProgram().
             // planInit resolves both through their links and decides whether
             // they may be recorded.
-            runtime: { node: process.execPath, entry: realpathSync(fileURLToPath(import.meta.url)) },
+            runtime: { node: process.execPath, entry: fileURLToPath(import.meta.url) },
           };
           const result = applyInit(planInit(initOptions), initOptions);
 

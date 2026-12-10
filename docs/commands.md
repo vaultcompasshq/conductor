@@ -28,8 +28,10 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   does not depend on the PATH of the shell making it (see
   [The hook](design-notes.md#the-hook)); re-run `conductor init --hook`
   after moving either. Run it from the main checkout: from a linked
-  worktree the hook is refused (`linked-worktree`), since every worktree
-  runs the main checkout's hook. A `core.hooksPath` pointing at a directory
+  worktree with no `core.hooksPath` the hook is refused
+  (`linked-worktree`), since every worktree runs the main checkout's hook.
+  A `core.hooksPath` inside that worktree is written to as usual, since git
+  resolves a relative one against each worktree's own root. A `core.hooksPath` pointing at a directory
   that does not exist is named in what init prints, since git runs no hook
   from it.
 - `--dry-run` prints every file it would write or change and writes nothing.

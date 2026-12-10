@@ -218,10 +218,11 @@ if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
 elif [ -n "$conductor_bin" ] && [ -d "$conductor_bin" ]; then
   PATH="$conductor_bin:$PATH"
 fi
+conductor_node_off_path=0
 if [ -n "$conductor_node" ] && [ -x "$conductor_node" ]; then
   conductor_node_dir=\${conductor_node%/*}
   case "$conductor_node_dir" in
-    ''|*:*) ;;
+    ''|*:*) conductor_node_off_path=1 ;;
     *) PATH="$PATH:$conductor_node_dir" ;;
   esac
 fi
@@ -309,6 +310,11 @@ elif [ "$conductor_status" -eq 126 ] || [ "$conductor_status" -eq 127 ]; then
   if [ "$conductor_recorded" -eq 1 ]; then
     conductor_why="the node recorded at init, $conductor_node, could not start $conductor_entry"
     conductor_fix="re-run 'conductor init --hook' from a shell where conductor runs, so this hook records a node that does"
+  elif [ "$conductor_node_off_path" -eq 1 ]; then
+    # Re-running init records the same node, whose directory still cannot
+    # go on PATH, so that is not the fix here.
+    conductor_why="the node recorded at init, $conductor_node, is in a directory that cannot go on PATH (it holds a ':' or is the root), and the conductor found needs a node on PATH"
+    conductor_fix="put a node on the PATH of the shell that runs git, or install node at a path with no ':' in its directory and re-run 'conductor init --hook'"
   else
     conductor_why="the usual cause is that node is not on the PATH of the shell that runs git"
     conductor_fix="re-run 'conductor init --hook' from a shell where conductor runs, so this hook records that node and no longer needs PATH, or run 'conductor init --revert' to remove this hook"
@@ -631,7 +637,7 @@ function effectiveHooksDir(cwd: string, root: string): HooksDir {
 function samePath(left: string, right: string): boolean {
   const real = (candidate: string): string => {
     try {
-      return realpathSync(candidate);
+      return realpathSync.native(candidate);
     } catch {
       return path.resolve(candidate);
     }
@@ -642,7 +648,7 @@ function samePath(left: string, right: string): boolean {
 /** A path resolved through any symlinks that exist, as samePath does. */
 function realOrResolved(candidate: string): string {
   try {
-    return realpathSync(candidate);
+    return realpathSync.native(candidate);
   } catch {
     return path.resolve(candidate);
   }
@@ -679,7 +685,7 @@ function resolveThroughLinks(candidate: string): string | null {
     return resolved === null ? null : path.join(resolved, path.basename(candidate));
   }
   try {
-    return realpathSync(candidate);
+    return realpathSync.native(candidate);
   } catch {
     return null;
   }
@@ -725,6 +731,36 @@ function recordRuntime(
     };
   }
   const realRoot = realOrResolved(root);
+  const relHook = path.relative(root, hookPath).split(path.sep).join('/');
+  // Under the git directory is not "never tracked" when that directory is
+  // itself in the working tree under another name (a bare repository used
+  // through GIT_DIR, as dotfiles setups do): git refuses to track a path
+  // only when it has a .git segment.
+  if (isWithin(realRoot, resolvedHook) && !path.relative(realRoot, resolvedHook).split(path.sep).includes('.git')) {
+    return {
+      recorded: false,
+      reason:
+        `${relHook} is under a git directory that sits in the working tree under a name other than .git, ` +
+        'where git can track it, so no path from this machine is written into it',
+    };
+  }
+  // A hard link is invisible to every path check, and the write goes into
+  // the existing file, so its other name, perhaps a tracked file, would get
+  // this machine's paths too.
+  let links = 1;
+  try {
+    links = lstatSync(resolvedHook).nlink;
+  } catch {
+    links = 1;
+  }
+  if (links > 1) {
+    return {
+      recorded: false,
+      reason:
+        `${relHook} is a hard link with ${links} names, and writing it changes every one of them, ` +
+        'which may include a tracked file, so no path from this machine is written into it',
+    };
+  }
   const allowed = (real: string): boolean =>
     !isWithin(realRoot, real) || isWithin(path.join(realRoot, 'node_modules'), real);
   // eslint-disable-next-line no-control-regex
@@ -737,7 +773,7 @@ function recordRuntime(
     let real: string | null = null;
     if (path.isAbsolute(candidate) && !controlCharacter.test(candidate)) {
       try {
-        real = realpathSync(candidate);
+        real = realpathSync.native(candidate);
       } catch {
         real = null;
       }
@@ -759,7 +795,7 @@ function recordRuntime(
   // to: by the same rules, or not at all.
   let bin: string | null = null;
   try {
-    const real = realpathSync(path.join(root, 'node_modules', '.bin'));
+    const real = realpathSync.native(path.join(root, 'node_modules', '.bin'));
     bin = allowed(real) && !controlCharacter.test(real) ? real : null;
   } catch {
     bin = null;

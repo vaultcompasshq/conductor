@@ -219,9 +219,17 @@ anything 1.0.0 found first. A directory that is empty or holds a `:` is
 never added; the recorded node still runs by its absolute path.
 
 Worktrees share the main checkout's hooks, so run `conductor init --hook`
-from the main checkout. From a linked worktree init refuses the hook and
-says so in one sentence: that worktree's own git directory is not where git
-looks for hooks, and the shared hooks directory is outside the worktree.
+from the main checkout. From a linked worktree with no `core.hooksPath`
+init refuses the hook and says so in one sentence: that worktree's own git
+directory is not where git looks for hooks, and the shared hooks directory
+is outside the worktree. With a `core.hooksPath` inside the worktree it
+writes there as usual, recording nothing, since that file is in the
+working tree.
+
+An edit confined to the three `conductor_*` lines, kept in the single-quoted
+form the hook writes, still reads as conductor's own hook, and re-running
+`conductor init --hook` replaces it without asking; any other edit is
+refused as changed-since-init.
 
 The paths belong to one machine, so they are recorded only into a hook file
 that, resolved through every symbolic link on its way, sits under the git
