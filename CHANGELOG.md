@@ -14,12 +14,22 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+A minor release: the pre-commit hook gains behaviour and `conductor init --json` gains a result field.
+
+### Added
+
+- The pre-commit hook `conductor init --hook` writes under `.git/hooks` records the node and the conductor that ran init, and runs that pair when the checkout has no conductor of its own, so a commit no longer depends on the PATH of the shell making it: an agent shell with no version manager loaded, a stale node first on PATH, and a fresh `git worktree` with no `node_modules` all commit through it (issue 215). Both paths are resolved through their symbolic links, and the resolved path is the one checked and the one recorded; the entry is the conductor CLI module itself. A path inside the working tree is recorded only under `node_modules`. A hook file that git could track (husky's `.husky/pre-commit`, a `core.hooksPath` in the working tree, or a `.git/hooks` or hook file linked into the working tree) records nothing, and init says why. Re-run `conductor init --hook` to pick this up, and again after moving node or reinstalling conductor somewhere else.
+- The order the hook resolves in, first match wins: the checkout's own `node_modules/.bin/conductor` (a repository's pinned devDependency, as in 1.0.0); else the recorded pair; else `conductor` on PATH. PATH itself is the checkout's `node_modules/.bin`, or, only when the checkout has none, the recorded install's `node_modules/.bin`; then the PATH the hook was given; then, last, the recorded node's own directory, so a `#!/usr/bin/env node` shim finds a node when PATH has none without shadowing anything 1.0.0 found first. A recorded node that is gone or not executable, or a recorded conductor that is gone, falls back to PATH and says which.
+- `conductor init --json` carries `hookRuntime`: what the hook records, or why it records nothing.
+- `conductor init --hook` from a linked worktree (`git worktree add`) is refused, with the policy file still written and one sentence saying to run it from the main checkout, whose hook every worktree runs. Before, it planned a hook under the worktree's own git directory, which git never runs. Run it from the main checkout and every worktree, fresh ones included, uses that hook.
+
 ### Changed
 
 - The README recipes and the adopter runbook pin the Action at v1.0.0 by commit (f84527160ff9ae193dc8225893ce5fb4f1ff0e40).
-- The pre-commit hook `conductor init --hook` writes under `.git/hooks` records the node and the conductor that ran init, and runs those, so a commit no longer depends on the PATH of the shell making it: an agent shell with no version manager loaded, a stale node first on PATH, and a fresh `git worktree` with no `node_modules` all commit through it (issue 215). A worktree with no `node_modules/.bin` gets the recorded install's on PATH, so conductor finds its gates there. The paths are machine-specific, so a hook in a tracked file (husky's `.husky/pre-commit`, or a `core.hooksPath` in the working tree) records nothing and init says why; nothing in the repository decides them, and a path in the working tree is recorded only under `node_modules`. A recorded path that is gone falls back to PATH and says so. Re-run `conductor init --hook` to pick this up: an installed hook from 1.0.0 is updated in place.
-- A hook that cannot run now ends with one sentence saying the commit was not checked, why, and the fix, naming the path it searched or the recorded path that is gone (issue 215). Exit statuses are unchanged.
+- A hook that cannot run now ends with one sentence saying the commit was not checked, why, and the fix, naming the path it searched or the recorded path that is gone (issue 215). Exit statuses are unchanged: 1 when no conductor was found, 126 and 127 passed through.
 - `conductor init --hook` says when `core.hooksPath` names a directory that does not exist, so git runs no pre-commit hook at all: in the refusal for one outside the repository, and beside the write for one inside it (issue 215).
+- Re-running `conductor init --hook` with the manifest gone (`git clean -fdx` removes `.guardrails/`) updates an unedited hook instead of refusing it as edited: one this version wrote with a different recorded node, or the body 1.0.0 wrote byte for byte. A hook somebody edited is still refused.
+- A `core.hooksPath`, or a recorded path, whose name merely starts with two dots (`..hooks`) is inside the repository, not outside it.
 
 ## [1.0.0] - 2026-12-08
 

@@ -58,12 +58,14 @@ Everything in this runbook works without the hook, and the CI check is the
 one that holds for every clone. `conductor init --hook` adds a hook to this
 clone that runs `conductor run --staged --stage commit`. Skip it for now if
 a hook manager owns the pre-commit hook, or if `core.hooksPath` points
-outside the repository (a global hooks directory). A hook under `.git/hooks`
-records the node and conductor that ran `conductor init --hook`, and the
-install's `node_modules/.bin`, so agents committing from fresh worktrees with
-no `node_modules` go through it too; a hook in a tracked file (husky's) records
-nothing and looks in the checkout's own `node_modules/.bin` and then on
-`PATH`.
+outside the repository (a global hooks directory). Run it from the main
+checkout, not a linked worktree: every worktree runs the main checkout's
+hook. A hook under `.git/hooks` records the node and conductor that ran
+`conductor init --hook`, and the install's `node_modules/.bin`, so agents
+committing from fresh worktrees with no `node_modules` go through it too; a
+checkout's own `node_modules/.bin/conductor` still wins when there is one. A
+hook in a tracked file (husky's) records nothing and looks in the checkout's
+own `node_modules/.bin` and then on `PATH`.
 
 When a pre-commit hook that init did not write is already there, `conductor
 init --hook` still writes the policy file and the manifest. It refuses only

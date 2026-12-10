@@ -3263,26 +3263,45 @@ line; re-running `conductor init --hook` replaces it when it is byte for
 byte what the manifest recorded, and `--revert` removes it either way (the
 digest ladder under "Re-running init over a hook conductor itself wrote").
 
-THE HOOK RUNS THE RUNTIME INIT RECORDED, WHERE IT MAY RECORD ONE (issue
-215). The CLI hands planInit the node running it and the script it was
-started with (`process.execPath` and `process.argv[1]`, src/cli.ts#buildProgram),
-never anything read from the repository. `recordRuntime`
-(src/init.ts#recordRuntime) records them into the hook only when the hook
-file is under the git common directory, which git never tracks, and only a
-path that exists and is outside the working tree or inside its
-`node_modules`; a husky tracked hook or a working-tree `core.hooksPath`
-records nothing and says why. `renderHook` (src/init.ts#renderHook) writes
-each path as one single-quoted shell word. The hook runs the recorded pair
-when both exist; otherwise it says which recorded path is gone and falls
-back to `node_modules/.bin` and `PATH`, and with nothing there either it
-exits 1 with one last line naming the missing path and the fix. A checkout
-without `node_modules/.bin` gets the recorded install's on `PATH`, and the
-recorded node's directory comes after `node_modules/.bin` and before the
-rest of `PATH`. The hook an installed one is compared against, for
-"already installed" and for the digest ladder, is the one this run would
-write, so a moved node is an update. Pinned by tests/init.test.ts
-(describe block "the hook runs the node and conductor init recorded (issue 215)")
-and tests/init.test.ts (describe block "the last line of a hook that could not find conductor (issue 215)").
+THE HOOK CAN RUN THE RUNTIME INIT RECORDED, WHERE IT MAY RECORD ONE (issue
+215). The CLI hands planInit the node running it and the CLI module itself
+(`process.execPath` and the realpath of the module's own file, never
+`process.argv[1]`, src/cli.ts#buildProgram), never anything read from the
+repository. `recordRuntime` (src/init.ts#recordRuntime) resolves the hook
+file, the node, the entry and the install's `node_modules/.bin` through
+every symbolic link (src/init.ts#resolveThroughLinks), and the resolved
+path is the one checked and the one recorded. It records only when the
+resolved hook file is under the git common directory, which git never
+tracks, and only a resolved path outside the working tree or inside its
+`node_modules`, given as an absolute path with no control character; a
+husky tracked hook, a working-tree `core.hooksPath`, or a `.git/hooks` or
+hook file linked into the working tree records nothing and says why.
+Containment is a real parent segment, never a string prefix
+(src/init.ts#isWithin), so a `..name` entry is inside. `renderHook`
+(src/init.ts#renderHook) writes each path as one single-quoted shell word.
+
+What the hook runs, first match wins: the checkout's own
+`node_modules/.bin/conductor`, as in 1.0.0; the recorded pair when both
+exist; `conductor` on `PATH`. `PATH` is the checkout's `node_modules/.bin`
+(or the recorded install's when the checkout has none), then the `PATH` the
+hook was given, then the recorded node's directory last, never added when
+it is empty or holds a `:`. A recorded node that is gone or not executable,
+or a recorded entry that is gone, is named on stderr and the hook falls
+back to `PATH`; with nothing there either it exits 1 with one last line
+naming that path and the fix. `init --hook` from a linked worktree with no
+`core.hooksPath` is refused as `linked-worktree` (src/init.ts#planInit),
+because git runs the common directory's hooks, which lie outside that
+worktree. The hook an installed one is compared against, for "already
+installed", is the one this run would write. An installed hook that is
+this version's text for the values on its own three recorded lines
+(src/init.ts#isCurrentConductorHook), or byte for byte a released body
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's), is updated even with no
+manifest, so a moved node after a `git clean` is not an edit. Pinned by
+tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
+tests/init.test.ts (describe block "the last line of a hook that could not find conductor (issue 215)"),
+tests/init.test.ts (describe block "re-init over the hook body 1.0.0 actually shipped"),
+tests/init.test.ts (describe block "init --hook from a linked worktree")
+and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
 
 A `core.hooksPath` naming a directory that does not exist is said out loud
 by init: in the hooks-path-outside-repository guidance, and in the write

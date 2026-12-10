@@ -23,11 +23,15 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   needs its own `conductor init --hook`. `--revert` still removes a hook a
   previous `--hook` run left behind, whether or not this invocation passes
   `--hook` itself. A hook under `.git/hooks` records the node and the
-  conductor that ran `conductor init --hook` and runs those, so a commit
+  conductor that ran `conductor init --hook` and runs those when the
+  checkout has no `node_modules/.bin/conductor` of its own, so a commit
   does not depend on the PATH of the shell making it (see
   [The hook](design-notes.md#the-hook)); re-run `conductor init --hook`
-  after moving either. A `core.hooksPath` pointing at a directory that does
-  not exist is named in what init prints, since git runs no hook from it.
+  after moving either. Run it from the main checkout: from a linked
+  worktree the hook is refused (`linked-worktree`), since every worktree
+  runs the main checkout's hook. A `core.hooksPath` pointing at a directory
+  that does not exist is named in what init prints, since git runs no hook
+  from it.
 - `--dry-run` prints every file it would write or change and writes nothing.
   With `--hook` it also prints a hook it would refuse, so
   `conductor init --hook --dry-run` is the preview of `conductor init --hook`.
@@ -62,9 +66,10 @@ and none of it can block the policy file from being written, on a plain
 A refused hook refuses only the hook. When `--hook` is given and init will
 not write the hook (a `core.hooksPath` that points outside the repository, a
 hook it does not recognise, another gate's own hook without `--adopt`, a hook
-manager's generated hook, or a managed hook somebody has edited), it still
-writes the policy file and the manifest, exactly as a run without `--hook`
-would, prints what it wrote and then what it refused and why, and exits 2:
+manager's generated hook, a managed hook somebody has edited, or a linked
+worktree), it still writes the policy file (when there is none yet) and the
+manifest, exactly as a run without `--hook` would, prints what it wrote and
+then what it refused and why, and exits 2:
 the hook the command was asked for is not there. Once the refusal is dealt
 with, `conductor init --hook` again adds only the hook. The refusals that
 are not about the hook write nothing: a directory that is not a git

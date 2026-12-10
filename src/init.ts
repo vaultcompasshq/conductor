@@ -204,27 +204,45 @@ else
   conductor_no_git=1
 fi
 
-# PATH, first match wins: this checkout's node_modules/.bin, or the recorded
-# install's when this checkout has none, then the recorded node's own
-# directory, then the PATH the hook was given. conductor looks its gates up
-# on PATH, and a gate started through "#!/usr/bin/env node" needs a node.
-if [ -n "$conductor_node" ] && [ -x "$conductor_node" ]; then
-  PATH="\${conductor_node%/*}:$PATH"
-fi
+# PATH, first match wins, in the order 1.0.0 had with two additions (issue
+# 215): this checkout's node_modules/.bin; else, only when the checkout has
+# none, the recorded install's (a fresh worktree); then the PATH the hook was
+# given; then, LAST, the recorded node's own directory, so a gate or a shim
+# started through "#!/usr/bin/env node" finds a node when PATH has none,
+# without shadowing anything 1.0.0 found first. A directory that is empty
+# (a node at /) or holds the separator is never added: either would put a
+# relative or empty entry on PATH. The recorded node still runs by its
+# absolute path below.
 if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
   PATH="$conductor_root/node_modules/.bin:$PATH"
 elif [ -n "$conductor_bin" ] && [ -d "$conductor_bin" ]; then
   PATH="$conductor_bin:$PATH"
 fi
+if [ -n "$conductor_node" ] && [ -x "$conductor_node" ]; then
+  conductor_node_dir=\${conductor_node%/*}
+  case "$conductor_node_dir" in
+    ''|*:*) ;;
+    *) PATH="$PATH:$conductor_node_dir" ;;
+  esac
+fi
 export PATH
 
+# Which conductor runs. The checkout's own node_modules/.bin/conductor wins,
+# as in 1.0.0: a repository's pinned devDependency is never overridden by a
+# runtime recorded elsewhere. The recorded pair runs only when the checkout
+# has no conductor of its own; otherwise, and when a recorded path is gone
+# or not executable, conductor is looked up on PATH.
 conductor_recorded=0
 conductor_gone=""
-if [ -n "$conductor_node" ]; then
-  if [ ! -x "$conductor_node" ]; then
-    conductor_gone="the node recorded at init, $conductor_node,"
+if [ -n "$conductor_root" ] && [ -x "$conductor_root/node_modules/.bin/conductor" ]; then
+  :
+elif [ -n "$conductor_node" ]; then
+  if [ ! -e "$conductor_node" ]; then
+    conductor_gone="the node recorded at init, $conductor_node, is gone"
+  elif [ ! -x "$conductor_node" ]; then
+    conductor_gone="the node recorded at init, $conductor_node, is not executable"
   elif [ ! -f "$conductor_entry" ]; then
-    conductor_gone="the conductor recorded at init, $conductor_entry,"
+    conductor_gone="the conductor recorded at init, $conductor_entry, is gone"
   else
     conductor_recorded=1
   fi
@@ -237,7 +255,7 @@ fi
 if [ "$conductor_recorded" -eq 0 ]; then
   if ! command -v conductor >/dev/null 2>&1; then
     if [ -n "$conductor_gone" ]; then
-      printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: $conductor_gone is gone and no conductor is in node_modules/.bin or on this hook's PATH; fix: re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2
+      printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: $conductor_gone, and no conductor is in node_modules/.bin or on this hook's PATH; fix: re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2
     elif [ "$conductor_no_git" -eq 1 ]; then
       printf '%s\\n' "conductor: git is not on this hook's PATH, so this commit was NOT checked by any guardrail gate: without git the repository's node_modules/.bin cannot be located, and no conductor is on PATH; fix: put git on that PATH, or re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2
     else
@@ -250,7 +268,7 @@ if [ "$conductor_recorded" -eq 0 ]; then
     exit 1
   fi
   if [ -n "$conductor_gone" ]; then
-    printf '%s\\n' "conductor: $conductor_gone is gone, so this hook runs the conductor found on PATH instead; re-run 'conductor init --hook' to record the current one." >&2
+    printf '%s\\n' "conductor: $conductor_gone, so this hook runs the conductor found on PATH instead; re-run 'conductor init --hook' to record the current one." >&2
   fi
 fi
 
@@ -315,6 +333,43 @@ exit "$conductor_status"
 /** The hook with nothing recorded: what a hook in a tracked file always is. */
 const HOOK = renderHook(null);
 
+/**
+ * The digests of hook bodies a released conductor wrote, byte for byte.
+ * The manifest is the usual record of which hook is the umbrella's, but a
+ * git clean removes .guardrails with it, and an unedited hook from a
+ * release must then still read as an older conductor's rather than as
+ * somebody's edit. 1.0.0's body is tests/fixtures/hooks/conductor-1.0.0-pre-commit.sh.
+ */
+const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
+  // 1.0.0
+  'bfedf3019c3b067ed6af3e1d6c6047595676263c3a76f0ae5a0c444b50922916',
+]);
+
+/** The value of one `conductor_<name>=` line of a hook, unquoted, or undefined. */
+function recordedValue(text: string, name: 'node' | 'entry' | 'bin'): string | undefined {
+  const line = new RegExp(`^conductor_${name}=((?:'[^']*'|\\\\')*)$`, 'm').exec(text);
+  if (line === null) {
+    return undefined;
+  }
+  return (line[1] ?? '').replace(/'([^']*)'|\\'/g, (_whole, quoted: string | undefined) => quoted ?? "'");
+}
+
+/**
+ * Whether a hook is exactly what this version's renderHook writes for the
+ * values on its own three recorded lines (issue 215): conductor's hook,
+ * whatever node it recorded. The digest with those three lines normalised.
+ */
+function isCurrentConductorHook(text: string): boolean {
+  const node = recordedValue(text, 'node');
+  const entry = recordedValue(text, 'entry');
+  const bin = recordedValue(text, 'bin');
+  if (node === undefined || entry === undefined || bin === undefined) {
+    return false;
+  }
+  const runtime = node === '' && entry === '' && bin === '' ? null : { node, entry, bin: bin === '' ? null : bin };
+  return renderHook(runtime) === text;
+}
+
 export type ConflictReason =
   | 'not-a-git-repository'
   | 'foreign-hook'
@@ -328,6 +383,13 @@ export type ConflictReason =
    */
   | 'managed-hooks'
   | 'hooks-path-outside-repository'
+  /**
+   * --hook from a linked worktree with no core.hooksPath (issue 215). git
+   * runs the main checkout's hooks for every worktree, which is outside
+   * this worktree's root, so the hook is refused with the command to run
+   * from the main checkout instead.
+   */
+  | 'linked-worktree'
   /**
    * A path recorded in the manifest resolves outside the repository. The
    * manifest is a committed, untrusted file, so revert and apply refuse any
@@ -516,6 +578,12 @@ interface HooksDir {
    * tells people to do) means git runs .git/hooks and husky has not taken over.
    */
   configured: boolean;
+  /**
+   * True in a linked worktree (`git worktree add`): its git directory is
+   * not the common one, whose hooks are the ones git runs for every
+   * worktree (issue 215).
+   */
+  linked: boolean;
 }
 
 function effectiveHooksDir(cwd: string, root: string): HooksDir {
@@ -527,17 +595,24 @@ function effectiveHooksDir(cwd: string, root: string): HooksDir {
   // somewhere else entirely, so this one resolves against gitDir.
   const defaultDir = path.join(path.resolve(cwd, gitDir ?? '.git'), 'hooks');
 
+  // A LINKED WORKTREE has a git directory of its own under the common one,
+  // and git runs the common directory's hooks, never a hooks directory
+  // under the worktree's own git directory.
+  const commonDir = gitOutput(cwd, ['rev-parse', '--git-common-dir']);
+  const linked =
+    gitDir !== null &&
+    commonDir !== null &&
+    !samePath(path.resolve(cwd, gitDir), path.resolve(cwd, commonDir));
+
   if (hooksPath.length === 0) {
-    return { dir: defaultDir, outside: false, isDefault: true, configured: false };
+    return { dir: defaultDir, outside: false, isDefault: true, configured: false, linked };
   }
 
   // A RELATIVE core.hooksPath resolves against the WORKING-TREE ROOT.
   // Verified by experiment rather than by reading the documentation that
   // was misread the first time this was written in a sibling tool.
   const dir = path.isAbsolute(hooksPath) ? hooksPath : path.join(root, hooksPath);
-  const relative = path.relative(root, dir);
-  const outside = relative.startsWith('..') || path.isAbsolute(relative);
-  return { dir, outside, isDefault: samePath(dir, defaultDir), configured: true };
+  return { dir, outside: !isWithin(root, dir), isDefault: samePath(dir, defaultDir), configured: true, linked };
 }
 
 /**
@@ -573,9 +648,41 @@ function realOrResolved(candidate: string): string {
   }
 }
 
+/**
+ * Whether `candidate` is `parent` or under it. A real parent segment, not a
+ * string prefix: an entry whose name merely starts with two dots
+ * (`..cache`) is inside, not outside.
+ */
 function isWithin(parent: string, candidate: string): boolean {
   const relative = path.relative(parent, candidate);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return (
+    relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
+/**
+ * A path resolved through every symbolic link on it, including a hook file
+ * or hooks directory that is itself a link. A part that does not exist yet
+ * is joined onto its resolved parent; a dangling link anywhere is null,
+ * because a write through it would land wherever the link points.
+ */
+function resolveThroughLinks(candidate: string): string | null {
+  try {
+    lstatSync(candidate);
+  } catch {
+    const parent = path.dirname(candidate);
+    if (parent === candidate) {
+      return candidate;
+    }
+    const resolved = resolveThroughLinks(parent);
+    return resolved === null ? null : path.join(resolved, path.basename(candidate));
+  }
+  try {
+    return realpathSync(candidate);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -583,17 +690,20 @@ function isWithin(parent: string, candidate: string): boolean {
  * `hookPath`, and what is recorded (issue 215). Three rules:
  *
  *  1. ONLY INTO A FILE GIT NEVER TRACKS. The paths are this machine's, so
- *     the hook file has to sit under the git directory. husky's tracked
- *     hook, or a core.hooksPath in the working tree, would carry one
- *     machine's paths to every clone, so those hooks record nothing.
+ *     the hook file, resolved through every symbolic link on its way (a
+ *     linked hooks directory, a linked hook file), has to sit under the git
+ *     common directory. husky's tracked hook, a core.hooksPath in the
+ *     working tree, or .git/hooks linked into the working tree would carry
+ *     one machine's paths into a file that can be committed, so those
+ *     hooks record nothing.
  *  2. NOTHING THE REPOSITORY'S OWN FILES COULD DECIDE. The paths come from
- *     the running process, never from a file in the repository, and one
- *     inside the working tree is recorded only under node_modules, the
- *     install the hook already searches today. A conductor run from a
- *     checked-out file (dist/ in a clone of conductor itself) is not
- *     recorded, because checking out another branch would change what the
- *     hook executes.
- *  3. ONLY A PATH THAT IS THERE, written as an absolute path with no control
+ *     the running process, never from a file in the repository. Each is
+ *     resolved through its links and the RESOLVED path is both the one
+ *     checked and the one recorded, so a tracked symbolic link cannot point
+ *     the hook somewhere else on another branch. A resolved path inside the
+ *     working tree is recorded only under node_modules, the install the hook
+ *     already searches; any other file there a checkout could change.
+ *  3. ONLY A PATH THAT IS THERE, given as an absolute path with no control
  *     character, quoted as one shell word by renderHook.
  */
 function recordRuntime(
@@ -604,38 +714,57 @@ function recordRuntime(
 ): NonNullable<InitResult['hookRuntime']> {
   const commonDir = gitOutput(cwd, ['rev-parse', '--git-common-dir']);
   const gitDir = realOrResolved(path.resolve(cwd, commonDir ?? '.git'));
-  // Through the parent: the hooks directory itself may not exist yet.
-  const hooksDir = path.dirname(hookPath);
-  const resolvedHooksDir = path.join(realOrResolved(path.dirname(hooksDir)), path.basename(hooksDir));
-  if (!isWithin(gitDir, resolvedHooksDir)) {
+  const resolvedHook = resolveThroughLinks(hookPath);
+  if (resolvedHook === null || !isWithin(gitDir, resolvedHook)) {
     return {
       recorded: false,
       reason:
-        `${path.relative(root, hookPath).split(path.sep).join('/')} is outside the git directory, where it can ` +
-        'be committed, so no path from this machine is written into it',
+        `${path.relative(root, hookPath).split(path.sep).join('/')} is not a file under the git directory ` +
+        '(it is in the working tree, or reached through a symbolic link that leaves the git directory), ' +
+        'where it could be committed, so no path from this machine is written into it',
     };
   }
   const realRoot = realOrResolved(root);
+  const allowed = (real: string): boolean =>
+    !isWithin(realRoot, real) || isWithin(path.join(realRoot, 'node_modules'), real);
+  // eslint-disable-next-line no-control-regex
+  const controlCharacter = /[\u0000-\u001f\u007f]/;
+  const resolved: string[] = [];
   for (const [label, candidate] of [
     ['node', runtime.node],
     ['conductor entry point', runtime.entry],
   ] as const) {
-    // eslint-disable-next-line no-control-regex
-    if (!path.isAbsolute(candidate) || /[\u0000-\u001f\u007f]/.test(candidate) || !existsSync(candidate)) {
+    let real: string | null = null;
+    if (path.isAbsolute(candidate) && !controlCharacter.test(candidate)) {
+      try {
+        real = realpathSync(candidate);
+      } catch {
+        real = null;
+      }
+    }
+    if (real === null || controlCharacter.test(real)) {
       return { recorded: false, reason: `the ${label} running init is not an absolute path to a file that exists` };
     }
-    const real = realOrResolved(candidate);
-    if (isWithin(realRoot, real) && !isWithin(path.join(realRoot, 'node_modules'), real)) {
+    if (!allowed(real)) {
       return {
         recorded: false,
         reason:
-          `the ${label} running init, ${candidate}, is a file in this working tree outside node_modules, ` +
+          `the ${label} running init, ${real}, is a file in this working tree outside node_modules, ` +
           'and a checkout could change what it runs',
       };
     }
+    resolved.push(real);
   }
-  const bin = path.join(root, 'node_modules', '.bin');
-  return { recorded: true, node: runtime.node, entry: runtime.entry, bin: existsSync(bin) ? bin : null };
+  // The install a worktree with no node_modules/.bin of its own falls back
+  // to: by the same rules, or not at all.
+  let bin: string | null = null;
+  try {
+    const real = realpathSync(path.join(root, 'node_modules', '.bin'));
+    bin = allowed(real) && !controlCharacter.test(real) ? real : null;
+  } catch {
+    bin = null;
+  }
+  return { recorded: true, node: resolved[0] as string, entry: resolved[1] as string, bin };
 }
 
 export function planInit(options: InitOptions): InitResult {
@@ -717,6 +846,25 @@ export function planInit(options: InitOptions): InitResult {
             'right now, conductor\'s or any other. '
           : '') +
         'Set a repository-local core.hooksPath (git config core.hooksPath .git/hooks) and re-run init.',
+    });
+    return refuseHook(options, root, policyPath, base, actions, writes, records, {
+      hookPath: '',
+      hookManager: 'native',
+    });
+  }
+
+  if (hooks.linked && !hooks.configured) {
+    const common = realOrResolved(
+      path.resolve(options.cwd, gitOutput(options.cwd, ['rev-parse', '--git-common-dir']) ?? '.git')
+    );
+    const mainCheckout = path.basename(common) === '.git' ? path.dirname(common) : null;
+    conflicts.push({
+      path: 'pre-commit hook',
+      reason: 'linked-worktree',
+      guidance:
+        "This is a linked worktree, and git runs the main checkout's pre-commit hook for every worktree, " +
+        `so run "conductor init --hook" from the main checkout${mainCheckout === null ? '' : ` (${mainCheckout})`} ` +
+        'instead, where it installs the one hook every worktree runs.',
     });
     return refuseHook(options, root, policyPath, base, actions, writes, records, {
       hookPath: '',
@@ -868,13 +1016,26 @@ export function planInit(options: InitOptions): InitResult {
         });
         records.push({ path: hookPath, content: existingHook, kind: 'hook' });
       }
-    } else if (installed === recorded) {
+    } else if (
+      installed === recorded ||
+      isCurrentConductorHook(existingHook) ||
+      PREVIOUS_HOOK_SHA256.has(installed)
+    ) {
       // On disk it is exactly what the manifest says a previous init wrote,
       // so nobody has touched it since and it is the umbrella's to replace.
+      // Or, with no manifest to ask (a git clean removes .guardrails), it is
+      // byte for byte a hook some conductor wrote: this version's text with
+      // a different recorded node or conductor (issue 215), or a body a
+      // released version shipped.
       actions.push({
         kind: 'write',
         path: relHook,
-        detail: 'update: the installed hook is from an older conductor, or records a different node or conductor',
+        detail:
+          installed === recorded
+            ? 'update: the installed hook is from an older conductor, or records a different node or conductor'
+            : isCurrentConductorHook(existingHook)
+              ? 'update: the installed hook is this conductor\'s, recording a different node or conductor'
+              : 'update: the installed hook is from an older conductor, byte for byte the body a release wrote',
       });
       writes.push({ path: hookPath, content: expectedHook, executable: true, kind: 'hook' });
     } else if (options.force) {

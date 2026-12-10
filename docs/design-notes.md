@@ -199,30 +199,45 @@ on `PATH` still blocks the commit. The hook also survives being run under
 blocked commit is printed there too rather than being cut off by the
 shell.
 
-**The hook runs the node and the conductor that installed it** (issue 215).
-`conductor init --hook` writes the absolute path of the node running it and
-of the conductor script it was started with into the hook, and the hook runs
-that pair when both are still there. An agent shell that loaded no version
-manager has no `node` on `PATH`, a stale node can come first, and a fresh
-`git worktree` has no `node_modules`; none of them changes what the hook
-runs. Worktrees share the main checkout's hooks, so the recorded paths to
-the install init ran from are what make a fresh worktree work; when a
-checkout has no `node_modules/.bin` of its own, the hook puts the recorded
-install's on `PATH` instead, so conductor finds its gates there. The
-recorded node's directory goes on `PATH` after `node_modules/.bin` and
-before the rest, so a gate started through `#!/usr/bin/env node` gets a
-node too.
+**The hook can run the node and the conductor that installed it** (issue
+215). `conductor init --hook` writes the absolute path of the node running
+it and of the conductor CLI module itself into the hook. An agent shell that
+loaded no version manager has no `node` on `PATH`, a stale node can come
+first, and a fresh `git worktree` has no `node_modules`; none of them
+changes what the hook runs.
+
+What runs, first match wins: the checkout's own
+`node_modules/.bin/conductor`, as in 1.0.0, because a repository's pinned
+devDependency must not be overridden by a runtime recorded elsewhere; else
+the recorded pair, when both paths are still there; else `conductor` on
+`PATH`. `PATH` itself is, in order: the checkout's `node_modules/.bin`, or
+the recorded install's when the checkout has none (so conductor finds its
+gates in a fresh worktree); the `PATH` the hook was given; and last the
+recorded node's own directory, so a gate or shim started through
+`#!/usr/bin/env node` finds a node when `PATH` has none, without shadowing
+anything 1.0.0 found first. A directory that is empty or holds a `:` is
+never added; the recorded node still runs by its absolute path.
+
+Worktrees share the main checkout's hooks, so run `conductor init --hook`
+from the main checkout. From a linked worktree init refuses the hook and
+says so in one sentence: that worktree's own git directory is not where git
+looks for hooks, and the shared hooks directory is outside the worktree.
 
 The paths belong to one machine, so they are recorded only into a hook file
-under the git directory, which git never tracks. husky's tracked hook, or
-a `core.hooksPath` in the working tree, records nothing and finds conductor
-through `node_modules/.bin` and `PATH` as before; init says so. The paths
-come from the running process, never from a file in the repository, and a
-path inside the working tree is recorded only under `node_modules`, the
-install the hook already searched, because a checkout could change any
-other file there. Each path is written as one single-quoted shell word.
-When a recorded path is gone the hook says so and falls back to `PATH`;
-when nothing is found there either it blocks the commit and exits 1.
+that, resolved through every symbolic link on its way, sits under the git
+common directory, which git never tracks. husky's tracked hook, a
+`core.hooksPath` in the working tree, or a `.git/hooks` or hook file linked
+into the working tree, records nothing and finds conductor through
+`node_modules/.bin` and `PATH` as before; init says so. The paths come from
+the running process, never from a file in the repository. Each is resolved
+through its symbolic links, and the resolved path is both the one checked
+and the one written, so a tracked link cannot redirect the hook on another
+branch. A resolved path inside the working tree is recorded only under
+`node_modules`, the install the hook already searched, because a checkout
+could change any other file there. Each path is written as one
+single-quoted shell word. When a recorded path is gone or not executable
+the hook says which and falls back to `PATH`; when nothing is found there
+either it blocks the commit and exits 1.
 
 **A hook that could not run says so on its last line, in one sentence**:
 that the commit was not checked, why, and the fix, naming the path it
