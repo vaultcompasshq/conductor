@@ -6809,8 +6809,8 @@ pointer, on a run handed a trust base, the summary has one line saying the
 control changes could not be read, and no preview line (the report and the
 comment still carry them). On a pull request the validate step refuses a
 `conductor-version` below the `TAG_CONDUCTOR_*` constants in action.yml.
-As of v1.0.0 those constants and the input's default are 1.0.0, the first
-conductor that writes the pointer, so a pull-request run can no longer
+As of v1.0.0 those constants and the input's default were 1.0.0, the first
+conductor that writes the pointer (they have only risen since), so a pull-request run can no longer
 pair the Action with a conductor older than the pointer, and only an
 explicit trust-base input off a pull request can. Between the fix and
 v1.0.0 those constants were still 0.19.2, which writes no pointer, so a

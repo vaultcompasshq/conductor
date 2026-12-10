@@ -14,7 +14,24 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
-A minor release: the pre-commit hook gains behaviour and `conductor init --json` gains a result field.
+## [1.1.0] - 2026-12-10
+
+**A minor release: the pre-commit hook runs the node and the conductor that
+`conductor init --hook` recorded (issue 215), and `conductor init --json`
+gains a `hookRuntime` result field.** It adds behaviour and a field and
+removes none, so it is a minor, not a patch. The rest is documentation from
+the 2026-12-09 audits (adopter guidance, the stability policy, an
+undocumented input, flag and rule ids). No gate default moves: the Action's
+defaults stay dep-guard 0.22.1, vault-guard 1.15.0 and intent-guard 1.11.0,
+and only the `conductor-version` default and its tag constant move, to 1.1.0.
+
+On upgrade: to get the new hook, re-run `conductor init --hook` from the main
+checkout (not a linked worktree) of each repository that has one. A hook
+written by 1.0.0 keeps working unchanged until you do, and re-running over an
+unedited 1.0.0 hook updates it; a hook somebody edited is still refused. Leave
+the four `*-version` inputs unset, or raise an explicit pin to at least the
+defaults, since on a pull request a pin below them is refused (a
+`conductor-version` of 1.0.0 now is). docs/upgrading.md has the table row.
 
 ### Added
 

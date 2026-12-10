@@ -47,6 +47,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
+| v1.1.0 | package | 1.1.0 | none (gate defaults unchanged: dep-guard 0.22.1, vault-guard 1.15.0, intent-guard 1.11.0) |
 | v1.0.0 | package | 1.0.0 | dep-guard 0.22.1 (from 0.21.0), vault-guard 1.15.0 (from 1.13.6), intent-guard 1.11.0 (from 1.10.6) |
 | v0.19.2 | package | 0.19.2 | dep-guard 0.21.0 (from 0.20.1), vault-guard 1.13.6 (from 1.13.5) |
 | v0.19.1 | package | 0.19.1 | vault-guard 1.13.5 (from 1.13.4) |
