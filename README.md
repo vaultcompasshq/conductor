@@ -308,7 +308,7 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 1.0.0
+   conductor 1.1.0
    verdict-token: blocked (1)
    gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
    gate secrets (vault-guard 1.15.0): ran, exit 1, 1 blocking

@@ -14,13 +14,30 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
-A minor release: the pre-commit hook gains behaviour and `conductor init --json` gains a result field.
+## [1.1.0] - 2026-12-10
+
+**A minor release: the pre-commit hook runs the node and the conductor that
+`conductor init --hook` recorded (issue 215), and `conductor init --json`
+gains a `hookRuntime` result field.** It adds behaviour and a field and
+removes none, so it is a minor, not a patch. The rest is documentation from
+the 2026-12-09 audits (adopter guidance, the stability policy, an
+undocumented input, flag and rule ids). No gate default moves: the Action's
+defaults stay dep-guard 0.22.1, vault-guard 1.15.0 and intent-guard 1.11.0,
+and only the `conductor-version` default and its tag constant move, to 1.1.0.
+
+On upgrade: to get the new hook, re-run `conductor init --hook` from the main
+checkout (not a linked worktree) of each repository that has one. A hook
+written by 1.0.0 keeps working unchanged until you do, and re-running over an
+unedited 1.0.0 hook updates it; a hook somebody edited is still refused. Leave
+the four `*-version` inputs unset, or raise an explicit pin to at least the
+defaults, since on a pull request a pin below them is refused (a
+`conductor-version` of 1.0.0 now is). docs/upgrading.md has the table row.
 
 ### Added
 
-- The pre-commit hook `conductor init --hook` writes under `.git/hooks` records the node and the conductor that ran init, and runs that pair when the checkout has no conductor of its own, so a commit no longer depends on the PATH of the shell making it: an agent shell with no version manager loaded, a stale node first on PATH, and a fresh `git worktree` with no `node_modules` all commit through it (issue 215). Both paths are resolved through their symbolic links, and the resolved path is the one checked and the one recorded; the entry is the conductor CLI module itself. A path inside the working tree is recorded only under `node_modules`. A hook file that git could track or that shares its contents with one (husky's `.husky/pre-commit`, a `core.hooksPath` in the working tree, a `.git/hooks` or hook file linked into the working tree, a git directory in the working tree under a name other than `.git`, or a hook file with more than one hard link) records nothing, and init says why. Paths are compared in the file system's own case, so a case-variant spelling on macOS cannot pass for one outside the working tree. Re-run `conductor init --hook` to pick this up, and again after moving node or reinstalling conductor somewhere else.
+- The pre-commit hook `conductor init --hook` writes under `.git/hooks` records the node and the conductor that ran init, and runs that pair when the checkout has no conductor of its own, so starting conductor no longer depends on the PATH of the shell making the commit: an agent shell with no version manager loaded, a stale node first on PATH, and a fresh `git worktree` with no `node_modules` all reach it (issue 215). The gates are still looked up the way they were: in `node_modules/.bin`, on the PATH the hook was given, and now last in the recorded node's own directory. So such a shell commits through when the gates are installed beside that node (npm's default global install, nvm) or in `node_modules`; gates in a separate global directory that is not on that shell's PATH (`pnpm add -g`, volta, a custom npm prefix) are reported `binary-missing`, exit 2, and the commit is blocked until that directory is on PATH or the gates are devDependencies. Both paths are resolved through their symbolic links, and the resolved path is the one checked and the one recorded; the entry is the conductor CLI module itself. A path inside the working tree is recorded only under `node_modules`. A hook file that git could track or that shares its contents with one (husky's `.husky/pre-commit`, a `core.hooksPath` in the working tree, a `.git/hooks` or hook file linked into the working tree, a git directory in the working tree under a name other than `.git`, or a hook file with more than one hard link) records nothing, and init says why. Paths are compared in the file system's own case, so a case-variant spelling on macOS cannot pass for one outside the working tree. Re-run `conductor init --hook` to pick this up, and again after moving node or reinstalling conductor somewhere else.
 - The order the hook resolves in, first match wins: the checkout's own `node_modules/.bin/conductor` (a repository's pinned devDependency, as in 1.0.0); else the recorded pair; else `conductor` on PATH. PATH itself is the checkout's `node_modules/.bin`, or, only when the checkout has none, the recorded install's `node_modules/.bin`; then the PATH the hook was given; then, last, the recorded node's own directory, so a `#!/usr/bin/env node` shim finds a node when PATH has none without shadowing anything 1.0.0 found first. A recorded node that is gone or not executable, or a recorded conductor that is gone, falls back to PATH and says which.
-- `conductor init --json` carries `hookRuntime`: what the hook records, or why it records nothing.
+- `conductor init --json` carries `hookRuntime` when a hook is written or planned: what the hook records, or why it records nothing. A refused hook carries no `hookRuntime`.
 - `conductor init --hook` from a linked worktree (`git worktree add`) with no `core.hooksPath` is refused, with the policy file still written and one sentence saying to run it from the main checkout, whose hook every worktree runs. Before, it planned a hook under the worktree's own git directory, which git never runs. Run it from the main checkout and every worktree, fresh ones included, uses that hook. A linked worktree whose `core.hooksPath` is inside it is written to as before.
 
 ### Changed
