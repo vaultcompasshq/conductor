@@ -24,9 +24,11 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   previous `--hook` run left behind, whether or not this invocation passes
   `--hook` itself. A hook under `.git/hooks` records the node and the
   conductor that ran `conductor init --hook` and runs those when the
-  checkout has no `node_modules/.bin/conductor` of its own, so a commit
-  does not depend on the PATH of the shell making it (see
-  [The hook](design-notes.md#the-hook)); re-run `conductor init --hook`
+  checkout has no `node_modules/.bin/conductor` of its own, so starting
+  conductor does not depend on the PATH of the shell making the commit (see
+  [The hook](design-notes.md#the-hook)). The gates are still found in
+  `node_modules/.bin`, on that PATH, or beside the recorded node, and one
+  found in none of them is `binary-missing`; re-run `conductor init --hook`
   after moving either. Run it from the main checkout: from a linked
   worktree with no `core.hooksPath` the hook is refused
   (`linked-worktree`), since every worktree runs the main checkout's hook.
@@ -63,7 +65,11 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   human text, for a script. It applies to `--revert` as well. The exit code is
   the same as without it: 0 when the result is ok, 2 when it is not, and on a
   failed run the JSON is still written to stdout rather than the text to
-  stderr.
+  stderr. With `--hook`, when a hook is written or planned, the result
+  carries `hookRuntime`: `recorded: true` with the `node`, `entry` and `bin`
+  the hook records (`bin` is null unless conductor is installed in a
+  `node_modules`), or `recorded: false` with a `reason`. A refused hook
+  carries no `hookRuntime`.
 
 The rest of this section, on hook managers already wired into the
 repository, applies only when `--hook` is given: none of it is consulted,

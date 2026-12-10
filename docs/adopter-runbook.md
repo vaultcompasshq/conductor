@@ -31,8 +31,14 @@ starting `conductor: command not found, so this commit was NOT checked by any
 guardrail gate:` or `conductor: conductor itself could not start`, followed by
 the path it looked in and the fix. A hook written under `.git/hooks` by
 conductor 1.1.0 or later runs the node and conductor that ran
-`conductor init --hook`, so the PATH of an agent shell that loads no version
-manager does not matter to it; one written earlier, or one whose recorded
+`conductor init --hook`, so conductor starts whatever the PATH of an agent
+shell that loads no version manager. The gates must still be where it looks:
+in `node_modules/.bin`, on that shell's PATH, or beside the recorded node (as
+npm's default global install and nvm put them). Gates in a separate global
+directory (`pnpm add -g`, volta, a custom npm prefix) that is not on that
+shell's PATH are reported `binary-missing` and the commit is blocked with
+exit 2: put that directory on the shell's PATH or make the gates
+devDependencies. A hook written earlier, or one whose recorded
 node has since moved, needs `conductor init --hook` re-run from a shell where
 conductor runs. Or remove the hook with `conductor init --revert`; it is
 optional.
@@ -61,8 +67,11 @@ a hook manager owns the pre-commit hook, or if `core.hooksPath` points
 outside the repository (a global hooks directory). Run it from the main
 checkout, not a linked worktree: every worktree runs the main checkout's
 hook. A hook under `.git/hooks` records the node and conductor that ran
-`conductor init --hook`, and the install's `node_modules/.bin`, so agents
-committing from fresh worktrees with no `node_modules` go through it too; a
+`conductor init --hook`, and, when conductor is installed in a
+`node_modules`, that install's `node_modules/.bin` (a global install records
+no such directory), so agents committing from fresh worktrees with no
+`node_modules` go through it too when the gates are there, beside the
+recorded node, or on their PATH; a
 checkout's own `node_modules/.bin/conductor` still wins when there is one. A
 hook in a tracked file (husky's) records nothing and looks in the checkout's
 own `node_modules/.bin` and then on `PATH`.
