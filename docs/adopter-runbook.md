@@ -26,12 +26,16 @@ Already running gitleaks, osv-scanner or vault-guard on their own? Keep
 them running and read
 [If you already run some of these](#if-you-already-run-some-of-these) first.
 
-A pre-commit hook that fails before it scans anything, with `conductor:
-command not found, so this commit was NOT checked by any guardrail gate.`
-or with `conductor: a gate could not run, so NOTHING was checked` under the
-shell's own error: the shell that ran git has no conductor or no `node` on
-its `PATH` (an agent shell that loads no version manager). Put both on that
-`PATH`, or remove the hook with `conductor init --revert`; it is optional.
+A pre-commit hook that fails before it scans anything ends with one line
+starting `conductor: command not found, so this commit was NOT checked by any
+guardrail gate:` or `conductor: conductor itself could not start`, followed by
+the path it looked in and the fix. A hook written under `.git/hooks` by
+conductor 1.0.1 or later runs the node and conductor that ran
+`conductor init --hook`, so the PATH of an agent shell that loads no version
+manager does not matter to it; one written earlier, or one whose recorded
+node has since moved, needs `conductor init --hook` re-run from a shell where
+conductor runs. Or remove the hook with `conductor init --revert`; it is
+optional.
 
 ## 1. Write the policy file
 
@@ -53,12 +57,13 @@ writes `.guardrails.yaml` and `.guardrails/manifest.json`. Commit
 Everything in this runbook works without the hook, and the CI check is the
 one that holds for every clone. `conductor init --hook` adds a hook to this
 clone that runs `conductor run --staged --stage commit`. Skip it for now if
-a hook manager owns the pre-commit hook, if `core.hooksPath` points outside
-the repository (a global hooks directory), or if agents commit from fresh
-worktrees: the hook looks for conductor in the worktree's own
-`node_modules/.bin` and then on `PATH`, and nowhere else. A hook that finds
-its own runtime is
-[issue 215](https://github.com/vaultcompasshq/conductor/issues/215).
+a hook manager owns the pre-commit hook, or if `core.hooksPath` points
+outside the repository (a global hooks directory). A hook under `.git/hooks`
+records the node and conductor that ran `conductor init --hook`, and the
+install's `node_modules/.bin`, so agents committing from fresh worktrees with
+no `node_modules` go through it too; a hook in a tracked file (husky's) records
+nothing and looks in the checkout's own `node_modules/.bin` and then on
+`PATH`.
 
 When a pre-commit hook that init did not write is already there, `conductor
 init --hook` still writes the policy file and the manifest. It refuses only

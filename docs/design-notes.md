@@ -199,6 +199,38 @@ on `PATH` still blocks the commit. The hook also survives being run under
 blocked commit is printed there too rather than being cut off by the
 shell.
 
+**The hook runs the node and the conductor that installed it** (issue 215).
+`conductor init --hook` writes the absolute path of the node running it and
+of the conductor script it was started with into the hook, and the hook runs
+that pair when both are still there. An agent shell that loaded no version
+manager has no `node` on `PATH`, a stale node can come first, and a fresh
+`git worktree` has no `node_modules`; none of them changes what the hook
+runs. Worktrees share the main checkout's hooks, so the recorded paths to
+the install init ran from are what make a fresh worktree work; when a
+checkout has no `node_modules/.bin` of its own, the hook puts the recorded
+install's on `PATH` instead, so conductor finds its gates there. The
+recorded node's directory goes on `PATH` after `node_modules/.bin` and
+before the rest, so a gate started through `#!/usr/bin/env node` gets a
+node too.
+
+The paths belong to one machine, so they are recorded only into a hook file
+under the git directory, which git never tracks. husky's tracked hook, or
+a `core.hooksPath` in the working tree, records nothing and finds conductor
+through `node_modules/.bin` and `PATH` as before; init says so. The paths
+come from the running process, never from a file in the repository, and a
+path inside the working tree is recorded only under `node_modules`, the
+install the hook already searched, because a checkout could change any
+other file there. Each path is written as one single-quoted shell word.
+When a recorded path is gone the hook says so and falls back to `PATH`;
+when nothing is found there either it blocks the commit and exits 1.
+
+**A hook that could not run says so on its last line, in one sentence**:
+that the commit was not checked, why, and the fix, naming the path it
+looked in or the recorded path that is gone. Last, so a caller that keeps
+only the tail of the output still sees it. Exit statuses are unchanged: 1
+when no conductor was found, 126 and 127 passed through when it was found
+and could not start.
+
 ## Hook managers
 
 Two of the three gates write a marker comment into the hook they install,
@@ -212,7 +244,10 @@ reports before running `--adopt` on a hook you did not write.
 A relative `core.hooksPath` is resolved against the working-tree root,
 which is where git actually looks. An absolute one pointing outside the
 repository is refused rather than written to, since that directory serves
-every repository on the machine.
+every repository on the machine. When the directory `core.hooksPath` names
+does not exist, git runs no pre-commit hook at all, and init says so: in
+the refusal for one outside the repository, and beside the write for one
+inside it, which init creates.
 
 **Where git looks is not always the file to write.** husky 9 points
 `core.hooksPath` at `.husky/_`, a generated and gitignored directory it

@@ -22,7 +22,12 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   does not follow a teammate's clone, or a fresh clone of your own; each
   needs its own `conductor init --hook`. `--revert` still removes a hook a
   previous `--hook` run left behind, whether or not this invocation passes
-  `--hook` itself.
+  `--hook` itself. A hook under `.git/hooks` records the node and the
+  conductor that ran `conductor init --hook` and runs those, so a commit
+  does not depend on the PATH of the shell making it (see
+  [The hook](design-notes.md#the-hook)); re-run `conductor init --hook`
+  after moving either. A `core.hooksPath` pointing at a directory that does
+  not exist is named in what init prints, since git runs no hook from it.
 - `--dry-run` prints every file it would write or change and writes nothing.
   With `--hook` it also prints a hook it would refuse, so
   `conductor init --hook --dry-run` is the preview of `conductor init --hook`.

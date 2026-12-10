@@ -17,6 +17,9 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 ### Changed
 
 - The README recipes and the adopter runbook pin the Action at v1.0.0 by commit (f84527160ff9ae193dc8225893ce5fb4f1ff0e40).
+- The pre-commit hook `conductor init --hook` writes under `.git/hooks` records the node and the conductor that ran init, and runs those, so a commit no longer depends on the PATH of the shell making it: an agent shell with no version manager loaded, a stale node first on PATH, and a fresh `git worktree` with no `node_modules` all commit through it (issue 215). A worktree with no `node_modules/.bin` gets the recorded install's on PATH, so conductor finds its gates there. The paths are machine-specific, so a hook in a tracked file (husky's `.husky/pre-commit`, or a `core.hooksPath` in the working tree) records nothing and init says why; nothing in the repository decides them, and a path in the working tree is recorded only under `node_modules`. A recorded path that is gone falls back to PATH and says so. Re-run `conductor init --hook` to pick this up: an installed hook from 1.0.0 is updated in place.
+- A hook that cannot run now ends with one sentence saying the commit was not checked, why, and the fix, naming the path it searched or the recorded path that is gone (issue 215). Exit statuses are unchanged.
+- `conductor init --hook` says when `core.hooksPath` names a directory that does not exist, so git runs no pre-commit hook at all: in the refusal for one outside the repository, and beside the write for one inside it (issue 215).
 
 ## [1.0.0] - 2026-12-08
 

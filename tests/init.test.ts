@@ -7,6 +7,7 @@ import {
   mkdirSync, symlinkSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -1426,6 +1427,49 @@ describe('core.hooksPath', () => {
     expect(result.ok).toBe(false);
     expect(result.conflicts[0].reason).toBe('hooks-path-outside-repository');
     expect(existsSync(path.join(shared, 'pre-commit'))).toBe(false);
+    // It exists, so nothing says it does not.
+    expect(result.conflicts[0].guidance).not.toMatch(/does not exist/);
+  });
+
+  // Issue 215, item 3: a hooks path at a directory that is not there means
+  // git runs no pre-commit hook at all, conductor's or anybody's, and nothing
+  // on screen says so.
+  it('says an outside hooks directory does not exist, so git runs no pre-commit hook here at all', () => {
+    const repo = gitRepo();
+    const gone = path.join(tempDir(), 'deleted-hooks');
+    execFileSync('git', ['config', 'core.hooksPath', gone], { cwd: repo });
+
+    const result = init(repo);
+
+    expect(result.conflicts[0].reason).toBe('hooks-path-outside-repository');
+    expect(result.conflicts[0].guidance).toMatch(/does not exist/);
+    expect(result.conflicts[0].guidance).toMatch(/runs no pre-commit hook in this repository at all/);
+    expect(existsSync(gone)).toBe(false);
+  });
+
+  it('says a configured hooks directory inside the repository did not exist until init created it', () => {
+    const repo = gitRepo();
+    execFileSync('git', ['config', 'core.hooksPath', 'githooks'], { cwd: repo });
+
+    const dry = init(repo, { dryRun: true });
+    const dryDetail = dry.actions.find((action) => action.path.endsWith('pre-commit'))?.detail ?? '';
+    expect(dryDetail).toMatch(/core\.hooksPath points at githooks, which does not exist/);
+
+    const result = init(repo);
+    const detail = result.actions.find((action) => action.path.endsWith('pre-commit'))?.detail ?? '';
+    expect(detail).toMatch(/does not exist/);
+    expect(renderInitHuman(result)).toMatch(/does not exist/);
+    expect(existsSync(path.join(repo, 'githooks', 'pre-commit'))).toBe(true);
+  });
+
+  it('says nothing about a missing directory when the configured one exists', () => {
+    const repo = gitRepo();
+    mkdirSync(path.join(repo, 'githooks'));
+    execFileSync('git', ['config', 'core.hooksPath', 'githooks'], { cwd: repo });
+
+    const result = init(repo);
+
+    expect(result.actions.find((action) => action.path.endsWith('pre-commit'))?.detail).toBe('create');
   });
 });
 
@@ -1974,8 +2018,11 @@ describe('the generated hook', () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toMatch(/conductor: git is not on this hook's PATH/);
     expect(run.stderr).toMatch(/NOT checked/);
-    // One line, so a hook's output stays readable in a terminal.
+    // One line, so a hook's output stays readable in a terminal, and one
+    // sentence with the fix in it (issue 215).
     expect(run.stderr.trim().split('\n')).toHaveLength(1);
+    expect(run.stderr).not.toMatch(/\. /);
+    expect(run.stderr).toMatch(/conductor init --hook/);
   });
 
   // DOGFOOD 1, finding 3. The hook ran a bare "command -v conductor", so a
@@ -2177,6 +2224,9 @@ describe('what the generated hook says about each exit code', () => {
     expect(last).toMatch(/NOTHING was checked/);
     expect(last).toMatch(/node is not on the PATH of the shell that runs git/);
     expect(last).toMatch(/conductor init --revert/);
+    // Issue 215: one sentence, with the fix that stops it depending on PATH.
+    expect(last).toMatch(/conductor init --hook/);
+    expect(last).not.toMatch(/\. /);
     expect(last).not.toMatch(/a gate could not run/);
     expect(last).not.toMatch(/blocked/);
     expect(last).not.toMatch(/no-verify/);
@@ -2255,6 +2305,306 @@ describe('what the generated hook says about each exit code', () => {
     ]) {
       expect(readFileSync(hookPath, 'utf8')).not.toMatch(/no-verify/);
     }
+  });
+});
+
+/**
+ * Issue 215. The hook resolves its own runtime where it can: the node and the
+ * conductor entry point that ran `conductor init --hook`, recorded into the
+ * hook file at init and checked at every run, so a commit does not depend on
+ * the committer's PATH. Every case runs the generated script, never reads
+ * the template: the stand-in node below is a shell script outside the
+ * repository that says what it was asked to run and the PATH it was given.
+ */
+describe('the hook runs the node and conductor init recorded (issue 215)', () => {
+  function recordedRuntime(code = 0, parent = tempDir()): { node: string; entry: string } {
+    const node = shim(
+      path.join(parent, 'bin'),
+      'node',
+      `#!/bin/sh\necho "recorded node ran: $*" >&2\necho "recorded node PATH: $PATH" >&2\nexit ${code}\n`
+    );
+    const entry = path.join(parent, 'lib', 'cli.js');
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, '// stand-in conductor entry point\n');
+    return { node, entry };
+  }
+
+  function stage(repo: string): void {
+    writeFileSync(path.join(repo, 'change.txt'), `staged ${Math.random()}\n`);
+    execFileSync('git', ['add', 'change.txt'], { cwd: repo });
+  }
+
+  function commitWith(repo: string, pathValue: string) {
+    return spawnSync(GIT, ['commit', '-m', 'issue 215'], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: childEnv(pathValue),
+    });
+  }
+
+  function runHook(repo: string, pathValue: string) {
+    return spawnSync(path.join(repo, '.git', 'hooks', 'pre-commit'), [], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: childEnv(pathValue),
+    });
+  }
+
+  function lastLine(text: string): string {
+    const lines = text.trim().split('\n');
+    return lines[lines.length - 1] ?? '';
+  }
+
+  it('commits with no node and no conductor on PATH, through the recorded pair', () => {
+    const repo = gitRepo();
+    const runtime = recordedRuntime();
+    init(repo, { runtime });
+    stage(repo);
+
+    // git and the standard utilities only: the shape of an agent shell that
+    // loaded no version manager.
+    const commit = commitWith(repo, pathLedBy(shimDirWithGit()));
+
+    expect(commit.stderr).toContain(`recorded node ran: ${runtime.entry} run --staged --stage commit`);
+    expect(commit.status).toBe(0);
+  });
+
+  it('runs the recorded pair rather than a stale conductor or node first on PATH', () => {
+    const repo = gitRepo();
+    const runtime = recordedRuntime();
+    init(repo, { runtime });
+    const stale = shimDirWithGit();
+    shim(stale, 'conductor', '#!/bin/sh\necho "stale conductor ran" >&2\nexit 1\n');
+    shim(stale, 'node', '#!/bin/sh\necho "stale node ran" >&2\nexit 1\n');
+    stage(repo);
+
+    const commit = commitWith(repo, pathLedBy(stale));
+
+    expect(commit.status).toBe(0);
+    expect(commit.stderr).toContain('recorded node ran:');
+    expect(commit.stderr).not.toMatch(/stale (conductor|node) ran/);
+  });
+
+  it('puts the recorded node directory on PATH, after node_modules/.bin and before the PATH git gave it', () => {
+    const repo = gitRepo();
+    mkdirSync(path.join(repo, 'node_modules', '.bin'), { recursive: true });
+    const runtime = recordedRuntime();
+    init(repo, { runtime });
+
+    const run = runHook(repo, pathLedBy(shimDirWithGit()));
+
+    expect(run.status).toBe(0);
+    const seen = (/recorded node PATH: (.*)/.exec(run.stderr)?.[1] ?? '').split(path.delimiter);
+    expect(seen[0]).toBe(path.join(realpathSync(repo), 'node_modules', '.bin'));
+    expect(seen[1]).toBe(path.dirname(runtime.node));
+  });
+
+  it('commits from a fresh worktree with no node_modules, through the main checkout install', () => {
+    const repo = gitRepo();
+    writeFileSync(path.join(repo, '.git', 'info', 'exclude'), 'node_modules\n');
+    mkdirSync(path.join(repo, 'node_modules', '.bin'), { recursive: true });
+    const runtime = recordedRuntime();
+    init(repo, { runtime });
+    const worktree = path.join(tempDir(), 'wt');
+    execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'wt', worktree], { cwd: repo });
+    expect(existsSync(path.join(worktree, 'node_modules'))).toBe(false);
+    stage(worktree);
+
+    // Worktrees share the main checkout's hooks, so this is the same file.
+    const commit = commitWith(worktree, pathLedBy(shimDirWithGit()));
+
+    expect(commit.status).toBe(0);
+    expect(commit.stderr).toContain('recorded node ran:');
+    // The gates conductor looks up on PATH: the worktree has no
+    // node_modules/.bin of its own, so the main checkout's comes first.
+    expect(commit.stderr).toContain(
+      `recorded node PATH: ${path.join(realpathSync(repo), 'node_modules', '.bin')}${path.delimiter}`
+    );
+  });
+
+  it('falls back to PATH when the recorded node is gone, and says so', () => {
+    const repo = gitRepo();
+    const runtime = recordedRuntime();
+    init(repo, { runtime });
+    rmSync(runtime.node);
+    const bin = shimDirWithGit();
+    shim(bin, 'conductor', '#!/bin/sh\necho "conductor on PATH ran: $*" >&2\nexit 0\n');
+
+    const run = runHook(repo, pathLedBy(bin));
+
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain('conductor on PATH ran: run --staged --stage commit');
+    expect(run.stderr).toContain(runtime.node);
+    expect(run.stderr).toMatch(/conductor init --hook/);
+  });
+
+  it.each(['node', 'entry'] as const)(
+    'fails closed when the recorded %s is gone and no conductor is on PATH, with one last line naming the path and the fix',
+    (which) => {
+      const repo = gitRepo();
+      const runtime = recordedRuntime();
+      init(repo, { runtime });
+      rmSync(runtime[which]);
+      stage(repo);
+      const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' });
+
+      const commit = commitWith(repo, pathLedBy(shimDirWithGit()));
+      expect(commit.status).not.toBe(0);
+      expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' })).toBe(before);
+
+      const run = runHook(repo, pathLedBy(shimDirWithGit()));
+      expect(run.status).toBe(1);
+      for (const output of [commit.stderr, run.stderr]) {
+        const last = lastLine(output);
+        expect(last).toMatch(/^conductor: command not found, so this commit was NOT checked by any guardrail gate: /);
+        expect(last).toContain(runtime[which]);
+        expect(last).toMatch(/conductor init --hook/);
+        // One sentence: no full stop followed by a space anywhere in it.
+        expect(last).not.toMatch(/\. /);
+      }
+    }
+  );
+
+  it('runs a recorded path with quotes, spaces and $(...) in it as a path, never as shell', () => {
+    const repo = gitRepo();
+    const parent = path.join(tempDir(), "it's a $(touch pwned) `touch pwned2` dir");
+    mkdirSync(parent, { recursive: true });
+    const runtime = recordedRuntime(0, parent);
+    init(repo, { runtime });
+    stage(repo);
+
+    const commit = commitWith(repo, pathLedBy(shimDirWithGit()));
+
+    expect(commit.status).toBe(0);
+    expect(commit.stderr).toContain(`recorded node ran: ${runtime.entry} run`);
+    expect(existsSync(path.join(repo, 'pwned'))).toBe(false);
+    expect(existsSync(path.join(repo, 'pwned2'))).toBe(false);
+  });
+
+  it('passes the recorded conductor exit status through, with the same lines as before', () => {
+    const repo = gitRepo();
+    init(repo, { runtime: recordedRuntime(1) });
+
+    const run = runHook(repo, pathLedBy(shimDirWithGit()));
+
+    expect(run.status).toBe(1);
+    expect(lastLine(run.stderr)).toMatch(/^conductor: a gate blocked this commit/);
+  });
+
+  it('says what it recorded, so the reader knows the hook no longer needs PATH', () => {
+    const repo = gitRepo();
+    const runtime = recordedRuntime();
+    const result = init(repo, { runtime });
+
+    expect(result.hookRuntime).toEqual({ recorded: true, node: runtime.node, entry: runtime.entry, bin: null });
+    const rendered = renderInitHuman(result);
+    expect(rendered).toContain(runtime.node);
+    expect(rendered).toContain(runtime.entry);
+  });
+
+  it('records nothing into a hook file git could track: husky keeps finding conductor through PATH, and says why', () => {
+    const repo = huskyRepo();
+    const runtime = recordedRuntime();
+    const result = init(repo, { runtime });
+
+    expect(result.ok).toBe(true);
+    const hook = readFileSync(path.join(repo, '.husky', 'pre-commit'), 'utf8');
+    expect(hook).not.toContain(runtime.node);
+    expect(hook).not.toContain(runtime.entry);
+    expect(result.hookRuntime?.recorded).toBe(false);
+    expect(renderInitHuman(result)).toMatch(/not recorded/);
+  });
+
+  it('records nothing from the working tree outside node_modules, which a checkout could change', () => {
+    const repo = gitRepo();
+    const runtime = recordedRuntime();
+    const entry = path.join(repo, 'tools', 'cli.js');
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, '// tracked\n');
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '--quiet', '-m', 'tracked entry'], { cwd: repo });
+
+    const result = init(repo, { runtime: { node: runtime.node, entry } });
+
+    expect(result.hookRuntime?.recorded).toBe(false);
+    const hook = readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8');
+    expect(hook).not.toContain(entry);
+  });
+
+  it('records an entry point inside node_modules, the install the hook already searches', () => {
+    const repo = gitRepo();
+    writeFileSync(path.join(repo, '.git', 'info', 'exclude'), 'node_modules\n');
+    const runtime = recordedRuntime();
+    const entry = path.join(repo, 'node_modules', '@vaultcompass', 'conductor', 'dist', 'cli.js');
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, '// installed\n');
+
+    const result = init(repo, { runtime: { node: runtime.node, entry } });
+
+    expect(result.hookRuntime?.recorded).toBe(true);
+    const hook = readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8');
+    expect(hook).toContain(entry);
+  });
+
+  it('is already installed when the same pair is recorded again, and updates the hook for a moved node', () => {
+    const repo = gitRepo();
+    const runtime = recordedRuntime();
+    init(repo, { runtime });
+
+    expect(init(repo, { runtime }).alreadyInstalled).toBe(true);
+
+    const moved = recordedRuntime();
+    const again = init(repo, { runtime: moved });
+    expect(again.ok).toBe(true);
+    expect(again.actions.find((action) => action.path.endsWith('pre-commit'))?.kind).toBe('write');
+    expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toContain(moved.node);
+    // And revert still knows the hook is the umbrella's.
+    expect(revertInit({ cwd: repo, pathValue: '' }).ok).toBe(true);
+    expect(existsSync(path.join(repo, '.git', 'hooks', 'pre-commit'))).toBe(false);
+  });
+
+  it('is recorded by the real CLI: the node that ran init, and the entry point it ran', () => {
+    const repo = gitRepo();
+    const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'cli.js');
+
+    const run = spawnSync(process.execPath, [cli, 'init', '--hook'], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: childEnv(pathLedBy(shimDirWithGit())),
+    });
+
+    expect(run.status).toBe(0);
+    const hook = readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8');
+    expect(hook).toContain(`conductor_node='${process.execPath}'`);
+    expect(hook).toContain(`conductor_entry='${path.resolve(cli)}'`);
+  });
+});
+
+/**
+ * Issue 215, item 2: with nothing recorded, the hook's last line is one
+ * sentence saying it could not run, why, and the fix, naming the place it
+ * looked.
+ */
+describe('the last line of a hook that could not find conductor (issue 215)', () => {
+  it('names the node_modules/.bin it searched and the fix, in one sentence', () => {
+    const repo = gitRepo();
+    init(repo);
+
+    const run = spawnSync(path.join(repo, '.git', 'hooks', 'pre-commit'), [], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: childEnv(pathLedBy(shimDirWithGit())),
+    });
+
+    expect(run.status).toBe(1);
+    const lines = run.stderr.trim().split('\n');
+    expect(lines).toHaveLength(1);
+    const last = lines[0] ?? '';
+    expect(last).toMatch(/^conductor: command not found, so this commit was NOT checked by any guardrail gate: /);
+    expect(last).toContain(path.join(realpathSync(repo), 'node_modules', '.bin'));
+    expect(last).toMatch(/conductor init --hook/);
+    expect(last).toMatch(/conductor init --revert/);
+    expect(last).not.toMatch(/\. /);
   });
 });
 

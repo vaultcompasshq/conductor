@@ -879,6 +879,12 @@ export function buildProgram(): Command {
             ...(options.hook === undefined ? {} : { hook: options.hook }),
             ...(options.adopt === undefined ? {} : { adopt: options.adopt }),
             ...(options.force === undefined ? {} : { force: options.force }),
+            // Issue 215: the node and the script running this command, for
+            // the hook to record. From this process only, never from a file
+            // in the repository; planInit decides whether it may be recorded.
+            ...(process.argv[1] === undefined
+              ? {}
+              : { runtime: { node: process.execPath, entry: path.resolve(process.argv[1]) } }),
           };
           const result = applyInit(planInit(initOptions), initOptions);
 

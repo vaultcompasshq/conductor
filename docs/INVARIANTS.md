@@ -679,7 +679,9 @@ A guardrail that switches itself off when the tool is missing is a
 guardrail an attacker turns off by making the tool missing. The hook says
 two different things depending on whether git was available to locate
 `node_modules/.bin`, because "git is not on this hook's PATH" and
-"conductor is not installed" send a reader to two different fixes.
+"conductor is not installed" send a reader to two different fixes, and a
+third when the runtime init recorded is gone, naming that path (issue 215).
+Each is one sentence, the hook's last line, ending in the fix.
 
 The coverage here is uneven and worth stating precisely, because the two
 halves are pinned differently. That the commit is REFUSED is pinned by
@@ -3248,6 +3250,9 @@ statuses: conductor itself could not start, nothing was checked, no gate is
 at fault, put node on the PATH of the shell that runs git or run
 `conductor init --revert`. The status is still passed through and the
 commit is still blocked. Every other non-zero status keeps the exit 2 line.
+Since issue 215 that line is one sentence, still last, and its fix is to
+re-run `conductor init --hook` from a shell where conductor runs, so the
+hook records that node (below), or `conductor init --revert`.
 The "command not found" branch above it is unchanged: it fires when no
 `conductor` is on PATH at all. Pinned by tests/init.test.ts ("says conductor itself could not start on exit %d, and never that a gate could not run",
 "keeps the gate-could-not-run line for exit 2 and for any other non-zero status",
@@ -3257,6 +3262,33 @@ A hook an older init wrote keeps running as it was written, with the old
 line; re-running `conductor init --hook` replaces it when it is byte for
 byte what the manifest recorded, and `--revert` removes it either way (the
 digest ladder under "Re-running init over a hook conductor itself wrote").
+
+THE HOOK RUNS THE RUNTIME INIT RECORDED, WHERE IT MAY RECORD ONE (issue
+215). The CLI hands planInit the node running it and the script it was
+started with (`process.execPath` and `process.argv[1]`, src/cli.ts#buildProgram),
+never anything read from the repository. `recordRuntime`
+(src/init.ts#recordRuntime) records them into the hook only when the hook
+file is under the git common directory, which git never tracks, and only a
+path that exists and is outside the working tree or inside its
+`node_modules`; a husky tracked hook or a working-tree `core.hooksPath`
+records nothing and says why. `renderHook` (src/init.ts#renderHook) writes
+each path as one single-quoted shell word. The hook runs the recorded pair
+when both exist; otherwise it says which recorded path is gone and falls
+back to `node_modules/.bin` and `PATH`, and with nothing there either it
+exits 1 with one last line naming the missing path and the fix. A checkout
+without `node_modules/.bin` gets the recorded install's on `PATH`, and the
+recorded node's directory comes after `node_modules/.bin` and before the
+rest of `PATH`. The hook an installed one is compared against, for
+"already installed" and for the digest ladder, is the one this run would
+write, so a moved node is an update. Pinned by tests/init.test.ts
+(describe block "the hook runs the node and conductor init recorded (issue 215)")
+and tests/init.test.ts (describe block "the last line of a hook that could not find conductor (issue 215)").
+
+A `core.hooksPath` naming a directory that does not exist is said out loud
+by init: in the hooks-path-outside-repository guidance, and in the write
+detail for one inside the repository, which init then creates. Pinned by
+tests/init.test.ts ("says an outside hooks directory does not exist, so git runs no pre-commit hook here at all")
+and tests/init.test.ts ("says a configured hooks directory inside the repository did not exist until init created it").
 
 No message mentions a bypass flag, in any branch. Every gate already
 has a recorded, reviewable, scoped escape: an allow entry, an ignore path,
