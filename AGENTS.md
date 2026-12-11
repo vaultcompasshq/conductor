@@ -26,6 +26,13 @@ would still install, configure, and run exactly as they do today, each on
 its own. Keep every change consistent with that: nothing here should make a
 gate depend on the umbrella to function.
 
+The rule is about `conductor run` and the gates. Assessing a repository as
+a whole (grading it against a rubric, reading facts about its reviews and
+checks) is separate work under the Conductor name. It reads the gates'
+reports and the repository, it never changes what `conductor run` reports
+or exits with, and no gate depends on it. This repository ships no command
+for it.
+
 ## Running the gates locally
 
     pnpm install
