@@ -460,12 +460,18 @@ which says where in this report the control-change count line, the
 those lines by number for the job summary instead of looking for them. On
 a blocked run (exit 1, or exit 1 that `--advisory` turned into 0) the head
 block then ends with one line per gate that blocked,
-`next-step: <role> (<product>) blocked. Full report: re-run with --gate <role> --verbose. To fix a finding or, as a maintainer, allow one: <address>`.
-The address is section 6 of the
-[adopter runbook](adopter-runbook.md#6-record-reviewed-findings-in-each-gates-own-file),
+`next-step: <role> (<product>) blocked. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
+"The same command" because the blocked run may have had `--staged`,
+`--trust-base` or `--base`, and a run without them is a different run. The
+address is an anchor that does not change with the section's number, above
+section 6 of the
+[adopter runbook](adopter-runbook.md#record-reviewed-findings),
 which says for each gate where a reviewed finding is recorded and links
-that gate's own documentation. The Action copies these lines to the job
-summary under the named findings. They are words only: a gate that is not
+that gate's own documentation. The Action writes a line per gate to the job
+summary under the named findings, with the same gate and address but
+pointing at the pull request comment and the SARIF log for the full
+report, since a workflow cannot add flags to the command the Action ran.
+They are words only: a gate that is not
 enforced, and a run that could not run, have none. The
 `conductor run:` count line follows the head block.
 

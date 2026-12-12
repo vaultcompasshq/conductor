@@ -1519,20 +1519,32 @@ runs:
               # THE NEXT-STEP LINES, under the pointer line (or, on a run with
               # no pointer line, under the named findings), on a blocked run:
               # one per gate that blocked, saying which gate, the two flags
-              # that show its full report, and where the documentation says
-              # how to fix a finding or record a reviewed one. A closed shape:
-              # a role (written twice, and the two must be the same), a
-              # product, fixed words and ONE fixed address, a page of
-              # conductor's own repository. Nothing a pull request or a gate
-              # printed is in the line, which is why it is copied as text and
-              # not into a code fence. At most five. One is copied only on a
-              # run whose token is blocked or advisory-blocked, and only for
-              # a gate the lines above list as having run, enforced. They are
-              # the last lines of the head block, so an Action older than
-              # they are stops above them having read everything it knows.
+              # that, added to the same command, show its full report, and
+              # where the documentation says a reviewed finding is recorded.
+              # A closed shape: a role (written twice, and the two must be the
+              # same), a product, fixed words and ONE fixed address, a page of
+              # conductor's own repository. Read only below a findings count
+              # line that names blocking findings, only on a run whose token
+              # is blocked or advisory-blocked, only for a gate whose own line
+              # above says it ran, enforced, with more than 0 blocking, at
+              # most one per role and so at most five. They are the last
+              # lines of the head block, so an Action older than they are
+              # stops above them having read everything it knows.
+              #
+              # The summary does not copy the line: an Action user cannot add
+              # flags to the command this step ran. It writes its own line
+              # from the role and product the shape matched (closed sets) and
+              # fixed words, pointing at where the full report is, so every
+              # character is still conductor's own and it goes out as text,
+              # where the address is a link, not into a code fence.
               gate_role='dependencies|secrets|intent|secrets-history|vulnerabilities'
-              next_step_shape="^next-step: ($gate_role) \\((dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)\\) blocked\\. Full report: re-run with --gate ($gate_role) --verbose\\. To fix a finding or, as a maintainer, allow one: https://github\\.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook\\.md#6-record-reviewed-findings-in-each-gates-own-file\$"
+              next_step_docs='https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings'
+              next_step_shape="^next-step: ($gate_role) \\((dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)\\) blocked\\. Full report: add --gate ($gate_role) --verbose to the same command\\. Where to record a reviewed finding: https://github\\.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook\\.md#record-reviewed-findings\$"
               next_step_lines=()
+              next_step_roles=' '
+              # 1 once a findings count line naming blocking findings was
+              # read: a next-step line is read only below one.
+              findings_blocking_read=0
               gate_lines=()
               findings_lines=()
               finding_total=0
@@ -1597,6 +1609,7 @@ runs:
                     continue
                   elif [[ "$head_line" =~ $findings_shape ]]; then
                     findings_lines+=("$head_line")
+                    findings_blocking_read=1
                     head_stage=1
                     head_end="$head_line_number"
                     continue
@@ -1628,19 +1641,26 @@ runs:
                   fi
                 fi
                 # A next-step line: the closed shape whole, the same role in
-                # both places, on a run whose token says it blocked, and for
-                # a gate whose own line above says it ran and is enforced. At
-                # most five: there are five roles.
-                if [ "${#next_step_lines[@]}" -lt 5 ] && [[ "$verdict_token" == 'blocked ('* || "$verdict_token" == 'advisory-blocked ('* ]] && [[ "$head_line" =~ $next_step_shape ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[3]}" ]; then
-                  next_step_gate="gate ${BASH_REMATCH[1]} (${BASH_REMATCH[2]} "
+                # both places, below a findings count line that names blocking
+                # findings, on a run whose token says it blocked, for a gate
+                # whose own line above says it ran, enforced, with more than 0
+                # blocking, and a role not already read. At most five: there
+                # are five roles.
+                if [ "$findings_blocking_read" -eq 1 ] && [ "${#next_step_lines[@]}" -lt 5 ] && [[ "$verdict_token" == 'blocked ('* || "$verdict_token" == 'advisory-blocked ('* ]] && [[ "$head_line" =~ $next_step_shape ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[3]}" ]; then
+                  next_step_role="${BASH_REMATCH[1]}"
+                  next_step_product="${BASH_REMATCH[2]}"
+                  # Role and product are closed sets of letters and hyphens,
+                  # so they are safe in a regex as they are.
+                  next_step_gate_shape="^gate $next_step_role \\($next_step_product( $gate_version| version unknown)?\\): ran, (exit [0-9]{1,3}|no exit code), [1-9][0-9]{0,5} blocking(, checked nothing)?\$"
                   next_step_listed=0
                   for gate_line in "${gate_lines[@]}"; do
-                    if [[ "$gate_line" == "$next_step_gate"*'): ran, '* ]] && [[ "$gate_line" != *', not enforced' ]]; then
+                    if [[ "$gate_line" =~ $next_step_gate_shape ]]; then
                       next_step_listed=1
                     fi
                   done
-                  if [ "$next_step_listed" -eq 1 ]; then
-                    next_step_lines+=("$head_line")
+                  if [ "$next_step_listed" -eq 1 ] && [[ "$next_step_roles" != *" $next_step_role "* ]]; then
+                    next_step_roles="$next_step_roles$next_step_role "
+                    next_step_lines+=("next-step: $next_step_role ($next_step_product) blocked. Full report: the pull request comment when the pr-comment input is true, and the SARIF log this action wrote. Where to record a reviewed finding: $next_step_docs")
                     head_end="$head_line_number"
                     continue
                   fi
@@ -1666,9 +1686,9 @@ runs:
                 } >> "$GITHUB_STEP_SUMMARY"
               fi
               # The next step for each gate that blocked, as text: every
-              # character of these lines is conductor's own (the closed shape
-              # above), and the address in them is a link only outside a
-              # code fence.
+              # character of these lines is this step's own words and the
+              # role and product the closed shape above matched, and the
+              # address in them is a link only outside a code fence.
               if [ "${#next_step_lines[@]}" -gt 0 ]; then
                 for next_step_line in "${next_step_lines[@]}"; do
                   printf '%s\n\n' "$next_step_line" >> "$GITHUB_STEP_SUMMARY"

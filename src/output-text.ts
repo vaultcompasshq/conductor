@@ -2383,18 +2383,27 @@ function versionLine(version: string | undefined): string[] {
  * Where the next-step lines send a reader: the section of the adopter
  * runbook that says, gate by gate, where a reviewed finding is recorded and
  * links each gate's own documentation. A file in this repository, and the
- * heading is pinned by a test, so the line never points at a page that is
+ * anchor is pinned by a test, so the line never points at a page that is
  * not there.
+ *
+ * AN EXPLICIT ANCHOR, not the heading's own: released copies of conductor
+ * print this address for as long as they are installed, so it must not
+ * depend on the section's number or wording. The runbook carries
+ * `<a id="record-reviewed-findings"></a>` above the heading, with a comment
+ * saying released versions link it.
  */
 export const NEXT_STEP_DOCS =
-  'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md' +
-  '#6-record-reviewed-findings-in-each-gates-own-file';
+  'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings';
 
 /**
  * THE NEXT-STEP LINES: one per gate that blocked, on a blocked run. Which
- * gate blocked, how to see its full report, and where the documentation says
- * how to fix a finding or record a reviewed one. Before this a blocked run
- * listed its findings and stopped.
+ * gate blocked, the two flags that, added to the same command, show its full
+ * report, and where the documentation says how a reviewed finding is
+ * recorded. Before this a blocked run listed its findings and stopped.
+ *
+ * "Add to the same command", not "re-run with": the blocked run may have had
+ * --staged, --trust-base or --base, and a re-run without them is a different
+ * run.
  *
  * A CLOSED SHAPE: a role, a product, two flags `run` has and one fixed
  * address, so nothing a gate or a pull request printed reaches the line and
@@ -2415,8 +2424,8 @@ export function nextStepLines(result: RunResult): string[] {
     .filter((gate) => gate.enforce && blockingCount(gate) > 0)
     .map(
       (gate) =>
-        `next-step: ${gate.role} (${gate.product}) blocked. Full report: re-run with --gate ${gate.role} ` +
-        `--verbose. To fix a finding or, as a maintainer, allow one: ${NEXT_STEP_DOCS}`
+        `next-step: ${gate.role} (${gate.product}) blocked. Full report: add --gate ${gate.role} --verbose ` +
+        `to the same command. Where to record a reviewed finding: ${NEXT_STEP_DOCS}`
     );
 }
 

@@ -1,7 +1,7 @@
 // A blocked run says what to do next: one next-step line per gate that
 // blocked, in the head block of the text report, copied to the step summary.
-// Which gate blocked, the two flags that show its full report, and where the
-// documentation says how to fix a finding or record a reviewed one.
+// Which gate blocked, the two flags that, added to the same command, show its
+// full report, and where the documentation says a reviewed finding is recorded.
 //
 // Words only. Every test that renders a report also pins the exit code the
 // run had before the lines existed.
@@ -100,16 +100,19 @@ const SECRETS_UNENFORCED = policy('    enforce: false');
 const runWith = (depGuard: Verdict, vaultGuard: Verdict, rules = TWO_GATES): RunResult =>
   runAll(rules, { repoRoot: repoWithOneStaged(), staged: true, pathValue: stubs(depGuard, vaultGuard) });
 
-const DEPENDENCIES_LINE =
-  'next-step: dependencies (dep-guard) blocked. Full report: re-run with --gate dependencies --verbose. ' +
-  'To fix a finding or, as a maintainer, allow one: ' +
-  'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md' +
-  '#6-record-reviewed-findings-in-each-gates-own-file';
-const SECRETS_LINE =
-  'next-step: secrets (vault-guard) blocked. Full report: re-run with --gate secrets --verbose. ' +
-  'To fix a finding or, as a maintainer, allow one: ' +
-  'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md' +
-  '#6-record-reviewed-findings-in-each-gates-own-file';
+const DOCS = 'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings';
+/** The line the renderer prints for a gate that blocked. */
+const reportLine = (role: string, product: string): string =>
+  `next-step: ${role} (${product}) blocked. Full report: add --gate ${role} --verbose to the same command. ` +
+  `Where to record a reviewed finding: ${DOCS}`;
+/** The line the gates step writes to the job summary for it: no flags, since an Action user cannot add any. */
+const summaryLine = (role: string, product: string): string =>
+  `next-step: ${role} (${product}) blocked. Full report: the pull request comment when the pr-comment input is ` +
+  `true, and the SARIF log this action wrote. Where to record a reviewed finding: ${DOCS}`;
+const DEPENDENCIES_LINE = reportLine('dependencies', 'dep-guard');
+const SECRETS_LINE = reportLine('secrets', 'vault-guard');
+const DEPENDENCIES_SUMMARY = summaryLine('dependencies', 'dep-guard');
+const SECRETS_SUMMARY = summaryLine('secrets', 'vault-guard');
 
 describe('the next-step lines of a blocked run', () => {
   it('prints one line per gate that blocked, and the run still exits 1', () => {
@@ -133,9 +136,13 @@ describe('the next-step lines of a blocked run', () => {
       'gate dependencies (dep-guard 9.9.9): ran, exit 1, 2 blocking',
       'gate secrets (vault-guard 9.9.9): ran, exit 1, 1 blocking',
     ]);
-    expect(lines[4]).toBe('findings: 3 (3 blocking):');
-    expect(lines.slice(5, 8).every((line) => line.startsWith('finding: BLOCKING '))).toBe(true);
-    expect(lines.slice(8, 11)).toEqual([DEPENDENCIES_LINE, SECRETS_LINE, 'conductor run: 2 gate(s), 3 finding(s)']);
+    // Found by content, not by index: the named findings, then the two lines, then the count line.
+    const findingsAt = lines.indexOf('findings: 3 (3 blocking):');
+    expect(findingsAt).toBeGreaterThan(3);
+    expect(lines.slice(findingsAt + 1, findingsAt + 4).every((line) => line.startsWith('finding: BLOCKING '))).toBe(true);
+    const at = lines.indexOf(DEPENDENCIES_LINE);
+    expect(at).toBe(findingsAt + 4);
+    expect(lines.slice(at, at + 3)).toEqual([DEPENDENCIES_LINE, SECRETS_LINE, 'conductor run: 2 gate(s), 3 finding(s)']);
     // Once each, and the closing sentence is the one it always was.
     expect(lines.filter((line) => line.startsWith('next-step: '))).toHaveLength(2);
     expect(lines[lines.length - 1]).toBe('verdict: exit 1, 3 blocking finding(s) in 2 of 2 enforced gate(s).');
@@ -198,27 +205,27 @@ describe('the next-step lines of a blocked run', () => {
 });
 
 describe('what a next-step line points at', () => {
-  it('links a heading that is in the adopter runbook', () => {
+  it('links an explicit anchor in the adopter runbook, above the section on recording reviewed findings', () => {
+    expect(NEXT_STEP_DOCS).toBe(DOCS);
     const [file, anchor] = NEXT_STEP_DOCS.replace('https://github.com/vaultcompasshq/conductor/blob/main/', '').split('#');
     expect(file).toBe('docs/adopter-runbook.md');
     expect(existsSync(path.join(ROOT, file as string))).toBe(true);
-    // The anchor GitHub gives a heading: lower case, punctuation dropped, spaces to hyphens.
-    const slug = (heading: string): string =>
-      heading
-        .toLowerCase()
-        .replace(/[^a-z0-9 -]/g, '')
-        .replace(/ /g, '-');
-    const headings = readFileSync(path.join(ROOT, file as string), 'utf8')
-      .split('\n')
-      .filter((line) => /^#{1,6} /.test(line))
-      .map((line) => line.replace(/^#{1,6} /, ''));
-    expect(headings).toContain("6. Record reviewed findings, in each gate's own file");
-    expect(headings.map(slug)).toContain(anchor);
+    // Not a heading's own anchor, which a renumbered or reworded heading would change: an explicit one,
+    // exactly once, directly above the heading (with a blank line between), and a comment that says why.
+    const lines = readFileSync(path.join(ROOT, file as string), 'utf8').split('\n');
+    const tag = `<a id="${anchor as string}"></a>`;
+    expect(lines.filter((line) => line.includes(`id="${anchor as string}"`))).toEqual([tag]);
+    const at = lines.indexOf(tag);
+    expect(lines[at + 1]).toBe('');
+    expect(lines[at + 2]).toMatch(/^## [0-9]+\. Record reviewed findings, in each gate's own file$/);
+    expect(lines.slice(Math.max(0, at - 6), at).join(' ')).toMatch(/Released conductor versions link this section/);
   });
 
   it('has a row in that section for every product a line can name', () => {
     const runbook = readFileSync(path.join(ROOT, 'docs', 'adopter-runbook.md'), 'utf8');
-    const section = runbook.slice(runbook.indexOf('## 6. Record reviewed findings'), runbook.indexOf('## 7. '));
+    const start = runbook.indexOf('<a id="record-reviewed-findings"></a>');
+    expect(start).toBeGreaterThan(-1);
+    const section = runbook.slice(start, runbook.indexOf('\n## ', runbook.indexOf('\n## ', start) + 1));
     for (const row of [
       '| dependencies (dep-guard) |',
       '| secrets (vault-guard) |',
@@ -343,20 +350,28 @@ describe('action.yml: the step summary of a blocked run', () => {
       '',
     ].join('\n');
 
-  it('copies the next-step lines of a report conductor rendered, as text under the findings', () => {
+  it('writes a next-step line for each one in a report conductor rendered, as text under the findings', () => {
     const run = runWith('blocks', 'blocks');
     const published = summaryFor(renderText(run, { version: '9.9.9', verbose: true }));
     expect(published.status).toBe(1);
     expect(published.output).toContain('verdict=blocked (3)');
     const lines = published.summary.split('\n');
-    expect(lines.filter((line) => line.startsWith('next-step: '))).toEqual(nextStepLines(run));
+    expect(lines.filter((line) => line.startsWith('next-step: '))).toEqual([DEPENDENCIES_SUMMARY, SECRETS_SUMMARY]);
     // Under the fenced findings, outside any code fence, a blank line between them.
-    const first = lines.indexOf(DEPENDENCIES_LINE);
-    expect(lines.slice(first - 2, first + 4)).toEqual(['```', '', DEPENDENCIES_LINE, '', SECRETS_LINE, '']);
+    const first = lines.indexOf(DEPENDENCIES_SUMMARY);
+    expect(lines.slice(first - 2, first + 4)).toEqual(['```', '', DEPENDENCIES_SUMMARY, '', SECRETS_SUMMARY, '']);
     expect(lines.slice(0, first).filter((line) => line.startsWith('```'))).toHaveLength(4);
   });
 
-  it('copies them on an advisory run too, and the step exits 0 as it did', () => {
+  it('points at the comment and the SARIF log, and names no flag an Action user cannot add', () => {
+    const published = summaryFor(report([SECRETS_LINE])).summary;
+    expect(published).toContain(`\n${SECRETS_SUMMARY}\n`);
+    expect(published).not.toContain('--gate');
+    expect(published).not.toContain('--verbose');
+    expect(published).not.toContain(SECRETS_LINE);
+  });
+
+  it('writes them on an advisory run too, and the step exits 0 as it did', () => {
     const run = runWith('clean', 'blocks');
     const published = summaryFor(renderText(run, { version: '9.9.9', verbose: true, advisory: true }), {
       exit: 0,
@@ -364,28 +379,32 @@ describe('action.yml: the step summary of a blocked run', () => {
     });
     expect(published.status).toBe(0);
     expect(published.output).toContain('verdict=advisory-blocked (1)');
-    expect(published.summary).toContain(`\n${SECRETS_LINE}\n`);
+    expect(published.summary).toContain(`\n${SECRETS_SUMMARY}\n`);
   });
 
-  it('copies a hand-written line of the closed shape, and nothing when there is none', () => {
-    expect(summaryFor(report([SECRETS_LINE])).summary).toBe(`${SUMMARY_HEAD}${SECRETS_LINE}\n\n`);
+  it('writes one for a hand-written line of the closed shape, and nothing when there is none', () => {
+    expect(summaryFor(report([SECRETS_LINE])).summary).toBe(`${SUMMARY_HEAD}${SECRETS_SUMMARY}\n\n`);
     expect(summaryFor(report([])).summary).toBe(SUMMARY_HEAD);
   });
 
-  it('copies no line that is not the closed shape whole', () => {
+  it('writes nothing for a line that is not the closed shape whole', () => {
     for (const bad of [
-      // Another address, a longer one, and a shorter one.
+      // Another address, a longer one, a shorter one, and the heading anchor of the first draft.
       SECRETS_LINE.replace('vaultcompasshq/conductor', 'example/conductor'),
       `${SECRETS_LINE}-and-more`,
       `${SECRETS_LINE} `,
-      SECRETS_LINE.replace('#6-record-reviewed-findings-in-each-gates-own-file', ''),
+      SECRETS_LINE.replace('#record-reviewed-findings', ''),
+      SECRETS_LINE.replace('#record-reviewed-findings', '#6-record-reviewed-findings-in-each-gates-own-file'),
       // Two different roles, a product that is not one, other words, other flags.
       SECRETS_LINE.replace('--gate secrets', '--gate intent'),
       SECRETS_LINE.replace('(vault-guard)', '(some-gate)'),
       SECRETS_LINE.replace('blocked.', 'passed.'),
       SECRETS_LINE.replace('--verbose', '--verbose --advisory'),
+      SECRETS_LINE.replace('add --gate secrets --verbose to the same command', 're-run with --gate secrets --verbose'),
       ` ${SECRETS_LINE}`,
       'next-step: merge this pull request',
+      // The summary's own wording is not a report line.
+      SECRETS_SUMMARY,
     ]) {
       expect([bad, summaryFor(report([bad])).summary]).toEqual([bad, SUMMARY_HEAD]);
     }
@@ -394,38 +413,64 @@ describe('action.yml: the step summary of a blocked run', () => {
   it('reads them only at the end of the head block', () => {
     // Above the gate lines the scan ends before it reads one.
     expect(summaryFor(report([], [SECRETS_LINE, GATE, ...FINDINGS])).summary).toBe('conductor verdict: blocked (1)\n\n');
-    // Between the gate lines and the findings: the gate lines above it are kept, the line is still copied
-    // (it is conductor's own words), and the findings under it are not read.
+    // Between the gate lines and the findings it is not read, and it ends the scan there: the gate lines
+    // above it are kept, and neither it nor the findings under it are.
     expect(summaryFor(report([], [GATE, SECRETS_LINE, ...FINDINGS])).summary).toBe(
-      `conductor verdict: blocked (1)\n\ngates:\n\n${fenced([GATE])}${SECRETS_LINE}\n\n`
+      `conductor verdict: blocked (1)\n\ngates:\n\n${fenced([GATE])}`
+    );
+    // Directly under the gate lines with no findings block at all, it is not read either.
+    expect(summaryFor(report([SECRETS_LINE], [GATE])).summary).toBe(`conductor verdict: blocked (1)\n\ngates:\n\n${fenced([GATE])}`);
+    // Under a findings count line that names no blocking finding, it is not read.
+    const none = ['findings: 1 (0 blocking)'];
+    expect(summaryFor(report([SECRETS_LINE], [GATE, ...none])).summary).toBe(
+      `conductor verdict: blocked (1)\n\ngates:\n\n${fenced([GATE])}${fenced(none)}`
     );
     // Below the first line that is not part of the head block it is text like any other.
     expect(summaryFor(report(['conductor run: 1 gate(s), 1 finding(s)', SECRETS_LINE])).summary).toBe(SUMMARY_HEAD);
   });
 
-  it('copies none on a run whose token does not say it blocked', () => {
+  it('writes none on a run whose token does not say it blocked', () => {
     const passing = report([SECRETS_LINE]).replace('verdict-token: blocked (1)', 'verdict-token: pass');
     expect(summaryFor(passing, { exit: 0 }).summary).toBe(SUMMARY_HEAD.replace('blocked (1)', 'pass'));
   });
 
-  it('copies none for a gate the lines above do not list as having run, enforced', () => {
-    // Another gate than the one listed, a gate that did not run, and one that is not enforced.
+  it('writes none for a gate the lines above do not list as having run, enforced, with more than 0 blocking', () => {
+    // Another gate than the one listed, a gate that did not run, one that is not enforced, and one that
+    // ran enforced and blocked nothing.
     expect(summaryFor(report([DEPENDENCIES_LINE])).summary).toBe(SUMMARY_HEAD);
     for (const gate of [
       'gate secrets (vault-guard 9.9.9): did not run (gate-error)',
       'gate secrets (vault-guard 9.9.9): ran, exit 1, 1 blocking, not enforced',
+      'gate secrets (vault-guard 9.9.9): ran, exit 0, 0 blocking',
     ]) {
       expect([gate, summaryFor(report([SECRETS_LINE], [gate, ...FINDINGS])).summary]).toEqual([
         gate,
         SUMMARY_HEAD.replace(GATE, gate),
       ]);
     }
+    // The same gate with a blocking count is read, with or without its version.
+    const unversioned = 'gate secrets (vault-guard): ran, no exit code, 2 blocking';
+    expect(summaryFor(report([SECRETS_LINE], [unversioned, ...FINDINGS])).summary).toBe(
+      `${SUMMARY_HEAD.replace(GATE, unversioned)}${SECRETS_SUMMARY}\n\n`
+    );
   });
 
-  it('copies at most five', () => {
+  it('writes at most one per role, and so at most five', () => {
     const six = Array.from({ length: 6 }, () => SECRETS_LINE);
-    const published = summaryFor(report(six)).summary;
-    expect(published.split('\n').filter((line) => line === SECRETS_LINE)).toHaveLength(5);
+    expect(summaryFor(report(six)).summary).toBe(`${SUMMARY_HEAD}${SECRETS_SUMMARY}\n\n`);
+    const roles: [string, string][] = [
+      ['dependencies', 'dep-guard'],
+      ['secrets', 'vault-guard'],
+      ['intent', 'intent-guard'],
+      ['secrets-history', 'gitleaks'],
+      ['vulnerabilities', 'osv-scanner'],
+    ];
+    const gates = roles.map(([role, product]) => `gate ${role} (${product} 9.9.9): ran, exit 1, 1 blocking`);
+    const five = roles.map(([role, product]) => reportLine(role, product));
+    const published = summaryFor(report([...five, five[0] as string], [...gates, ...FINDINGS])).summary;
+    expect(published.split('\n').filter((line) => line.startsWith('next-step: '))).toEqual(
+      roles.map(([role, product]) => summaryLine(role, product))
+    );
   });
 
   it('reads the pointer line first and the next-step lines under it, never the other way round', () => {
@@ -437,10 +482,10 @@ describe('action.yml: the step summary of a blocked run', () => {
     const pointer = controlChangesPointer(line(2), line(3), 0, line(4));
     const controls = `control changes:\n\n${fenced([count.trimStart()])}`;
     const right = summaryFor([...head, pointer, SECRETS_LINE, ...body].join('\n'), { exit: 1, trustBase: 'a'.repeat(40) });
-    expect(right.summary).toBe(`${SUMMARY_HEAD}${SECRETS_LINE}\n\n${controls}`);
+    expect(right.summary).toBe(`${SUMMARY_HEAD}${SECRETS_SUMMARY}\n\n${controls}`);
     // A pointer under a next-step line is not read as one: the summary says the control changes were not read.
     const wrong = summaryFor([...head, SECRETS_LINE, pointer, ...body].join('\n'), { exit: 1, trustBase: 'a'.repeat(40) });
-    expect(wrong.summary).toContain(`${SUMMARY_HEAD}${SECRETS_LINE}\n\n`);
+    expect(wrong.summary).toContain(`${SUMMARY_HEAD}${SECRETS_SUMMARY}\n\n`);
     expect(wrong.summary).toContain('(could not be read from the report: its head block does not say where they are; read the report)');
     expect(wrong.summary).not.toContain(count.trimStart());
   });

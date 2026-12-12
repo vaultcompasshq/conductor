@@ -73,6 +73,17 @@ const script = steps.map((step) => step.run ?? '').join('\n');
 // the gates are RUN with belongs to gatesScript, or it passes on a line in
 // another step that happens to look similar.
 const gatesScript = steps.find((step) => step.id === 'gates')?.run ?? '';
+/**
+ * The line the gates step writes to the job summary for a report's next-step
+ * line: the same gate and address, but where the full report is instead of
+ * CLI flags, which a workflow cannot add to the command the Action ran.
+ */
+function summaryNextStep(line: string): string {
+  return line.replace(
+    / Full report: add --gate [a-z-]+ --verbose to the same command\. /,
+    ' Full report: the pull request comment when the pr-comment input is true, and the SARIF log this action wrote. '
+  );
+}
 const validateScript = steps.find((step) => step.id === 'validate')?.run ?? '';
 const installScript = steps.find((step) => step.id === 'install')?.run ?? '';
 
@@ -3472,7 +3483,7 @@ describe('action.yml: the verdict token from the gates step', () => {
       const token = (body.split('\n')[1] ?? '').replace('verdict-token: ', '');
       expect(token).toMatch(blocking > 0 ? /^blocked \(/ : /^pass$/);
       // A blocked run's next-step line follows the findings, as text; a run that passed has none.
-      const nextSteps = nextStepLines(report);
+      const nextSteps = nextStepLines(report).map(summaryNextStep);
       expect(nextSteps).toHaveLength(blocking > 0 ? 1 : 0);
       expect(run.summary).toBe(
         `conductor verdict: ${token}\n\n${gatesBlock(gateSummaryLines(report))}${fence(expected)}` +
@@ -3732,7 +3743,7 @@ describe('action.yml: the verdict token from the gates step', () => {
     expect(lines[9]).toBe('findings: 1 (1 blocking):');
     expect(lines[10]).toMatch(/^finding: BLOCKING vault-guard [\x20-\x7e]+$/);
     // Under the fence, the blocked gate's next-step line: conductor's own words, nothing from the finding.
-    expect(lines.slice(11)).toEqual(['```', '', ...nextStepLines(report), '', '']);
+    expect(lines.slice(11)).toEqual(['```', '', ...nextStepLines(report).map(summaryNextStep), '', '']);
     expect(nextStepLines(report)).toHaveLength(1);
     expect(lines[10]).not.toMatch(/[`<>]/);
     expect(run.summary).not.toContain('::error::');

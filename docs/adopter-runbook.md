@@ -425,6 +425,12 @@ says: `history-shallow`, `gate-program-refused`, `version-skew`,
 `version-unverified`, `trust-base-unverified`, and a gate that could not be
 prepared.
 
+<!-- Released conductor versions link this section by the anchor below, in
+the next-step line of a blocked run (NEXT_STEP_DOCS in src/output-text.ts),
+and keep printing it for as long as they are installed. Keep the anchor
+with this section whatever its number or heading becomes. -->
+<a id="record-reviewed-findings"></a>
+
 ## 6. Record reviewed findings, in each gate's own file
 
 conductor has no baseline or ignore file of its own, writes none of the

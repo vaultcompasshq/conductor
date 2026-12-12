@@ -7004,11 +7004,16 @@ THE NEXT-STEP LINES: WHAT A BLOCKED RUN SAYS TO DO. Before these a blocked
 run listed its findings and stopped. On a run whose composed exit code is 1
 the head block now ends with one line per gate that blocked
 (src/output-text.ts#nextStepLines):
-`next-step: <role> (<product>) blocked. Full report: re-run with --gate <role> --verbose. To fix a finding or, as a maintainer, allow one: <address>`.
-The address is one constant (src/output-text.ts#NEXT_STEP_DOCS): section 6
-of docs/adopter-runbook.md, which says gate by gate where a reviewed finding
-is recorded, links each gate's own documentation, and is the page that says
-those files are read from the base branch on a pull request.
+`next-step: <role> (<product>) blocked. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
+"The same command", not "re-run with": the blocked run may have had
+`--staged`, `--trust-base` or `--base`. The address is one constant
+(src/output-text.ts#NEXT_STEP_DOCS): an explicit anchor,
+`record-reviewed-findings`, above section 6 of docs/adopter-runbook.md,
+which says gate by gate where a reviewed finding is recorded, links each
+gate's own documentation, and is the page that says those files are read
+from the base branch on a pull request. The anchor is not the heading's
+own, so renumbering or rewording the section does not break the address
+released copies keep printing; a comment above it says so.
 
 - WORDS ONLY. The lines are computed in `renderText` after the exit code,
   the findings and the verdict sentence are fixed, and read the first two
@@ -7024,9 +7029,10 @@ those files are read from the base branch on a pull request.
   "prints none on a run that could not run, even when another gate blocked" and
   "prints none for a gate that is not enforced, which blocked nothing").
 - THEY POINT AT WHAT EXISTS. The two flags are flags `run` has and the
-  address is a heading of a file in this repository:
+  address is an anchor, once, directly above that section of a file in
+  this repository:
   tests/next-step.test.ts ("names only flags that run has",
-  "links a heading that is in the adopter runbook" and
+  "links an explicit anchor in the adopter runbook, above the section on recording reviewed findings" and
   "has a row in that section for every product a line can name").
 - THEY ARE THE LAST LINES OF THE HEAD BLOCK, under the pointer line, and the
   pointer's line numbers count them
@@ -7037,21 +7043,34 @@ those files are read from the base branch on a pull request.
   poster's head block ends at the named findings, so the comment leads with
   what it led with before and carries the lines in the full report
   (tests/next-step.test.ts "leads with the same lines as before and carries the next-step lines in the full report").
-- THE GATES STEP COPIES ONE ONLY WHEN IT CAN BE NOTHING ELSE
+  Checked by hand on 2026-12-12 against the action.yml and
+  scripts/lib/pr-comment.mjs of the v1.1.0 tag: a report with these lines,
+  with and without a pointer line, gives the same step summary and the same
+  comment as the report without them. No test pins the released files.
+- THE GATES STEP READS ONE ONLY WHEN IT CAN BE NOTHING ELSE
   (action.yml#runs.steps.gates): the whole line is the closed shape, with
   the same role in both places and the one address; the token on line 2 is
-  `blocked (N)` or `advisory-blocked (N)`; a per-gate line above lists that
-  role and product as having run, enforced; it sits under the pointer line
-  or, with none, under the named findings; at most five. Every character of
-  such a line is conductor's own, so it is copied as text, where the address
-  is a link, and never into a code fence. Pinned by tests/next-step.test.ts
-  ("copies the next-step lines of a report conductor rendered, as text under the findings",
-  "copies them on an advisory run too, and the step exits 0 as it did",
-  "copies no line that is not the closed shape whole",
+  `blocked (N)` or `advisory-blocked (N)`; it sits below a findings count
+  line that names blocking findings, under the pointer line or, with none,
+  directly under the named findings (anywhere higher in the head block it
+  ends the scan and is not read); the per-gate line above for that role and
+  product says it ran, enforced, with more than 0 blocking; at most one per
+  role, so at most five. The step does not copy the line: a workflow cannot
+  add flags to the command the Action ran. It writes its own line from the
+  role and product the shape matched and fixed words, naming the pull
+  request comment and the SARIF log as where the full report is, with the
+  same address. Every character of it is conductor's own, so it goes out as
+  text, where the address is a link, and never into a code fence. Pinned by
+  tests/next-step.test.ts
+  ("writes a next-step line for each one in a report conductor rendered, as text under the findings",
+  "points at the comment and the SARIF log, and names no flag an Action user cannot add",
+  "writes them on an advisory run too, and the step exits 0 as it did",
+  "writes one for a hand-written line of the closed shape, and nothing when there is none",
+  "writes nothing for a line that is not the closed shape whole",
   "reads them only at the end of the head block",
-  "copies none on a run whose token does not say it blocked",
-  "copies none for a gate the lines above do not list as having run, enforced",
-  "copies at most five" and
+  "writes none on a run whose token does not say it blocked",
+  "writes none for a gate the lines above do not list as having run, enforced, with more than 0 blocking",
+  "writes at most one per role, and so at most five" and
   "reads the pointer line first and the next-step lines under it, never the other way round").
   The pointer line is still read at one place only, the first line under the
   named findings, and only one: the test named "reads the pointer line only
