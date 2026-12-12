@@ -6532,6 +6532,46 @@ notification for a gate that could not run" and "says so in the SARIF log with t
 words of the verdict, as a notification and never a result" in
 tests/intent-run.test.ts.
 
+A DEP-GUARD OR VAULT-GUARD RUN THAT SCANNED NOTHING is in `gateCheckedNothing`
+too, through `GateOutcome.nothingScanned`. Before, `run --staged` with nothing
+staged printed the one-line clean summary and the token `pass`, the same as a
+run that scanned a staged change. `nothingScanned`
+(src/gate-runner.ts#nothingScanned) is called on the clean branch of `runGate`
+only, after the findings and the exit code are fixed, and returns a reason
+from a closed set of two (src/gate-runner.ts#NothingScannedReason) with a
+`conductor/nothing-scanned` diagnostic (src/rule-ids.ts#NOTHING_SCANNED), or
+null. It states two facts and no more. `staged-set-empty`: the run was
+`--staged`, the gate was handed `--staged`, and git reports no staged change
+(src/gate-runner.ts#stagedSetEmpty, which is null when git cannot say, and
+null is reported as nothing at all). `zero-files-reported`: vault-guard's
+own output says it scanned 0 files, staged or not. vault-guard's count
+outranks the index, so a count above 0 is never called nothing; dep-guard
+gives no count, so it is marked only on an empty staged set. A gate that
+blocked or reported a finding is never marked, and the blocked reading is the
+product profile's, handed in, not an exit code compared here. Only those two
+products: the intent gate and the two external tools have their own
+checked-nothing states, above. The report then says it on every surface
+from that one field: the gate's section prints the diagnostic; the head
+block carries a fixed run-level line per reason with the number of gates
+(src/output-text.ts#nothingScannedLines, last in
+src/output-text.ts#runLevelLines); the gate line ends `, checked nothing`;
+the verdict sentence names the gate; the job log line says `ok, nothing
+scanned`; and the SARIF log carries the diagnostic as a notification with the
+reason in its details, never as a result. The token is `nothing-checked`
+when every gate that ran checked nothing and `pass` otherwise, by the shared
+predicate. No exit code changes, no finding is added, and the diagnostic's
+class is `diagnostic`, which never counts toward the exit code. Pinned in
+tests/nothing-scanned.test.ts by "marks both gates on a --staged run with
+nothing staged, and leaves the exit code at 0", "marks neither gate when
+something is staged and vault-guard scanned it", "never calls a run nothing
+when vault-guard's own count is above 0, even with nothing staged", "never
+marks a gate that blocked or found something, whatever is staged", "says
+nothing when git cannot say what is staged", "exits 0 either way: the note
+is words only", "prints the full report, not the one clean line, and says
+why on the third line", "keeps the token pass when another gate did scan
+something, and names the one that did not" and "carries the note in the
+SARIF log as a notification with its reason, never as a result".
+
 A DIRECTLY SPAWNED INTENT GATE THAT CHECKED NOTHING IS REPORTED LIKE THE
 PULL-REQUEST SKIP (issue 103). intent-guard 1.10.4 keeps JSON status `ok`
 with require-frozen off and no contract and adds a top-level `skipReason`.
@@ -6851,7 +6891,11 @@ with numbers: the present-on-base line, the four intent-spec lines
 count, and since issue 101 the proposal line
 (src/output-text.ts#proposalLine), the no-policy line
 (src/output-text.ts#NO_POLICY_LINE) and the policy-removed line
-(src/output-text.ts#POLICY_REMOVED_LINE). They name no ref, branch or file. The slot is above the per-gate
+(src/output-text.ts#POLICY_REMOVED_LINE), and last the two nothing-scanned
+lines (src/output-text.ts#nothingScannedLines; the Action copying them is
+pinned by "copies the nothing-scanned line and the gate lines of a report
+conductor rendered" and "copies no line that only looks like one" in
+tests/nothing-scanned.test.ts). They name no ref, branch or file. The slot is above the per-gate
 lines and closes at the first of them. A later run-level line is added in
 three places and nowhere else: `runLevelLines`, `run_level_shape` in the
 gates step, and `RUN_LEVEL_LINE` in scripts/lib/pr-comment.mjs. Pinned by

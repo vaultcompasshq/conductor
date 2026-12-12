@@ -15,7 +15,8 @@ toward the exit code, and diagnostics that never do:
 `conductor/blocking-count-mismatch` and
 `conductor/blocking-threshold-unknown`, plus the `conductor/` notes on what the
 vulnerabilities gate was handed and how it was run, such as
-`conductor/lockfiles-empty`. It never writes into a gate's own config.
+`conductor/lockfiles-empty`, and the `conductor/nothing-scanned` note on a
+dep-guard or vault-guard run that examined nothing. It never writes into a gate's own config.
 
 Pull-request mode does not change that. On a run with `--trust-base` the
 umbrella reads its OWN policy file from the base ref and passes the same ref

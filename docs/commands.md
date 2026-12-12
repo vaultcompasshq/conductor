@@ -406,6 +406,28 @@ name the command that shows which applies (`npm explain`, `pnpm why`,
 `yarn why`). They are words only: no count, SARIF field or exit code reads
 them.
 
+A run that scanned nothing says so. When dep-guard or vault-guard exits
+clean with no finding and examined nothing, the gate carries a
+`conductor/nothing-scanned` note that says why, in one of two ways. On
+`run --staged` with nothing staged (git reports no staged change), each of
+the two gates was handed an empty staged set:
+`nothing is staged, so dep-guard --staged had nothing to scan`. And whenever
+vault-guard's own output says it scanned 0 files, staged or not:
+`vault-guard reported 0 files scanned, so nothing was scanned`. vault-guard's
+own count outranks the index, so a count above 0 is never called nothing.
+The note is in the gate's section of the text report; the head block gets a
+fixed third line (`nothing-scanned: nothing is staged, so N gate(s) run on
+the staged set had nothing to scan`, or `nothing-scanned: N gate(s) reported
+0 files scanned`), which the Action copies to the job summary; the gate's
+line there ends `, checked nothing`; the closing verdict sentence names the
+gate; the job log line says `ok, nothing scanned`; and the SARIF log carries
+the note as a notification with `reason` `staged-set-empty` or
+`zero-files-reported`. Such a run prints the full report, not the one-line
+clean summary. The note never reaches the exit code, which stays 0, and no
+finding is added or changed. It is not raised for a gate that blocked or
+found something, for the other three gates, or when git cannot say what is
+staged.
+
 `run --advisory` maps exit 1 to exit 0. It never touches exit 2: a gate that
 could not run is a different failure from a blocking finding, and advisory
 mode exists to leave that one alone. See
@@ -422,8 +444,10 @@ code and the `enforce` flags the run already had.
 
 Under the token the full report carries its head block: any fixed line
 about the run as a whole (described under `pass` below, plus a
-`trust-base:` line on a refused run and a `new in this pull request:` count
-when the vulnerabilities gate compared with the base), then one line per
+`trust-base:` line on a refused run, a `new in this pull request:` count
+when the vulnerabilities gate compared with the base, and a
+`nothing-scanned:` line when a gate ran clean and scanned nothing), then one
+line per
 gate, `gate <role> (<product> <version>): ran, exit N, M blocking` or `did
 not run (<reason>)` or `skipped (<why>)` or `disabled (enabled: false)`,
 then `findings: T (B blocking)` and under it the first ten findings that
@@ -457,10 +481,11 @@ path or a package name as a `\uXXXX` escape. SARIF keeps the characters.
 - `nothing-checked`: exit 0, but nothing was checked. Either no gate ran at
   all (none is enabled, or every enabled one was deferred to a later stage,
   had nothing to judge, or was skipped), or every gate that ran examined
-  nothing: the vulnerabilities gate with no lockfile it reads, or the intent
+  nothing: the vulnerabilities gate with no lockfile it reads, the intent
   gate with no contract to check against or an empty change set, which it
-  ran on without judging any path. The second case was `pass` in
-  0.8.x, and the empty change set was `pass` through 0.17.x. The exit status is unchanged, since nothing failed, but this is not
+  ran on without judging any path, or dep-guard or vault-guard on an empty
+  staged set or with 0 files scanned (`conductor/nothing-scanned`). The second case was `pass` in
+  0.8.x, the empty change set was `pass` through 0.17.x, and the nothing-scanned case was `pass` through 1.1.0. The exit status is unchanged, since nothing failed, but this is not
   a pass: nothing was verified. In the Action the `verdict` output carries
   this token, so a workflow can tell it apart from `pass`.
 - `advisory-blocked (N)`: the run would have exited 1, and `--advisory` made

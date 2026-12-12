@@ -60,6 +60,17 @@ function repoWithPolicy(policy = ALL_THREE_POLICY): string {
   return dir;
 }
 
+/**
+ * Stages one ordinary file, so a `run --staged` has a staged set to scan. A
+ * run with nothing staged is not a clean pass: it says nothing was scanned
+ * (conductor/nothing-scanned, tests/nothing-scanned.test.ts).
+ */
+function stageOneFile(repo: string): string {
+  writeFileSync(path.join(repo, 'staged.txt'), 'staged\n');
+  spawnSync('git', ['add', 'staged.txt'], { cwd: repo });
+  return repo;
+}
+
 function runCli(
   cwd: string,
   args: string[],
@@ -280,7 +291,7 @@ describe('a clean run through the CLI', () => {
   }
 
   it('prints one line, not a screenful, when nothing was found', () => {
-    const result = runCli(repoWithPolicy(), ['run', '--staged'], allThreeStubbed());
+    const result = runCli(stageOneFile(repoWithPolicy()), ['run', '--staged'], allThreeStubbed());
 
     expect(result.status).toBe(0);
     expect(result.stdout.trimEnd().split('\n')).toHaveLength(1);
@@ -289,6 +300,24 @@ describe('a clean run through the CLI', () => {
     expect(result.stdout).toMatch(/secrets/);
     expect(result.stdout).toMatch(/intent/);
     expect(result.stdout).toMatch(/--verbose/);
+  });
+
+  it('prints the full report, not the clean line, when nothing is staged, and still exits 0', () => {
+    const result = runCli(repoWithPolicy(), ['run', '--staged'], allThreeStubbed());
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toMatch(/clean, nothing blocked/);
+    const lines = result.stdout.trimEnd().split('\n');
+    // vault-guard's stub says it scanned a file and the intent gate has its
+    // own words, so only dep-guard is on the line, and the token stays pass.
+    expect(lines[1]).toBe('verdict-token: pass');
+    expect(lines[2]).toBe('nothing-scanned: nothing is staged, so 1 gate(s) run on the staged set had nothing to scan');
+    expect(lines[3]).toMatch(/^gate dependencies \(dep-guard 9\.9\.9\): ran, exit 0, 0 blocking, checked nothing$/);
+    expect(lines.at(-1)).toBe(
+      'verdict: exit 0, no gate blocked, but not every enabled gate checked something: ' +
+        'dependencies ran with --staged and nothing is staged.'
+    );
+    expect(result.stderr).toContain('conductor: gate dependencies (dep-guard 9.9.9): ok, nothing scanned, exit 0');
   });
 
   it('prints the full report under --verbose', () => {
@@ -1757,7 +1786,7 @@ describe('pull-request mode through the CLI', () => {
   it('reports the policy change on the one-line summary of a clean run', () => {
     const { repo, bin } = attackRepo();
 
-    const result = runCli(repo, ['run', '--staged', '--trust-base', 'base'], bin);
+    const result = runCli(stageOneFile(repo), ['run', '--staged', '--trust-base', 'base'], bin);
 
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/3 control change\(s\) proposed in this pull request\./);
@@ -2105,7 +2134,7 @@ describe('pull-request mode through the CLI', () => {
     // that deletes the file leaves behind on a checkout of its own head.
     rmSync(path.join(repo, '.guardrails.yaml'));
 
-    const result = runCli(repo, ['run', '--staged', '--trust-base', 'base'], bin);
+    const result = runCli(stageOneFile(repo), ['run', '--staged', '--trust-base', 'base'], bin);
 
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/2 gate\(s\) ran/);
@@ -3604,7 +3633,7 @@ describe('the per-gate job log lines on stderr', () => {
     stubGate(bin, 'vault-guard', { stdout: CLEAN_VAULT_GUARD, exit: 0, version: '1.9.0' });
     stubGate(bin, 'intent-guard', { stdout: CLEAN_INTENT_GUARD, exit: 0, version: '1.8.0' });
 
-    const result = runCli(repoWithPolicy(), ['run', '--staged'], bin);
+    const result = runCli(stageOneFile(repoWithPolicy()), ['run', '--staged'], bin);
 
     expect(result.status).toBe(0);
     expect(result.stderr).toContain('conductor: gate dependencies (dep-guard 0.10.0): ok, exit 0');

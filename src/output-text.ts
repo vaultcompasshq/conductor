@@ -1309,6 +1309,27 @@ export const PROPOSAL_FINDINGS_HEADING = 'would block once the policy is on the 
 export const FINDINGS_HEADINGS = ['findings', PROPOSAL_FINDINGS_HEADING] as const;
 
 /**
+ * The run-level lines for gates that ran clean and scanned nothing
+ * (`GateOutcome.nothingScanned`): one fixed sentence per reason, with the
+ * number of gates it is true of. They say WHY the gate lines under them end
+ * in "checked nothing", and they name no file, ref or branch, so the Action
+ * and the comment poster copy them like any other run-level line. Empty on
+ * every other run.
+ */
+export function nothingScannedLines(result: RunResult): string[] {
+  const count = (reason: NonNullable<GateOutcome['nothingScanned']>): number =>
+    result.gates.filter((gate) => gate.couldNotRun === null && gate.nothingScanned === reason).length;
+  const staged = count('staged-set-empty');
+  const zero = count('zero-files-reported');
+  return [
+    ...(staged === 0
+      ? []
+      : [`nothing-scanned: nothing is staged, so ${staged} gate(s) run on the staged set had nothing to scan`]),
+    ...(zero === 0 ? [] : [`nothing-scanned: ${zero} gate(s) reported 0 files scanned`]),
+  ];
+}
+
+/**
  * THE RUN-LEVEL SLOT: the fixed lines about the run as a whole, printed
  * directly under the verdict token and above the per-gate lines. Each is a
  * closed shape (a fixed sentence, or one with numbers in it), so the Action
@@ -1322,7 +1343,8 @@ export const FINDINGS_HEADINGS = ['findings', PROPOSAL_FINDINGS_HEADING] as cons
  * them, because each is the first thing to know about its run: an older
  * Action never passes --adoption-proposal, so it never sees a proposal, and
  * a refused run has neither of the two older lines. The policy-removed line
- * is on an ordinary run, so it goes below them.
+ * is on an ordinary run, so it goes below them. The nothing-scanned lines
+ * (`nothingScannedLines`) are last.
  */
 export function runLevelLines(result: RunResult): string[] {
   const reported = presentOnBaseReported(result);
@@ -1351,6 +1373,8 @@ export function runLevelLines(result: RunResult): string[] {
           `new in this pull request: ${sum((c) => c.introduced)} (vulnerabilities gate; ` +
             `${sum((c) => c.presentOnBase)} already on the base)`,
         ]),
+    // Last, so every older line keeps its position.
+    ...nothingScannedLines(result),
   ];
 }
 
@@ -1696,6 +1720,8 @@ function gateCheckedNothing(gate: RunResult['gates'][number]): boolean {
   }
   return (
     gate.diagnostics.some((d) => d.code === 'conductor/nothing-to-scan') ||
+    // dep-guard or vault-guard, clean, on an empty staged set or 0 files.
+    gate.nothingScanned !== undefined ||
     readNoPackages(gate) ||
     intentCheckedNothing(gate) || intentEmptyChangeSet(gate)
   );
@@ -1745,6 +1771,11 @@ export function intentCheckedNothing(gate: GateOutcome): boolean {
 function checkedNothingWording(gate: RunResult['gates'][number]): string {
   if (gate.role === 'intent') {
     return intentNothingWording(gate);
+  }
+  if (gate.nothingScanned !== undefined) {
+    return gate.nothingScanned === 'staged-set-empty'
+      ? `${gate.role} ran with --staged and nothing is staged`
+      : `${gate.role} reported 0 files scanned`;
   }
   return readNoPackages(gate)
     ? `${gate.role} read no packages from its lockfiles`
@@ -2565,11 +2596,16 @@ export function intentNothingWording(gate: GateOutcome): string {
 }
 
 /**
- * The outcome word on a gate's log line when it found nothing and exited 0. An
+ * The outcome word on a gate's log line when it found nothing and exited 0. A
+ * gate that scanned nothing (`GateOutcome.nothingScanned`) says so. An
  * intent gate with no contract gets the words of the pull-request path's skipped
  * line for the same state, though it did run and so has an exit code to give.
  */
 function intentCleanWords(gate: GateOutcome): string {
+  // dep-guard or vault-guard, clean on an empty staged set or 0 files.
+  if (gate.nothingScanned !== undefined) {
+    return 'ok, nothing scanned';
+  }
   if (intentCheckedNothing(gate)) {
     return `skipped (${skipWording('no-contract').line})`;
   }

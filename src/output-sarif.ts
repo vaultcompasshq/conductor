@@ -560,7 +560,7 @@ function makeRun(
  */
 function diagnosticFindings(result: RunResult): Finding[] {
   return result.gates.flatMap((gate) =>
-    gate.diagnostics.filter((diagnostic) => diagnostic.code !== NOTHING_TO_SCAN).map((diagnostic) => ({
+    gate.diagnostics.filter((diagnostic) => !COVERAGE_NOTES.has(diagnostic.code)).map((diagnostic) => ({
       schemaVersion: 1 as const,
       product: UMBRELLA_DRIVER_NAME,
       productVersion: null,
@@ -1525,8 +1525,14 @@ function emptyChangeSetNotifications(result: RunResult): Notification[] {
     }));
 }
 
-/** The gate diagnostic the log carries as a notification, never a result. */
+/**
+ * The gate diagnostics the log carries as a notification, never a result:
+ * nothing to scan (no lockfile), and nothing scanned (dep-guard or
+ * vault-guard on an empty staged set, or vault-guard reporting 0 files).
+ */
 const NOTHING_TO_SCAN = 'conductor/nothing-to-scan';
+const NOTHING_SCANNED = 'conductor/nothing-scanned';
+const COVERAGE_NOTES: ReadonlySet<string> = new Set([NOTHING_TO_SCAN, NOTHING_SCANNED]);
 
 /**
  * A gate with nothing to scan, as a notification.
@@ -1534,15 +1540,24 @@ const NOTHING_TO_SCAN = 'conductor/nothing-to-scan';
  * True on every run until somebody adds a lockfile, so by the rule at
  * skippedNotifications it says how much a run covered and is not a result. The
  * sentence is the gate's diagnostic, unchanged, which the text report prints too.
+ * The nothing-scanned note (an empty staged set, or 0 files reported) is the
+ * same kind of statement and is carried the same way, with its reason.
  */
 function nothingToScanNotifications(result: RunResult): Notification[] {
   return result.gates.flatMap((gate) =>
     gate.diagnostics
-      .filter((diagnostic) => diagnostic.code === NOTHING_TO_SCAN)
+      .filter((diagnostic) => COVERAGE_NOTES.has(diagnostic.code))
       .map((diagnostic) => ({
         id: diagnostic.code,
         message: diagnostic.message,
-        details: { role: gate.role, product: gate.product },
+        details: {
+          role: gate.role,
+          product: gate.product,
+          // Why, as one of two fixed words, on a nothing-scanned note only.
+          ...(diagnostic.code === NOTHING_SCANNED && gate.nothingScanned !== undefined
+            ? { reason: gate.nothingScanned }
+            : {}),
+        },
       }))
   );
 }
