@@ -3057,8 +3057,15 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     expect(result.hookRuntime?.recorded).toBe(false);
     const hook = readFileSync(path.join(gitDir, 'hooks', 'pre-commit'), 'utf8');
     expect(hook).not.toContain(runtime.node);
-    // And git really would track it: that is the whole point.
-    execFileSync('git', ['add', '.dotfiles/hooks/pre-commit'], { cwd: dir });
+    // And git really would track it: that is the whole point. git refuses
+    // only a directory NAMED .git, so this add stages the hook, and what it
+    // stages is the hook with nothing recorded in it.
+    const staged = () => execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' });
+    expect(staged()).toBe('');
+    const add = spawnSync('git', ['add', '.dotfiles/hooks/pre-commit'], { cwd: dir, encoding: 'utf8' });
+    expect(add.status).toBe(0);
+    expect(staged()).toBe('.dotfiles/hooks/pre-commit\n');
+    expect(execFileSync('git', ['show', ':.dotfiles/hooks/pre-commit'], { cwd: dir, encoding: 'utf8' })).toBe(hook);
   });
 
   // Review round 2, finding 3: a hard link is invisible to realpath, and the
@@ -3089,15 +3096,31 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     mkdirSync(parent, { recursive: true });
     const runtime = recordedRuntime(0, parent);
     init(repo, { runtime });
-    shim(
-      path.join(repo, 'node_modules', '.bin'),
-      'conductor',
-      '#!/usr/bin/env conductor-test-interpreter-that-is-not-installed\n'
+    // A checkout shim that needs a node on PATH. The hook's PATH is git's
+    // directory alone, so the only node it could find is the recorded one.
+    const checkoutShim = (target: string) =>
+      shim(path.join(target, 'node_modules', '.bin'), 'conductor', '#!/usr/bin/env node\n');
+    checkoutShim(repo);
+
+    // The same, with the recorded node in a directory with no colon: the hook
+    // appends that directory to PATH, env finds the recorded node there, and
+    // the commit is checked, so the 127 below comes from the colon alone.
+    const control = gitRepo();
+    init(control, { runtime: recordedRuntime() });
+    checkoutShim(control);
+    const controlRun = runHook(control, shimDirWithGit());
+    expect(controlRun.status).toBe(0);
+    expect(controlRun.stderr).toContain(
+      `recorded node ran: ${path.join(realpathSync(control), 'node_modules', '.bin', 'conductor')} run`
     );
 
-    const run = runHook(repo, pathLedBy(shimDirWithGit()));
+    // The checkout shim wins over the recorded pair, the colon keeps the
+    // recorded node's directory off PATH, so env finds no node and exits 127.
+    const run = runHook(repo, shimDirWithGit());
 
     expect(run.status).toBe(127);
+    expect(run.stderr).toMatch(/env: .*node/);
+    expect(run.stderr).not.toContain('recorded node ran:');
     const last = lastLine(run.stderr);
     expect(last).toMatch(/^conductor: conductor itself could not start \(exit status 127\)/);
     expect(last).toContain(runtime.node);
@@ -3121,9 +3144,12 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
 
     const output = `${commit.stdout}${commit.stderr}`;
     expect(output).not.toMatch(/command not found|could not start/);
-    // The real conductor ran and wrote its own report.
-    expect(output).toMatch(/^conductor[: ]/m);
-    expect([0, 2]).toContain(commit.status);
+    // init found no gate on that PATH, so it wrote every gate enabled: false,
+    // and the real conductor, run through the recorded pair, exits 0 saying
+    // nothing ran; the commit then lands.
+    expect(output).toMatch(/^verdict: exit 0, no gate ran because none is enabled\./m);
+    expect(commit.status).toBe(0);
+    expect(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('issue 215');
   });
 
   it('is recorded by the real CLI: the directory of the conductor link it was started through (issue 229)', () => {
