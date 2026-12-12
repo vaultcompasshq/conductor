@@ -3884,11 +3884,6 @@ the whole operation on any of these:
   and husky): the hook path `--hook` writes now, or `pre-commit` in the
   hooks directory git runs, which is where `--hook` wrote before husky was
   declared (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`).
-  For removal after `core.hooksPath` changes, a `kind: hook` entry can also
-  name a regular `pre-commit` file with the managed marker inside the working
-  tree, outside the guarded directories, and reached without symlinks. This
-  exception requires a manifest with no adopted content.
-  Pinned by tests/init.test.ts ("plans and removes the managed hook from the former core.hooksPath on revert").
 - An entry that is not a `kind: hook` entry and resolves to one of those
   two own-hook paths is refused as `manifest-entry-at-hook-path`: only a
   hook entry, under the marker rule below, may remove a hook. This matters

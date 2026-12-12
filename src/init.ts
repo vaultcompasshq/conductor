@@ -2099,7 +2099,7 @@ export function revertInit(options: InitOptions): RevertResult {
       .split(path.sep)
       .join('/');
 
-  // The manifest is committed input, so every path it names is contained to
+  // The manifest is untrusted input, so every path it names is contained to
   // the repository before anything is written or deleted. A crafted manifest
   // could otherwise make revert delete a file anywhere on disk, or, through
   // adopted.path, write an executable one anywhere, and exit 0. Refused as a
@@ -2108,27 +2108,32 @@ export function revertInit(options: InitOptions): RevertResult {
   const escaping = [
     ...manifest.files.map((file) => file.path),
     ...(manifest.adopted === null ? [] : [manifest.adopted.path]),
-  ].filter((candidate) => {
+  ].flatMap((candidate): { candidate: string; linkOutside: boolean }[] => {
     if (!manifestPathInsideRepo(root, candidate)) {
-      return true;
+      return [{ candidate, linkOutside: false }];
     }
     // manifestPathInsideRepo follows a final link, and rmSync removes the
     // link itself. A link OUTSIDE the root that points at a file inside it
     // passed, and revert removed the link. So where the entry itself sits
     // must be inside the root as well.
     const at = located(candidate);
-    return at !== null && !isWithin(realOrResolved(root), at);
+    return at !== null && !isWithin(realOrResolved(root), at)
+      ? [{ candidate, linkOutside: true }]
+      : [];
   });
   if (escaping.length > 0) {
-    for (const candidate of escaping) {
+    for (const { candidate, linkOutside } of escaping) {
+      const where = linkOutside
+        ? 'sits outside this repository (a link there pointing into it)'
+        : 'resolves outside this repository';
       conflicts.push({
         path: relative(candidate),
         reason: 'manifest-path-outside-repository',
         guidance:
-          `${candidate} is recorded in ${MANIFEST_RELATIVE_PATH} but resolves outside this ` +
-          'repository, so nothing was written or removed. The manifest is a committed file, and ' +
-          'a path in it that points out of the repository is not one revert will act on. Repair ' +
-          'or delete the manifest by hand.',
+          `${candidate} is recorded in ${MANIFEST_RELATIVE_PATH} but ${where}, so nothing was ` +
+          'written or removed. The manifest is not tracked, so anyone who can write in this ' +
+          'checkout can edit it, and a path in it that leads out of the repository is not one ' +
+          'revert will act on. Repair or delete the manifest by hand.',
       });
     }
     return { ok: false, actions, conflicts, dryRun };
@@ -2144,7 +2149,9 @@ export function revertInit(options: InitOptions): RevertResult {
   //
   // Two computed paths count as init's own hook: the one --hook writes now,
   // and pre-commit in the effective hooks directory, which is where --hook
-  // wrote before husky was declared since.
+  // wrote before husky was declared since. A core.hooksPath changed since
+  // init is NOT covered: the hook init wrote is then in neither place, and
+  // its entry is refused as manifest-hook-path-not-hook.
   const location = hookLocationFor(options.cwd, root);
   const ownHooks = [...new Set([location.hookPath, location.executedHookPath])].flatMap(
     (hookPath) => {
@@ -2185,31 +2192,9 @@ export function revertInit(options: InitOptions): RevertResult {
     const at = located(candidate);
     return ownHookFor(candidate) !== null || (at !== null && ownHooks.some((own) => own.at === at));
   };
-  // A changed core.hooksPath can leave a managed hook in the working tree.
-  // This exception only allows removal, outside the guarded directories and
-  // through no links. It cannot authorize restoration of adopted content.
-  const isFormerHook = (candidate: string): boolean => {
-    const absolute = path.resolve(root, candidate);
-    if (
-      manifest.adopted !== null ||
-      path.basename(absolute) !== 'pre-commit' ||
-      !isWithin(realRoot, absolute) ||
-      guarded.some((dir) => isWithin(dir, absolute)) ||
-      resolveThroughLinks(absolute) !== absolute
-    ) {
-      return false;
-    }
-    try {
-      return (
-        lstatSync(absolute).isFile() && readIfExists(absolute)?.includes(MANAGED_HOOK_MARKER) === true
-      );
-    } catch {
-      return false;
-    }
-  };
   for (const file of manifest.files) {
     const own = ownHookFor(file.path);
-    if (file.kind === 'hook' && (own !== null || isFormerHook(file.path))) {
+    if (own !== null && file.kind === 'hook') {
       continue;
     }
     if (file.kind !== 'hook' && atOwnHook(file.path)) {
@@ -2229,9 +2214,12 @@ export function revertInit(options: InitOptions): RevertResult {
         reason: 'manifest-hook-path-not-hook',
         guidance:
           `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} as the hook, but it is not a hook ` +
-          'path init computes for this repository, so nothing was written or removed. If ' +
-          'core.hooksPath has changed since init, set it back and re-run; otherwise repair or ' +
-          'delete the manifest by hand.',
+          `path init computes for this repository (that is ${relative(location.hookPath)} now), ` +
+          'so nothing was written or removed. core.hooksPath, or the husky setup, may have ' +
+          'changed since init. If so, there are two ways out: set it back to where init wrote ' +
+          `the hook and re-run --revert, or check that ${file.path} is the hook init wrote and ` +
+          `delete it and ${MANIFEST_RELATIVE_PATH} by hand. Otherwise repair or delete the ` +
+          'manifest by hand.',
       });
       continue;
     }

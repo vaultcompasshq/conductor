@@ -3895,6 +3895,10 @@ describe('a crafted manifest cannot escape the repository', () => {
 
     expect(result.ok).toBe(false);
     expect(result.conflicts.map((c) => c.reason)).toContain('manifest-path-outside-repository');
+    const guidance = result.conflicts.find((c) => c.reason === 'manifest-path-outside-repository')?.guidance;
+    expect(guidance).toContain('sits outside this repository (a link there pointing into it)');
+    expect(guidance).not.toContain('resolves outside');
+    expect(guidance).not.toContain('committed');
     expect(result.actions).toEqual([]);
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
@@ -4275,60 +4279,78 @@ describe('a manifest cannot reach into the git directory', () => {
     expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
   });
 
-  it('plans and removes the managed hook from the former core.hooksPath on revert', () => {
+  // Issue 236 is not fixed: a hook entry left behind by a core.hooksPath
+  // changed since init is refused, and the guidance says how to get out. A
+  // manifest is forgeable by anyone who can write the checkout, so a marked
+  // pre-commit file elsewhere in the working tree is never taken for init's.
+  it('refuses a hook entry at the former core.hooksPath even with --force, and the guidance names core.hooksPath (issue 236)', () => {
     const repo = gitRepo();
     const oldHook = path.join(repo, 'hooks-a', 'pre-commit');
-    const newHook = path.join(repo, 'hooks-b', 'pre-commit');
     execFileSync('git', ['config', 'core.hooksPath', 'hooks-a'], { cwd: repo });
     expect(init(repo).ok).toBe(true);
+    const before = readFileSync(oldHook, 'utf8');
+    expect(before).toContain(MANAGED_HOOK_MARKER);
     execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: repo });
-    mkdirSync(path.dirname(newHook));
-    writeFileSync(newHook, '#!/bin/sh\necho another hook\n');
 
-    const dry = revertInit({ cwd: repo, pathValue: '', dryRun: true });
-    expect(dry.ok).toBe(true);
-    expect(dry.actions).toContainEqual({ kind: 'remove', path: 'hooks-a/pre-commit', detail: 'removed' });
-    expect(existsSync(oldHook)).toBe(true);
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
 
-    const result = revertInit({ cwd: repo, pathValue: '' });
-    expect(result.ok).toBe(true);
-    expect(result.actions).toEqual(dry.actions);
-    expect(existsSync(oldHook)).toBe(false);
-    expect(readFileSync(newHook, 'utf8')).toBe('#!/bin/sh\necho another hook\n');
-    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
-    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(false);
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    const guidance = result.conflicts[0]?.guidance ?? '';
+    expect(guidance).toContain('core.hooksPath');
+    expect(guidance).toContain('hooks-b/pre-commit');
+    expect(guidance).toContain('set it back to where init wrote the hook and re-run --revert');
+    expect(guidance).toContain(`delete it and ${MANIFEST_RELATIVE_PATH} by hand`);
+    expect(result.actions).toEqual([]);
+    expect(readFileSync(oldHook, 'utf8')).toBe(before);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(true);
   });
 
-  it.each(['no managed marker', 'inside .git', 'linked path', 'adopted content'])(
-    'refuses revert after core.hooksPath changes with %s, even with --force',
-    (condition) => {
-      const repo = gitRepo();
-      const formerDir = condition === 'inside .git' ? '.git/hooks' : 'hooks-a';
-      const oldHook = path.join(repo, formerDir, 'pre-commit');
-      execFileSync('git', ['config', 'core.hooksPath', formerDir], { cwd: repo });
-      if (condition === 'adopted content') {
-        mkdirSync(path.dirname(oldHook));
-        writeFileSync(oldHook, `#!/bin/sh\n# ${DEP_GUARD_HOOK_MARKER}\ndep-guard scan --staged\n`);
-      }
-      expect(init(repo, { adopt: condition === 'adopted content' }).ok).toBe(true);
-      if (condition === 'no managed marker') {
-        writeFileSync(oldHook, '#!/bin/sh\necho another hook\n');
-      }
-      if (condition === 'linked path') {
-        const moved = path.join(repo, 'moved-hook');
-        renameSync(oldHook, moved);
-        symlinkSync(moved, oldHook);
-      }
-      execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: repo });
+  it('refuses a hook entry naming a tracked githooks/pre-commit that carries the marker, even with --force', () => {
+    const repo = gitRepo();
+    const tracked = path.join(repo, 'githooks', 'pre-commit');
+    const content = `#!/bin/sh\n# ${MANAGED_HOOK_MARKER}\necho team hook\n`;
+    mkdirSync(path.dirname(tracked));
+    writeFileSync(tracked, content);
+    execFileSync('git', ['add', 'githooks/pre-commit'], { cwd: repo });
+    execFileSync('git', ['commit', '--quiet', '-m', 'team hook'], { cwd: repo });
+    writeManifest(repo, {
+      version: 1,
+      files: [{ path: 'githooks/pre-commit', sha256: digest(content), kind: 'hook' }],
+      adopted: null,
+    });
 
-      const result = revertInit({ cwd: repo, pathValue: '', force: true });
-      expect(result.ok).toBe(false);
-      expect(result.conflicts.map((c) => c.reason)).toContain('manifest-hook-path-not-hook');
-      expect(result.actions).toEqual([]);
-      expect(existsSync(oldHook)).toBe(true);
-      expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
-    }
-  );
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expect(result.actions).toEqual([]);
+    expect(readFileSync(tracked, 'utf8')).toBe(content);
+  });
+
+  it("refuses a hook entry naming a nested repository's .git/hooks/pre-commit that carries the marker, even with --force", () => {
+    const repo = gitRepo();
+    const sub = path.join(repo, 'sub');
+    mkdirSync(sub);
+    execFileSync('git', ['init', '--quiet', '-b', 'main'], { cwd: sub });
+    const nested = path.join(sub, '.git', 'hooks', 'pre-commit');
+    const content = `#!/bin/sh\n# ${MANAGED_HOOK_MARKER}\necho nested hook\n`;
+    mkdirSync(path.dirname(nested), { recursive: true });
+    writeFileSync(nested, content);
+    writeManifest(repo, {
+      version: 1,
+      files: [{ path: 'sub/.git/hooks/pre-commit', sha256: digest('something else\n'), kind: 'hook' }],
+      adopted: null,
+    });
+
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expect(result.actions).toEqual([]);
+    expect(readFileSync(nested, 'utf8')).toBe(content);
+  });
 
   it('refuses a files entry at the .git file of a linked worktree, and the file survives', () => {
     const repo = gitRepo();
