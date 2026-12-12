@@ -3790,7 +3790,7 @@ tests/init.test.ts ("cleans up on a second revert with --force").
 
 ## The manifest is untrusted input: every path it names is contained to the repository
 
-`.guardrails/manifest.json` is committed to the repository, so a person
+`.guardrails/manifest.json` can be committed to the repository, so a person
 who can land a commit can put any path in it. It is untrusted input, and
 both revert and apply treat it that way: every `files[].path` and the
 `adopted.path` is contained to the repository before anything is written
@@ -3842,12 +3842,98 @@ with no symlink anywhere, tests/init.test.ts ("still reverts an ordinary in-repo
 non-symlink escape tests red, and reverting the component scan to the
 `existsSync` ancestor walk turns the symlink tests red.
 
+CONTAINMENT TO THE ROOT IS NOT ENOUGH, because the git directory is inside
+the root. A manifest naming `.git/HEAD` with its known digest made revert
+delete it without `--force`, and one with a hook entry that does not exist
+and `adopted.path` at a `.git/hooks` name made revert write that content as
+an executable hook, which git then ran on the next commit. So revert
+(src/init.ts#revertInit) checks more before acting on anything, and refuses
+the whole operation on any of these:
+
+- The manifest it reads must resolve, through `realpathSync.native`, to
+  exactly `.guardrails/manifest.json` under the real root
+  (`manifest-not-at-its-path`). On a case-insensitive file system a
+  committed `.Guardrails/manifest.json` is otherwise read through the
+  lower-case path, and a `.guardrails` link to a tracked directory likewise.
+- A manifest git tracks, in the index or in HEAD under a case-insensitive
+  pathspec, is refused as `manifest-tracked` (src/init.ts#manifestTracked):
+  init ignores `.guardrails/`, so a tracked one came from a commit. A git
+  that cannot answer counts as tracked; the one HEAD with nothing in it is
+  an unborn branch, recognised explicitly.
+- A `kind: hook` entry, and `adopted.path`, must resolve to one of the two
+  paths init computes for its own hook (src/init.ts#hookLocationFor, the
+  function that decides where `--hook` writes, honouring `core.hooksPath`
+  and husky): the hook path `--hook` writes now, or `pre-commit` in the
+  hooks directory git runs, which is where `--hook` wrote before husky was
+  declared (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`).
+- An entry that is not a `kind: hook` entry and resolves to one of those
+  two own-hook paths is refused as `manifest-entry-at-hook-path`: only a
+  hook entry, under the marker rule below, may remove a hook. This matters
+  where the hooks directory is not guarded, as with husky 9's
+  `.husky/pre-commit` or a `core.hooksPath` of `.`.
+- Any other entry that resolves inside the git directory, the common git
+  directory, the hooks directory (unless that is the root itself, from a
+  `core.hooksPath` of `.`) or a root `.git` file is refused as
+  `manifest-path-in-git-directory`.
+
+Then two rules while acting. A recorded hook is removed only when it
+carries the marker init writes into every hook. One without it is a hook
+another tool wrote there since (lefthook, the pre-commit framework): it is
+left alone and reported as a skip, with or without `--force`, nothing is
+restored over it, and the rest of the revert goes on, so knowing the digest
+of somebody's own hook is not enough to delete it and a user whose hook was
+replaced is not stranded. And adopted content is written only to the
+computed hook path, never to the path the manifest spells, and only when
+nothing is at that path at that moment; otherwise revert reports
+`adopted-restore-blocked` and keeps the manifest with the adopted content
+AND every recorded `kind: hook` entry, which is what lets a re-run, once the
+blocking file is moved aside, find the hook gone and restore. Without the
+entries the kept manifest had no hook to find gone, and the re-run restored
+nothing and said nothing. Pinned by
+tests/init.test.ts ("keeps the hook entry, and restores the adopted hook once the blocking file is moved aside")
+and tests/init.test.ts ("reports blocked again and changes nothing on a re-run before the file is moved"). Recorded paths are resolved against the
+repository root, not the directory revert was run from.
+
+NOT CLOSED: an UNTRACKED forged manifest, one placed in `.guardrails/` by
+something other than a commit, can still have its adopted content written
+as the executable hook when the own-hook path is empty, as it is in a fresh
+`.git/hooks` or in `.husky/_` after a clean. Its hook entry names the own
+hook path, which reads as gone, and its `adopted.path` names the same path.
+Every check above passes, because such a manifest is indistinguishable from
+the one a real `init --hook --adopt` leaves after the hook was deleted by
+hand. Closing it would need an authenticated manifest, one revert can tell
+init wrote; nothing here does that. The commit route, the one a clone
+delivers, is closed by the tracked and exact-path checks.
+
+Pinned by
+tests/init.test.ts ("refuses a committed manifest outright, and writes no hook"),
+tests/init.test.ts ("refuses an untracked manifest whose adopted.path is another hook in .git/hooks"),
+tests/init.test.ts ("refuses a files entry at .git/HEAD whose digest matches, and HEAD survives"),
+tests/init.test.ts ("refuses a hook entry at a missing path outside the git directory, and writes nothing"),
+tests/init.test.ts ("never deletes or overwrites a hook without the managed marker, even when its digest is recorded"),
+tests/init.test.ts ("refuses a files entry at the .git file of a linked worktree, and the file survives"),
+tests/init.test.ts ("refuses a policy entry at the hook path when core.hooksPath is the root, and removes nothing"),
+tests/init.test.ts ("refuses a policy entry at the husky tracked hook, and removes nothing"),
+tests/init.test.ts ("leaves a hook another tool wrote over the one init wrote, and reverts the rest"),
+and, for legitimate reverts that must keep working,
+tests/init.test.ts ("still removes the recorded hook after husky is declared in package.json since init"),
+tests/init.test.ts ("still reverts with core.hooksPath set to the repository root") and
+tests/init.test.ts ("still adopts a gate hook with --hook and restores it on revert").
+The case-variant manifest is pinned by a test that runs only where the
+temporary file system folds case and is skipped, saying so in its title,
+where it does not.
+
 THE MANIFEST'S OWN PATH IS CONTAINED TOO, on init and on revert, before
 anything is written: a symlinked `.guardrails` directory or `manifest.json`
 pointing out of the checkout is the `manifest-path-outside-repository`
 conflict, and the manifest is written without following a link at its own
-path (`applyInit`, `revertInit` and `writeManifestFile` in src/init.ts). A
-link that stays inside the repository still works. Pinned by
+path (`applyInit`, `revertInit` and `writeManifestFile` in src/init.ts). On
+init a link that stays inside the repository still works; revert refuses
+it as `manifest-not-at-its-path`, since what it reads is then not
+`.guardrails/manifest.json` itself (pinned by a test in tests/init.test.ts
+that is skipped, saying so in its title, where symbolic links cannot be
+made). A link pointing out of the checkout gets the containment answer on
+revert too, which runs first. Pinned by
 tests/init.test.ts ("refuses a symlinked manifest file, writes nothing, and
 leaves the target alone"), tests/init.test.ts ("refuses a symlinked
 .guardrails directory, and creates nothing behind it") and
