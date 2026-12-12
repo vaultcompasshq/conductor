@@ -84,7 +84,8 @@ export function truncateReport(reportText, limit = COMMENT_LIMIT) {
 
 // THE HEAD BLOCK of a text report, as src/output-text.ts writes it
 // (headerLines): the version, the verdict token, the run-level fixed lines,
-// one line per gate, then the named findings. The shapes below are the ones
+// one line per gate, then the named findings, then the pointer line on a
+// trust-base run and the nothing-scanned lines (renderText). The shapes below are the ones
 // the gates step in action.yml checks before it copies the same lines to the
 // step summary; tests feed what the renderer prints through both.
 //
@@ -110,8 +111,25 @@ const NO_POLICY_LINE =
 const POLICY_REMOVED_LINE =
   /^policy-removed: this pull request deletes \.guardrails\.yaml; once merged, nothing is enforced on the base branch and every pull-request run is refused until a policy is back on it$/;
 // Gates that ran clean and scanned nothing, and why: fixed words and a count.
+// NOT in the run-level slot: these are the LAST lines of the head block,
+// after the findings and after the pointer line, because a reader of 1.1.0 or
+// earlier stops at the first head-block line it does not know, and only
+// there does that cost it nothing (see headBlock).
 const NOTHING_SCANNED_LINE =
   /^nothing-scanned: (?:nothing is staged, so [0-9]+ gate\(s\) run on the staged set had nothing to scan|[0-9]+ gate\(s\) reported 0 files scanned)$/;
+// The pointer line on a run that read its rules from a trust base
+// (src/output-text.ts#controlChangesPointer). Never copied here; it is
+// matched only so the nothing-scanned lines under it can be reached.
+const POINTER_NUMBER = '[1-9][0-9]{0,6}';
+const POINTER_LINE = new RegExp(
+  `^control-changes: count at report line ${POINTER_NUMBER}; ` +
+    `(?:0 proposed|${POINTER_NUMBER} proposed, at report lines ${POINTER_NUMBER} to ${POINTER_NUMBER}); ` +
+    `verdict at report line ${POINTER_NUMBER}$`
+);
+const NOTHING_SCANNED_MAX = 2;
+// The line conductor prints directly under the head block on every report
+// that has gate lines. The nothing-scanned lines are believed only above it.
+const REPORT_COUNT_LINE = /^conductor run: [0-9]+ gate\(s\), [0-9]+ finding\(s\)$/;
 const RUN_LEVEL_LINE = new RegExp(
   '^(?:present-on-base: [0-9]+ reported, not blocking' +
     '|intent-spec: (?:none chosen, two or more specs matched the branch equally' +
@@ -122,8 +140,7 @@ const RUN_LEVEL_LINE = new RegExp(
     '|new in this pull request: [0-9]+ \\(vulnerabilities gate; [0-9]+ already on the base\\)' +
     `|${PROPOSAL_LINE.source.slice(1, -1)}` +
     `|${NO_POLICY_LINE.source.slice(1, -1)}` +
-    `|${POLICY_REMOVED_LINE.source.slice(1, -1)}` +
-    `|${NOTHING_SCANNED_LINE.source.slice(1, -1)})$`
+    `|${POLICY_REMOVED_LINE.source.slice(1, -1)})$`
 );
 const GATE_REASON =
   'binary-missing|configured-command-missing|spawn-failed|gate-error|unparseable-output|preparation-failed' +
@@ -182,9 +199,12 @@ export function headBlock(reportText) {
   }
   const head = { token: token[1], runLevel: [], gates: [], findings: [] };
   let named = 0;
+  // The first line the loop below did not take.
+  let next = lines.length;
   for (let i = 2; i < lines.length && i < HEAD_LINES_MAX; i += 1) {
     const line = lines[i];
     if (line.length > HEAD_LINE_MAX) {
+      next = HEAD_LINES_MAX;
       break;
     }
     if (head.findings.length > 0) {
@@ -199,6 +219,9 @@ export function headBlock(reportText) {
       }
       if (MORE_LINE.test(line)) {
         head.findings.push(line);
+        next = i + 1;
+      } else {
+        next = i;
       }
       break;
     }
@@ -210,9 +233,30 @@ export function headBlock(reportText) {
       head.findings.push(line);
     } else if (NONE_BLOCKING_LINE.test(line)) {
       head.findings.push(line);
+      next = i + 1;
       break;
     } else {
+      next = i;
       break;
+    }
+  }
+  // THE NOTHING-SCANNED LINES, last in the head block: directly after the
+  // pointer line when there is one, otherwise directly after the findings
+  // (or the gate lines). Only on a report with gate lines, at most two, only
+  // when the report's count line is directly under them, and shown with the
+  // other run-level lines. A line of that shape anywhere else in the report
+  // (between two gate rows, in a gate's own output) is never read.
+  if (head.gates.length > 0) {
+    if (next < HEAD_LINES_MAX && POINTER_LINE.test(lines[next] ?? '')) {
+      next += 1;
+    }
+    const pending = [];
+    while (pending.length < NOTHING_SCANNED_MAX && next < HEAD_LINES_MAX && NOTHING_SCANNED_LINE.test(lines[next] ?? '')) {
+      pending.push(lines[next]);
+      next += 1;
+    }
+    if (pending.length > 0 && next < HEAD_LINES_MAX && REPORT_COUNT_LINE.test(lines[next] ?? '')) {
+      head.runLevel.push(...pending);
     }
   }
   return head;

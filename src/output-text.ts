@@ -1309,12 +1309,21 @@ export const PROPOSAL_FINDINGS_HEADING = 'would block once the policy is on the 
 export const FINDINGS_HEADINGS = ['findings', PROPOSAL_FINDINGS_HEADING] as const;
 
 /**
- * The run-level lines for gates that ran clean and scanned nothing
+ * The lines about the run for gates that ran clean and scanned nothing
  * (`GateOutcome.nothingScanned`): one fixed sentence per reason, with the
- * number of gates it is true of. They say WHY the gate lines under them end
+ * number of gates it is true of. They say WHY the gate lines above them end
  * in "checked nothing", and they name no file, ref or branch, so the Action
- * and the comment poster copy them like any other run-level line. Empty on
- * every other run.
+ * and the comment poster copy them. Empty on every other run.
+ *
+ * NOT IN THE RUN-LEVEL SLOT: renderText prints them LAST in the head block,
+ * after the named findings and after the pointer line when there is one.
+ * The head-block readers of the Action at 1.1.0 and earlier (the gates step
+ * and scripts/lib/pr-comment.mjs) stop at the first line they do not know,
+ * and a workflow can pin such an Action while installing this conductor.
+ * Above the gate lines that cost them the gate rows and the findings; above
+ * the pointer line it cost them the control changes. Last, it costs them
+ * nothing: they stop where they would have stopped anyway, at the line
+ * after the head block.
  */
 export function nothingScannedLines(result: RunResult): string[] {
   const count = (reason: NonNullable<GateOutcome['nothingScanned']>): number =>
@@ -1344,7 +1353,7 @@ export function nothingScannedLines(result: RunResult): string[] {
  * Action never passes --adoption-proposal, so it never sees a proposal, and
  * a refused run has neither of the two older lines. The policy-removed line
  * is on an ordinary run, so it goes below them. The nothing-scanned lines
- * (`nothingScannedLines`) are last.
+ * are not here: they close the head block (`nothingScannedLines`).
  */
 export function runLevelLines(result: RunResult): string[] {
   const reported = presentOnBaseReported(result);
@@ -1373,8 +1382,6 @@ export function runLevelLines(result: RunResult): string[] {
           `new in this pull request: ${sum((c) => c.introduced)} (vulnerabilities gate; ` +
             `${sum((c) => c.presentOnBase)} already on the base)`,
         ]),
-    // Last, so every older line keeps its position.
-    ...nothingScannedLines(result),
   ];
 }
 
@@ -2059,6 +2066,15 @@ export interface TextOptions {
    * that did not block, never about a gate that did not run.
    */
   advisory?: boolean;
+
+  /**
+   * Never print the one-line nothing-staged form (`nothingStagedLine`): the
+   * --text-report copy, which is a file somebody reads for the full answer,
+   * gets the full report with its verdict token on a run with nothing
+   * staged, with or without --verbose. Has no effect on the one-line clean
+   * summary, which the --text-report copy keeps as before.
+   */
+  fullWhenNothingStaged?: boolean;
 }
 
 /**
@@ -2399,6 +2415,64 @@ function summaryLine(result: RunResult): string {
 }
 
 /**
+ * A `--staged` run with nothing staged and nothing else to say: every gate
+ * that ran is dep-guard or vault-guard, clean, with no finding and no note
+ * but the nothing-scanned one, on an empty staged set. This is what a hook
+ * prints on `git commit --amend` or `--allow-empty`, where the full report
+ * is fifteen lines about nothing. Any other fact (a finding, a gate's own
+ * note, a skipped, left-out or tree-unchanged gate, a trust base, a gate
+ * that could not run, a placeholder skip, an unfinished lookup) keeps the
+ * full report. The verdict token stays nothing-checked; this only chooses
+ * how much of the report a terminal sees.
+ */
+function nothingStagedOnly(result: RunResult): boolean {
+  return (
+    result.exitCode === 0 &&
+    result.trustBase === null &&
+    result.gates.length > 0 &&
+    result.skipped.length === 0 &&
+    result.excluded.length === 0 &&
+    result.treeUnchanged.length === 0 &&
+    result.findings.length === 0 &&
+    result.gates.every(
+      (gate) =>
+        gate.couldNotRun === null &&
+        (gate.exitCode ?? 0) === 0 &&
+        gate.nothingScanned === 'staged-set-empty' &&
+        gate.findings.length === 0 &&
+        gate.diagnostics.every((diagnostic) => diagnostic.code === 'conductor/nothing-scanned') &&
+        gate.run.diagnostics.length === 0 &&
+        gate.intent === undefined &&
+        placeholderSkips(gate) === null &&
+        deadlineCoverage(gate) === null
+    )
+  );
+}
+
+/**
+ * The whole report of a `--staged` run with nothing staged, on one line
+ * (`nothingStagedOnly`). It never opens "clean": nothing was checked, and
+ * the line says so first.
+ */
+function nothingStagedLine(result: RunResult): string {
+  const ran = result.gates.map((gate) => `${gate.role} (${gate.product})`).join(', ');
+  const parts = [`conductor: nothing staged, so nothing was scanned. ${result.gates.length} gate(s) ran: ${ran}.`];
+  if (result.deferred.length > 0) {
+    const names = result.deferred
+      .map((gate) => `${gate.role} (${gate.product}) from stage ${gate.stage}`)
+      .join(', ');
+    parts.push(`Deferred to a later stage: ${names}.`);
+  }
+  const disabled = result.disabled ?? [];
+  if (disabled.length > 0) {
+    const names = disabled.map((gate) => `${gate.role} (${gate.product})`).join(', ');
+    parts.push(`Disabled (enabled: false in .guardrails.yaml): ${names}.`);
+  }
+  parts.push('Exit 0. Re-run with --verbose for the full report.');
+  return parts.join(' ');
+}
+
+/**
  * The version line, as the first line of every report that carries one.
  *
  * One function rather than one literal at each of the two call sites below:
@@ -2414,13 +2488,15 @@ function versionLine(version: string | undefined): string[] {
  * (the first line without a version), then the run-level fixed lines, then
  * one line per gate, then the named findings, then the pointer line
  * renderText adds on a run that read rules from a trust base
- * (controlChangesPointer). Contiguous, in that order. A
+ * (controlChangesPointer), then the nothing-scanned lines renderText adds
+ * (nothingScannedLines). Contiguous, in that order. A
  * reader of the report (the Action, the comment poster) takes lines from the
  * third on for as long as each matches and stops at the first that does not.
  * Down to the last per-gate line every line is a closed shape: no text from
  * a gate or a pull request sits there. The named findings under them do
  * carry such text, each field escaped and capped by summaryField, each line
- * starting with a fixed word. The pointer line is a closed shape again.
+ * starting with a fixed word. The pointer line and the nothing-scanned
+ * lines are closed shapes again.
  * The closing verdict sentence is a separate thing and stays where it was.
  */
 function headerLines(result: RunResult, options: TextOptions): string[] {
@@ -2470,6 +2546,11 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
 
   if (refusal.length === 0 && !options.verbose && isFullyClean(result)) {
     return finishReport([summaryLine(result), ...preview]);
+  }
+
+  // Nothing staged and nothing else to say: one line, as on a clean run.
+  if (refusal.length === 0 && !options.verbose && options.fullWhenNothingStaged !== true && nothingStagedOnly(result)) {
+    return finishReport([nothingStagedLine(result), ...preview]);
   }
 
   // Counted over EVERY gate, unenforced ones included, and deliberately not
@@ -2548,13 +2629,19 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
 
   lines.push('', verdict(result, Boolean(options.advisory)));
 
-  // THE POINTER LINE, last in the head block: where the count line, the
-  // proposed lines and the verdict sentence are in the finished report. A
-  // report line number is the head block's length, the pointer line itself,
-  // and the index under them, counted from 1. The verdict sentence is the
-  // last entry of `lines`; the preview, when there is one, follows it.
+  // THE POINTER LINE, last in the head block but for the nothing-scanned
+  // lines: where the count line, the proposed lines and the verdict sentence
+  // are in the finished report. A report line number is the head block's
+  // length, the pointer line itself, the nothing-scanned lines, and the
+  // index under them, counted from 1. The verdict sentence is the last entry
+  // of `lines`; the preview, when there is one, follows it.
+  //
+  // THE NOTHING-SCANNED LINES close the head block, after the pointer: the
+  // one position an Action of 1.1.0 or earlier reads past without losing a
+  // line it copies (nothingScannedLines says why).
+  const nothing = nothingScannedLines(result);
   const pointers = trust.countAt === null ? 0 : 1;
-  const lineNumber = (index: number): number => head.length + pointers + index + 1;
+  const lineNumber = (index: number): number => head.length + pointers + nothing.length + index + 1;
   return finishReport([
     ...head,
     ...(trust.countAt === null
@@ -2567,6 +2654,7 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
             lineNumber(lines.length - 1)
           ),
         ]),
+    ...nothing,
     ...lines,
     ...preview,
   ]);

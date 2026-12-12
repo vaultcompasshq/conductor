@@ -439,3 +439,14 @@ The per-repository counts and the pair table are the tool's output, not
 hand-written; names that tripped the public-hygiene check were dropped and
 only their count is kept. tests/intent-spec.test.ts replays the pairs, so a
 later change to the rule shows its diff against real names.
+
+## The Action's head-block readers as v1.1.0 shipped them
+
+`action-v1.1.0/gates-step.sh` is the `run` script of the step with id
+`gates` in `action.yml` at the `v1.1.0` tag, taken out of the YAML
+unchanged, and `action-v1.1.0/pr-comment.mjs` is
+`scripts/lib/pr-comment.mjs` at the same tag, unchanged. Not a gate's
+output: conductor's own released code, kept because a workflow can pin the
+Action at 1.1.0 while installing a newer conductor, and only the released
+bytes show what that Action does with a newer report.
+tests/nothing-scanned.test.ts feeds real reports through both.

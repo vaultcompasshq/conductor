@@ -5,10 +5,20 @@
 //
 // Real git repositories and real subprocesses: the gates are stubs that print
 // each gate's own JSON shape, and the staged set is whatever git says it is.
+//
+// WHERE THE LINE SITS. The nothing-scanned lines close the head block: after
+// the gate lines, after the named findings, and after the pointer line on a
+// trust-base run. A workflow can pin the Action at 1.1.0 and still install a
+// newer conductor, and that Action's two head-block readers (the gates step
+// and scripts/lib/pr-comment.mjs, copied unchanged from the v1.1.0 tag into
+// tests/fixtures/action-v1.1.0/) stop at the first line they do not know.
+// Anywhere higher costs them the gate rows, the findings or the control
+// changes; last, it costs them nothing. The tests below feed real reports
+// through those copies.
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +37,7 @@ import {
 import { POLICY_FILE_NAME, type GatePolicy, parsePolicy } from '../src/policy.js';
 import { RULE_IDS } from '../src/rule-ids.js';
 import { type RunResult, runAll } from '../src/run.js';
+import { childEnv, shimGit } from './helpers/child-env.js';
 import { CLEAN_DEP_GUARD, CLEAN_VAULT_GUARD, stubGate } from './helpers/stub-gate.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,6 +116,50 @@ describe('whether anything is staged', () => {
     const repo = repoWithNothingStaged();
     execFileSync('git', ['rm', '--quiet', '--cached', 'app.js'], { cwd: repo });
     expect(stagedSetEmpty(repo)).toBe(false);
+  });
+
+  it('counts a staged submodule bump, even when a committed .gitmodules says ignore = all', () => {
+    const repo = repoWithNothingStaged();
+    const git = (...args: string[]): string =>
+      execFileSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=test', ...args], {
+        cwd: repo,
+        encoding: 'utf8',
+      }).trim();
+    const first = git('rev-parse', 'HEAD');
+    writeFileSync(path.join(repo, '.gitmodules'), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n');
+    git('add', '.gitmodules');
+    git('update-index', '--add', '--cacheinfo', `160000,${first},sub`);
+    git('commit', '--quiet', '-m', 'add a submodule its .gitmodules ignores');
+    expect(stagedSetEmpty(repo)).toBe(true);
+    // The bump: the gitlink now names another commit. A plain
+    // "git diff --cached --quiet" honours ignore = all and calls this nothing.
+    git('update-index', '--cacheinfo', `160000,${git('rev-parse', 'HEAD')},sub`);
+    expect(execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: repo, encoding: 'utf8' })).toBe('');
+    expect(stagedSetEmpty(repo)).toBe(false);
+  });
+
+  it('reads the index the commit is made from, a temporary one included, as git commit -a hands a hook', () => {
+    const repo = repoWithNothingStaged();
+    // What "git commit -a" does: a copy of the index with the tracked changes
+    // added, named by GIT_INDEX_FILE for the hook. The real index is untouched.
+    writeFileSync(path.join(repo, 'app.js'), 'console.log(3);\n');
+    const temporary = path.join(tempDir(), 'index');
+    copyFileSync(path.join(repo, '.git', 'index'), temporary);
+    execFileSync('git', ['add', '-u'], { cwd: repo, env: { ...process.env, GIT_INDEX_FILE: temporary } });
+    expect(stagedSetEmpty(repo)).toBe(true);
+    const saved = process.env.GIT_INDEX_FILE;
+    process.env.GIT_INDEX_FILE = temporary;
+    try {
+      expect(stagedSetEmpty(repo)).toBe(false);
+      const outcome = runGate(DEPENDENCIES, { repoRoot: repo, staged: true, pathValue: stubs(0) });
+      expect(outcome.nothingScanned).toBeUndefined();
+    } finally {
+      if (saved === undefined) {
+        delete process.env.GIT_INDEX_FILE;
+      } else {
+        process.env.GIT_INDEX_FILE = saved;
+      }
+    }
   });
 });
 
@@ -203,8 +258,22 @@ describe('a gate that ran clean and scanned nothing', () => {
     }
   });
 
-  it('registers the note as a diagnostic, which never counts toward the exit code', () => {
+  it('registers the note as a diagnostic, and the run exits as if it were not there', () => {
     expect(RULE_IDS).toContainEqual({ id: 'conductor/nothing-scanned', class: 'diagnostic' });
+    const repoRoot = repoWithNothingStaged();
+    // Both gates marked: exit 0, not 1 or 2.
+    const quiet = runAll(TWO_GATES, { repoRoot, staged: true, pathValue: stubs(0) });
+    expect(quiet.gates.map((gate) => gate.nothingScanned)).toEqual(['staged-set-empty', 'staged-set-empty']);
+    expect(quiet.exitCode).toBe(0);
+    // A sibling that blocks still gives exit 1, the note beside it changes nothing.
+    const bin = stubs(0);
+    stubGate(bin, 'dep-guard', {
+      stdout: readFileSync(path.join(FIXTURES, 'dep-guard-0.2.0-blocking.json'), 'utf8'),
+      exit: 1,
+    });
+    const blocked = runAll(TWO_GATES, { repoRoot, staged: true, pathValue: bin });
+    expect(blocked.gates.map((gate) => gate.nothingScanned)).toEqual([undefined, 'staged-set-empty']);
+    expect(blocked.exitCode).toBe(1);
   });
 });
 
@@ -219,15 +288,17 @@ describe('the report of a run that scanned nothing', () => {
     expect(oneStagedRun().exitCode).toBe(0);
   });
 
-  it('prints the full report, not the one clean line, and says why on the third line', () => {
+  it('prints the full report under --verbose, and says why on the last line of the head block', () => {
     const run = emptyStagedRun();
-    const lines = renderText(run, { version: '9.9.9' }).trimEnd().split('\n');
-    expect(lines.slice(0, 5)).toEqual([
+    const lines = renderText(run, { version: '9.9.9', verbose: true }).trimEnd().split('\n');
+    // The exact order, which an Action of 1.1.0 depends on: see the top of this file.
+    expect(lines.slice(0, 6)).toEqual([
       'conductor 9.9.9',
       'verdict-token: nothing-checked',
-      'nothing-scanned: nothing is staged, so 2 gate(s) run on the staged set had nothing to scan',
       'gate dependencies (dep-guard 9.9.9): ran, exit 0, 0 blocking, checked nothing',
       'gate secrets (vault-guard 9.9.9): ran, exit 0, 0 blocking, checked nothing',
+      'nothing-scanned: nothing is staged, so 2 gate(s) run on the staged set had nothing to scan',
+      'conductor run: 2 gate(s), 0 finding(s)',
     ]);
     expect(lines).toContain(
       '  ! conductor/nothing-scanned: nothing is staged, so dep-guard --staged had nothing to scan; ' +
@@ -238,6 +309,24 @@ describe('the report of a run that scanned nothing', () => {
         'secrets ran with --staged and nothing is staged.'
     );
     expect(lines.join('\n')).not.toMatch(/clean, nothing blocked|every enabled gate ran and none blocked/);
+  });
+
+  it('prints one line without --verbose when nothing is staged and there is nothing else to say', () => {
+    const run = emptyStagedRun();
+    expect(renderText(run, { version: '9.9.9' })).toBe(
+      'conductor: nothing staged, so nothing was scanned. 2 gate(s) ran: dependencies (dep-guard), ' +
+        'secrets (vault-guard). Exit 0. Re-run with --verbose for the full report.\n'
+    );
+    // The token is unchanged, and the --text-report copy is the full report.
+    expect(verdictToken(run, false)).toBe('nothing-checked');
+    expect(renderText(run, { version: '9.9.9', fullWhenNothingStaged: true }).split('\n')[1]).toBe(
+      'verdict-token: nothing-checked'
+    );
+  });
+
+  it('keeps the full report when anything else is to be said, such as a gate that scanned 0 files on a run that staged something', () => {
+    const run = runAll(TWO_GATES, { repoRoot: repoWithOneStaged(), staged: true, pathValue: stubs(0) });
+    expect(renderText(run, { version: '9.9.9' }).split('\n')[1]).toBe('verdict-token: pass');
   });
 
   it('still prints the one clean line when something was staged and scanned', () => {
@@ -309,7 +398,8 @@ describe('the report of a run that scanned nothing', () => {
     };
     const run = emptyStagedRun();
     const head = headBlock(renderText(run, { version: '9.9.9', verbose: true }));
-    expect(head?.runLevel).toEqual(runLevelLines(run));
+    expect(runLevelLines(run)).toEqual([]);
+    expect(head?.runLevel).toEqual(nothingScannedLines(run));
     expect(head?.runLevel).toEqual([
       'nothing-scanned: nothing is staged, so 2 gate(s) run on the staged set had nothing to scan',
     ]);
@@ -326,7 +416,7 @@ describe('action.yml: the step summary of a run that scanned nothing', () => {
   const gatesScript = action.runs.steps.find((candidate) => candidate.id === 'gates')?.run ?? '';
 
   /** Runs the gates step for real against a conductor shim that writes this text report. */
-  function summaryFor(body: string): { status: number; summary: string; output: string } {
+  function summaryFor(body: string, script = gatesScript): { status: number; summary: string; output: string } {
     const dir = tempDir();
     const bin = path.join(dir, 'bin');
     mkdirSync(bin, { recursive: true });
@@ -355,7 +445,7 @@ describe('action.yml: the step summary of a run that scanned nothing', () => {
     const summary = path.join(dir, 'summary.md');
     writeFileSync(githubOutput, '');
     writeFileSync(summary, '');
-    const result = spawnSync('bash', ['-c', gatesScript], {
+    const result = spawnSync('bash', ['-c', script], {
       cwd: dir,
       encoding: 'utf8',
       env: {
@@ -385,7 +475,7 @@ describe('action.yml: the step summary of a run that scanned nothing', () => {
 
   it('copies the nothing-scanned line and the gate lines of a report conductor rendered', () => {
     const run = runAll(TWO_GATES, { repoRoot: repoWithNothingStaged(), staged: false, pathValue: stubs(0) });
-    expect(runLevelLines(run)).toEqual(['nothing-scanned: 1 gate(s) reported 0 files scanned']);
+    expect(nothingScannedLines(run)).toEqual(['nothing-scanned: 1 gate(s) reported 0 files scanned']);
     const published = summaryFor(`${renderText(run, { version: '9.9.9', verbose: true })}\n`);
     expect(published.status).toBe(0);
     expect(published.output).toContain('verdict=pass');
@@ -415,5 +505,243 @@ describe('action.yml: the step summary of a run that scanned nothing', () => {
     ].join('\n');
     const published = summaryFor(forged);
     expect(published.summary).toBe('conductor verdict: pass\n\n');
+  });
+
+  const posterPath: string = new URL('../scripts/lib/pr-comment.mjs', import.meta.url).href;
+  type Poster = { buildCommentBody: (text: string) => string };
+  /** The part of a comment body above the collapsed full report. */
+  const commentHead = (body: string): string => body.split('<details')[0] ?? '';
+  const EXACT = 'nothing-scanned: 2 gate(s) reported 0 files scanned';
+
+  it('copies an exact nothing-scanned sentence nowhere when it is not where conductor puts it', async () => {
+    const poster = (await import(posterPath)) as Poster;
+    // A pass run of two gates that both scanned something: no such line of its own.
+    const run = runAll(TWO_GATES, { repoRoot: repoWithOneStaged(), staged: true, pathValue: stubs(1) });
+    const real = renderText(run, { version: '9.9.9', verbose: true }).trimEnd().split('\n');
+    expect(nothingScannedLines(run)).toEqual([]);
+    const placed = {
+      // Between two gate rows: the second row is not read either.
+      betweenGateRows: [...real.slice(0, 3), EXACT, ...real.slice(3)],
+      // Below the head block, where a gate's own output is printed.
+      inGateOutput: [...real.slice(0, 5), `  ${EXACT}`, EXACT, ...real.slice(5)],
+      // At the end of the report.
+      atTheEnd: [...real, EXACT],
+    };
+    for (const [where, lines] of Object.entries(placed)) {
+      const text = `${lines.join('\n')}\n`;
+      const published = summaryFor(text);
+      expect([where, published.summary.includes('nothing-scanned')]).toEqual([where, false]);
+      expect([where, commentHead(poster.buildCommentBody(text)).includes('nothing-scanned')]).toEqual([where, false]);
+    }
+  });
+});
+
+describe('an Action of 1.1.0 handed a report from this conductor', () => {
+  // The two head-block readers exactly as the v1.1.0 tag shipped them: the
+  // gates step's script out of that action.yml, and scripts/lib/pr-comment.mjs.
+  const oldGatesScript = readFileSync(path.join(FIXTURES, 'action-v1.1.0', 'gates-step.sh'), 'utf8');
+  const action = parseYaml(readFileSync(path.join(ROOT, 'action.yml'), 'utf8')) as {
+    runs: { steps: Array<{ id?: string; run?: string }> };
+  };
+  const gatesScript = action.runs.steps.find((candidate) => candidate.id === 'gates')?.run ?? '';
+
+  function summaryWith(script: string, body: string, exitCode: number): string {
+    const dir = tempDir();
+    const bin = path.join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const bodyFile = path.join(dir, 'body.txt');
+    writeFileSync(bodyFile, body);
+    const shim = path.join(bin, 'conductor');
+    writeFileSync(
+      shim,
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "run" ] && [ "$2" = "--help" ]; then',
+        "  printf '  --text-report <path>  write the text report too\\n'",
+        '  exit 0',
+        'fi',
+        'prev=""',
+        'for arg in "$@"; do',
+        `  if [ "$prev" = "--text-report" ]; then cat ${JSON.stringify(bodyFile)} > "$arg"; fi`,
+        '  prev="$arg"',
+        'done',
+        `exit ${exitCode}`,
+        '',
+      ].join('\n')
+    );
+    chmodSync(shim, 0o755);
+    const summary = path.join(dir, 'summary.md');
+    writeFileSync(summary, '');
+    writeFileSync(path.join(dir, 'github-output.txt'), '');
+    const result = spawnSync('bash', ['-c', script], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
+        CONDUCTOR_BIN: shim,
+        GITHUB_OUTPUT: path.join(dir, 'github-output.txt'),
+        GITHUB_STEP_SUMMARY: summary,
+        GITHUB_EVENT_PATH: '',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_BASE_REF: '',
+        GITHUB_HEAD_REF: '',
+        DEFAULT_BRANCH: 'main',
+        BASE_REF: '',
+        TRUST_BASE: '',
+        TRUST_BASE_SHA: '',
+        SPEC: '',
+        STAGE: 'ci',
+        OUTPUT: 'conductor.sarif',
+        WORKDIR: '.',
+        ADVISORY: 'false',
+        PREVIEW: 'false',
+        TEXT_REPORT: path.join(dir, 'conductor-text-report.txt'),
+      },
+    });
+    expect(result.status).toBe(exitCode);
+    return readFileSync(summary, 'utf8');
+  }
+
+  /**
+   * A run where dep-guard blocks on a finding and vault-guard reported 0 files:
+   * gate rows, a findings block and a nothing-scanned line in one head block.
+   * With `trustBase`, the same run as one that read its rules from a trust
+   * base, so the head block carries the pointer line too.
+   */
+  function blockedRun(trustBase: boolean): RunResult {
+    const bin = stubs(0);
+    stubGate(bin, 'dep-guard', {
+      stdout: readFileSync(path.join(FIXTURES, 'dep-guard-0.2.0-blocking.json'), 'utf8'),
+      exit: 1,
+    });
+    const run = runAll(TWO_GATES, { repoRoot: repoWithNothingStaged(), staged: false, pathValue: bin });
+    return trustBase ? { ...run, trustBase: { ref: 'origin/main', policyChanged: false, refusal: null } } : run;
+  }
+
+  const report = (run: RunResult): string => renderText(run, { version: '9.9.9', verbose: true });
+
+  it.each([
+    ['with no pointer line', false],
+    ['with the pointer line', true],
+  ])('keeps every gate row, finding and control change in both readers, %s', async (_label, trustBase) => {
+    const oldPoster = (await import(new URL('./fixtures/action-v1.1.0/pr-comment.mjs', import.meta.url).href)) as {
+      headBlock: (text: string) => { gates: string[]; findings: string[] } | null;
+      buildCommentBody: (text: string) => string;
+    };
+    const run = blockedRun(trustBase);
+    const text = report(run);
+    const lines = text.split('\n');
+    const nothingAt = lines.indexOf('nothing-scanned: 1 gate(s) reported 0 files scanned');
+    // Last in the head block: after the findings and, when there is one, the pointer.
+    expect(lines[nothingAt - 1]).toMatch(trustBase ? /^control-changes: / : /^finding: BLOCKING /);
+    expect(lines[nothingAt + 1]).toBe('conductor run: 2 gate(s), 2 finding(s)');
+
+    const gates = gateSummaryLines(run);
+    const findings = lines.filter((line) => /^(findings: |finding: BLOCKING )/.test(line));
+    expect(findings.length).toBeGreaterThan(1);
+
+    const oldSummary = summaryWith(oldGatesScript, text, run.exitCode);
+    const newSummary = summaryWith(gatesScript, text, run.exitCode);
+    for (const summary of [oldSummary, newSummary]) {
+      for (const line of [...gates, ...findings]) {
+        expect(summary).toContain(`${line}\n`);
+      }
+      expect(summary).not.toContain('could not be read');
+      if (trustBase) {
+        expect(summary).toMatch(/control changes:\n\n```text\npull-request mode: rules from origin\/main\./);
+      }
+    }
+    // The old reader never copies the new line; the new one does.
+    expect(oldSummary).not.toContain('nothing-scanned');
+    expect(newSummary).toContain('nothing-scanned: 1 gate(s) reported 0 files scanned\n');
+
+    const oldHead = oldPoster.headBlock(text);
+    expect(oldHead?.gates).toEqual(gates);
+    expect(oldHead?.findings).toEqual(findings);
+    // Not posted whole: the head leads, the report is collapsed under it.
+    expect(oldPoster.buildCommentBody(text)).toContain('<summary>Full report</summary>');
+  });
+
+  it('would have lost the gate rows and findings with the line where this pull request first put it', async () => {
+    const oldPoster = (await import(new URL('./fixtures/action-v1.1.0/pr-comment.mjs', import.meta.url).href)) as {
+      headBlock: (text: string) => { gates: string[] } | null;
+      buildCommentBody: (text: string) => string;
+    };
+    const run = blockedRun(false);
+    const lines = report(run).split('\n');
+    const nothing = 'nothing-scanned: 1 gate(s) reported 0 files scanned';
+    const third = [...lines.slice(0, 2), nothing, ...lines.slice(2).filter((line) => line !== nothing)].join('\n');
+    const summary = summaryWith(oldGatesScript, third, run.exitCode);
+    expect(summary).not.toContain('gate dependencies');
+    expect(oldPoster.headBlock(third)?.gates).toEqual([]);
+    expect(oldPoster.buildCommentBody(third)).not.toContain('<details');
+  });
+});
+
+describe('the pre-commit hook on a commit with nothing staged', () => {
+  const CLI = path.join(ROOT, 'dist', 'cli.js');
+
+  /** A repository with the two-gate policy committed, the stub gates, and the hook installed by the real CLI. */
+  function hookedRepo(): { repo: string; env: NodeJS.ProcessEnv } {
+    const repo = repoWithNothingStaged();
+    const bin = stubs(0);
+    shimGit(bin);
+    const env = childEnv([bin, '/bin', '/usr/bin'].join(path.delimiter));
+    writeFileSync(
+      path.join(repo, POLICY_FILE_NAME),
+      ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '  secrets:', '    product: vault-guard', ''].join('\n')
+    );
+    execFileSync('git', ['add', POLICY_FILE_NAME], { cwd: repo });
+    execFileSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=test', 'commit', '--quiet', '-m', 'policy'], {
+      cwd: repo,
+    });
+    const installed = spawnSync(process.execPath, [CLI, 'init', '--hook'], { cwd: repo, encoding: 'utf8', env });
+    expect(installed.status).toBe(0);
+    return { repo, env };
+  }
+
+  it.each([
+    ['--allow-empty', ['commit', '--allow-empty', '-m', 'empty']],
+    ['--amend', ['commit', '--amend', '--no-edit']],
+  ])('prints the one nothing-staged line and the gate log lines on git commit %s, and the commit lands', (_label, args) => {
+    const { repo, env } = hookedRepo();
+    const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' });
+    const commit = spawnSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=test', ...args], {
+      cwd: repo,
+      encoding: 'utf8',
+      env,
+    });
+    expect(commit.status).toBe(0);
+    expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' })).not.toBe(before);
+    // Everything the hook printed: the one report line and the two job log
+    // lines, in whatever order the two streams arrive. Three lines, not 17.
+    const said = `${commit.stdout}${commit.stderr}`.split('\n').filter((line) => line.startsWith('conductor'));
+    expect(said.sort()).toEqual([
+      'conductor: gate dependencies (dep-guard 9.9.9): ok, nothing scanned, exit 0',
+      'conductor: gate secrets (vault-guard 9.9.9): ok, nothing scanned, exit 0',
+      'conductor: nothing staged, so nothing was scanned. 2 gate(s) ran: dependencies (dep-guard), ' +
+        'secrets (vault-guard). Exit 0. Re-run with --verbose for the full report.',
+    ]);
+    expect(`${commit.stdout}${commit.stderr}`).not.toMatch(/verdict-token|^gate /m);
+    expect(`${commit.stdout}${commit.stderr}`).not.toMatch(/clean, nothing blocked/);
+  });
+
+  it('gives the full report with the nothing-checked token under --verbose and in --text-report', () => {
+    const { repo, env } = hookedRepo();
+    const verbose = spawnSync(process.execPath, [CLI, 'run', '--staged', '--verbose'], { cwd: repo, encoding: 'utf8', env });
+    expect(verbose.status).toBe(0);
+    expect(verbose.stdout.split('\n')[1]).toBe('verdict-token: nothing-checked');
+    expect(verbose.stdout).toContain(
+      'nothing-scanned: nothing is staged, so 2 gate(s) run on the staged set had nothing to scan\n'
+    );
+
+    const file = path.join(tempDir(), 'report.txt');
+    const sarif = spawnSync(process.execPath, [CLI, 'run', '--staged', '--format', 'sarif', '--text-report', file], {
+      cwd: repo,
+      encoding: 'utf8',
+      env,
+    });
+    expect(sarif.status).toBe(0);
+    expect(readFileSync(file, 'utf8').split('\n')[1]).toBe('verdict-token: nothing-checked');
   });
 });

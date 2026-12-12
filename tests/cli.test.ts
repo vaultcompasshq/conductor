@@ -311,8 +311,15 @@ describe('a clean run through the CLI', () => {
     // vault-guard's stub says it scanned a file and the intent gate has its
     // own words, so only dep-guard is on the line, and the token stays pass.
     expect(lines[1]).toBe('verdict-token: pass');
-    expect(lines[2]).toBe('nothing-scanned: nothing is staged, so 1 gate(s) run on the staged set had nothing to scan');
-    expect(lines[3]).toMatch(/^gate dependencies \(dep-guard 9\.9\.9\): ran, exit 0, 0 blocking, checked nothing$/);
+    expect(lines[2]).toMatch(/^gate dependencies \(dep-guard 9\.9\.9\): ran, exit 0, 0 blocking, checked nothing$/);
+    // Last in the head block, directly above the count line (an Action of
+    // 1.1.0 stops reading at it there and loses nothing).
+    const nothingAt = lines.indexOf(
+      'nothing-scanned: nothing is staged, so 1 gate(s) run on the staged set had nothing to scan'
+    );
+    expect(nothingAt).toBeGreaterThan(2);
+    expect(lines[nothingAt - 1]).toMatch(/^gate /);
+    expect(lines[nothingAt + 1]).toMatch(/^conductor run: \d+ gate\(s\), \d+ finding\(s\)$/);
     expect(lines.at(-1)).toBe(
       'verdict: exit 0, no gate blocked, but not every enabled gate checked something: ' +
         'dependencies ran with --staged and nothing is staged.'

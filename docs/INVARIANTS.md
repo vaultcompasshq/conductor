@@ -6666,15 +6666,24 @@ product profile's, handed in, not an exit code compared here. Only those two
 products: the intent gate and the two external tools have their own
 checked-nothing states, above. The report then says it on every surface
 from that one field: the gate's section prints the diagnostic; the head
-block carries a fixed run-level line per reason with the number of gates
-(src/output-text.ts#nothingScannedLines, last in
-src/output-text.ts#runLevelLines); the gate line ends `, checked nothing`;
+block ends with a fixed line per reason with the number of gates
+(src/output-text.ts#nothingScannedLines, placed by
+src/output-text.ts#renderText, see the head block below); the gate line
+ends `, checked nothing`;
 the verdict sentence names the gate; the job log line says `ok, nothing
 scanned`; and the SARIF log carries the diagnostic as a notification with the
 reason in its details, never as a result. The token is `nothing-checked`
 when every gate that ran checked nothing and `pass` otherwise, by the shared
 predicate. No exit code changes, no finding is added, and the diagnostic's
-class is `diagnostic`, which never counts toward the exit code. Pinned in
+class is `diagnostic`, which never counts toward the exit code. Whether
+anything is staged is asked with `--ignore-submodules=none`, so a staged
+submodule bump counts whatever a committed `.gitmodules` says, and of the
+index git is pointed at, `GIT_INDEX_FILE` included. On a run where every
+gate that ran was handed an empty staged set and nothing else is to be
+said, a report without `--verbose` is one line
+(src/output-text.ts#nothingStagedOnly); `--verbose` and the `--text-report`
+copy (`fullWhenNothingStaged`) are the full report, and the token is
+`nothing-checked` either way. Pinned in
 tests/nothing-scanned.test.ts by "marks both gates on a --staged run with
 nothing staged, and leaves the exit code at 0", "marks neither gate when
 something is staged and vault-guard scanned it", "never calls a run nothing
@@ -6684,7 +6693,12 @@ nothing when git cannot say what is staged", "exits 0 either way: the note
 is words only", "prints the full report, not the one clean line, and says
 why on the third line", "keeps the token pass when another gate did scan
 something, and names the one that did not" and "carries the note in the
-SARIF log as a notification with its reason, never as a result".
+SARIF log as a notification with its reason, never as a result", and by
+"registers the note as a diagnostic, and the run exits as if it were not
+there", "counts a staged submodule bump, even when a committed .gitmodules
+says ignore = all", "reads the index the commit is made from, a temporary
+one included, as git commit -a hands a hook" and "gives the full report
+with the nothing-checked token under --verbose and in --text-report".
 
 A DIRECTLY SPAWNED INTENT GATE THAT CHECKED NOTHING IS REPORTED LIKE THE
 PULL-REQUEST SKIP (issue 103). intent-guard 1.10.4 keeps JSON status `ok`
@@ -6892,7 +6906,8 @@ the job-log lines were not affected. Two things changed, and either alone
 closes the case the audit ran:
 
 - conductor says where the lines are. The last line of the head block on a
-  run that read rules from a trust base is
+  run that read rules from a trust base, but for any nothing-scanned lines
+  under it, is
   `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`
   (`0 proposed` with no range when there are none;
   src/output-text.ts#controlChangesPointer). It is a closed shape, fixed
@@ -6903,8 +6918,8 @@ closes the case the audit ran:
   why the line names the verdict and not the preview: every line above the
   preview is then the same with a preview and without one.
 - the gates step reads those lines and no others. It accepts the pointer
-  line only as the line that ends the head block (after the per-gate lines
-  and the findings block, in the closed shape whole, a number of at most
+  line only as the line after the per-gate lines and the findings block
+  (followed by nothing but the nothing-scanned lines, in the closed shape whole, a number of at most
   seven digits with no leading zero), reads at most one, and uses it only
   when it is consistent: the count line below the head block, the proposed
   lines below the count line and as many as it says, the verdict line below
@@ -7005,11 +7020,24 @@ with numbers: the present-on-base line, the four intent-spec lines
 count, and since issue 101 the proposal line
 (src/output-text.ts#proposalLine), the no-policy line
 (src/output-text.ts#NO_POLICY_LINE) and the policy-removed line
-(src/output-text.ts#POLICY_REMOVED_LINE), and last the two nothing-scanned
-lines (src/output-text.ts#nothingScannedLines; the Action copying them is
-pinned by "copies the nothing-scanned line and the gate lines of a report
-conductor rendered" and "copies no line that only looks like one" in
-tests/nothing-scanned.test.ts). They name no ref, branch or file. The slot is above the per-gate
+(src/output-text.ts#POLICY_REMOVED_LINE). They name no ref, branch or file.
+The two nothing-scanned lines (src/output-text.ts#nothingScannedLines) are
+the same kind of fixed sentence with a number but are NOT in the slot: they
+are the last lines of the head block, after the named findings and after
+the pointer line when there is one, directly above the `conductor run:`
+count line, and each reader takes them only there and only with that count
+line directly under them. The reason is the Action at 1.1.0 and earlier,
+which a workflow can pin while installing a newer conductor: its two
+readers stop at the first head-block line they do not know, so a new line
+in the slot cost them the gate rows and the findings, and one above the
+pointer cost the step summary the control changes. Last, they stop where
+they always stopped. Pinned by "keeps every gate row, finding and control
+change in both readers, %s", "would have lost the gate rows and findings
+with the line where this pull request first put it", "copies an exact
+nothing-scanned sentence nowhere when it is not where conductor puts it" and
+"copies the nothing-scanned line and the gate lines of a report conductor
+rendered" in tests/nothing-scanned.test.ts, which runs the two v1.1.0
+readers kept unchanged in tests/fixtures/action-v1.1.0/. The slot is above the per-gate
 lines and closes at the first of them. A later run-level line is added in
 three places and nowhere else: `runLevelLines`, `run_level_shape` in the
 gates step, and `RUN_LEVEL_LINE` in scripts/lib/pr-comment.mjs. Pinned by

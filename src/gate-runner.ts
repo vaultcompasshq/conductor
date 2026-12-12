@@ -992,7 +992,7 @@ const CLEAN_BECAUSE_NOTHING =
  * could not say, which is reported as nothing at all.
  */
 export function stagedSetEmpty(repoRoot: string): boolean | null {
-  const diff = runGit(repoRoot, ['diff', '--cached', '--quiet']);
+  const diff = runGit(repoRoot, ['diff', '--cached', '--quiet', '--ignore-submodules=none']);
   if (diff.error !== undefined) {
     return null;
   }

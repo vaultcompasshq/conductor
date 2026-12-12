@@ -486,18 +486,30 @@ the two gates was handed an empty staged set:
 vault-guard's own output says it scanned 0 files, staged or not:
 `vault-guard reported 0 files scanned, so nothing was scanned`. vault-guard's
 own count outranks the index, so a count above 0 is never called nothing.
-The note is in the gate's section of the text report; the head block gets a
-fixed third line (`nothing-scanned: nothing is staged, so N gate(s) run on
+The note is in the gate's section of the text report; the head block ends
+with a fixed line (`nothing-scanned: nothing is staged, so N gate(s) run on
 the staged set had nothing to scan`, or `nothing-scanned: N gate(s) reported
-0 files scanned`), which the Action copies to the job summary; the gate's
-line there ends `, checked nothing`; the closing verdict sentence names the
-gate; the job log line says `ok, nothing scanned`; and the SARIF log carries
-the note as a notification with `reason` `staged-set-empty` or
-`zero-files-reported`. Such a run prints the full report, not the one-line
-clean summary. The note never reaches the exit code, which stays 0, and no
-finding is added or changed. It is not raised for a gate that blocked or
+0 files scanned`), after the gate lines, the named findings and the
+`control-changes:` pointer line when there is one, which the Action copies to
+the job summary; the gate's line there ends `, checked nothing`; the closing
+verdict sentence names the gate; the job log line says `ok, nothing
+scanned`; and the SARIF log carries the note as a notification with `reason`
+`staged-set-empty` or `zero-files-reported`. Such a run never prints the
+one-line clean summary. When every gate that ran was handed an empty staged
+set and there is nothing else to say (no finding, no other note, no skipped
+or left-out gate), a run without `--verbose`, such as the hook's, prints one
+line instead:
+`conductor: nothing staged, so nothing was scanned. N gate(s) ran: ... Exit
+0. Re-run with --verbose for the full report.` `--verbose`, and the
+`--text-report` copy on every run, give the full report with the token
+`nothing-checked`. Every other such run prints the full report. The note
+itself never reaches the exit code and no finding is added or changed: a
+run whose only gates scanned nothing exits 0, and a sibling gate that blocks
+still makes the run exit 1. It is not raised for a gate that blocked or
 found something, for the other three gates, or when git cannot say what is
-staged.
+staged. "Staged" is what git reports against the index the commit is made
+from (`GIT_INDEX_FILE` when set, as `git commit -a` sets it), with
+submodule changes always counted, whatever `.gitmodules` says.
 
 `run --advisory` maps exit 1 to exit 0. It never touches exit 2: a gate that
 could not run is a different failure from a blocking finding, and advisory
@@ -515,10 +527,8 @@ code and the `enforce` flags the run already had.
 
 Under the token the full report carries its head block: any fixed line
 about the run as a whole (described under `pass` below, plus a
-`trust-base:` line on a refused run, a `new in this pull request:` count
-when the vulnerabilities gate compared with the base, and a
-`nothing-scanned:` line when a gate ran clean and scanned nothing), then one
-line per
+`trust-base:` line on a refused run and a `new in this pull request:` count
+when the vulnerabilities gate compared with the base), then one line per
 gate, `gate <role> (<product> <version>): ran, exit N, M blocking` or `did
 not run (<reason>)` or `skipped (<why>)` or `disabled (enabled: false)`,
 then `findings: T (B blocking)` and under it the first ten findings that
@@ -530,8 +540,14 @@ ends with one more line,
 `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`,
 which says where in this report the control-change count line, the
 `proposed` lines and the closing verdict sentence are; the Action reads
-those lines by number for the job summary instead of looking for them. The
-`conductor run:` count line follows the head block.
+those lines by number for the job summary instead of looking for them.
+Last of all, after that pointer line when there is one, come the
+`nothing-scanned:` lines when a gate ran clean and scanned nothing (above).
+They are last so that an Action of 1.1.0 or earlier, which stops reading the
+head block at the first line it does not know, still copies every gate row,
+finding and control change; the Action copies them only there, directly
+above the count line. The `conductor run:` count line follows the head
+block.
 
 Every line of the text report is one line: a control character, a line
 break or a Unicode line separator in text a gate or the repository supplied
