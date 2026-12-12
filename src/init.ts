@@ -950,7 +950,11 @@ function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
   // git repository: <gitdir>" is a broken .git file met during the search,
   // where git stops before any working tree further up, so it says nothing
   // about being outside one.
-  return /not a git repository \(or any of the parent directories\)/.test(probe.stderr) ? 'outside' : 'unknown';
+  // Anchored to the start of a line: git quotes the gitdir path in the other
+  // message, and a path can contain this very phrase.
+  return /^fatal: not a git repository \(or any of the parent directories\): /m.test(probe.stderr)
+    ? 'outside'
+    : 'unknown';
 }
 
 /** The stat of `dir` and of each of its ancestors, up to the root. */
@@ -2103,7 +2107,17 @@ export function revertInit(options: InitOptions): RevertResult {
   const escaping = [
     ...manifest.files.map((file) => file.path),
     ...(manifest.adopted === null ? [] : [manifest.adopted.path]),
-  ].filter((candidate) => !manifestPathInsideRepo(root, candidate));
+  ].filter((candidate) => {
+    if (!manifestPathInsideRepo(root, candidate)) {
+      return true;
+    }
+    // manifestPathInsideRepo follows a final link, and rmSync removes the
+    // link itself. A link OUTSIDE the root that points at a file inside it
+    // passed, and revert removed the link. So where the entry itself sits
+    // must be inside the root as well.
+    const at = located(candidate);
+    return at !== null && !isWithin(realOrResolved(root), at);
+  });
   if (escaping.length > 0) {
     for (const candidate of escaping) {
       conflicts.push({
@@ -2129,9 +2143,7 @@ export function revertInit(options: InitOptions): RevertResult {
   //
   // Two computed paths count as init's own hook: the one --hook writes now,
   // and pre-commit in the effective hooks directory, which is where --hook
-  // wrote before husky was declared since. A core.hooksPath changed since
-  // init is NOT covered: the hook init wrote is then in neither place, and
-  // its entry is refused as manifest-hook-path-not-hook.
+  // wrote before husky was declared since.
   const location = hookLocationFor(options.cwd, root);
   const ownHooks = [...new Set([location.hookPath, location.executedHookPath])].flatMap(
     (hookPath) => {
@@ -2172,9 +2184,31 @@ export function revertInit(options: InitOptions): RevertResult {
     const at = located(candidate);
     return ownHookFor(candidate) !== null || (at !== null && ownHooks.some((own) => own.at === at));
   };
+  // A changed core.hooksPath can leave a managed hook in the working tree.
+  // This exception only allows removal, outside the guarded directories and
+  // through no links. It cannot authorize restoration of adopted content.
+  const isFormerHook = (candidate: string): boolean => {
+    const absolute = path.resolve(root, candidate);
+    if (
+      manifest.adopted !== null ||
+      path.basename(absolute) !== 'pre-commit' ||
+      !isWithin(realRoot, absolute) ||
+      guarded.some((dir) => isWithin(dir, absolute)) ||
+      resolveThroughLinks(absolute) !== absolute
+    ) {
+      return false;
+    }
+    try {
+      return (
+        lstatSync(absolute).isFile() && readIfExists(absolute)?.includes(MANAGED_HOOK_MARKER) === true
+      );
+    } catch {
+      return false;
+    }
+  };
   for (const file of manifest.files) {
     const own = ownHookFor(file.path);
-    if (own !== null && file.kind === 'hook') {
+    if (file.kind === 'hook' && (own !== null || isFormerHook(file.path))) {
       continue;
     }
     if (file.kind !== 'hook' && atOwnHook(file.path)) {
@@ -2241,17 +2275,26 @@ export function revertInit(options: InitOptions): RevertResult {
   // 'foreign': not init's, whatever its digest, so a manifest that knows the
   // digest of somebody's own hook cannot get it deleted, with or without
   // --force.
-  type State = 'gone' | 'match' | 'changed' | 'foreign';
+  type State = 'gone' | 'match' | 'changed' | 'foreign' | 'occupied';
   //
   // Every recorded path is read, removed and tested against the repository
   // root, the same root every check above resolved it against, never against
   // the directory revert happened to be run from.
   const atRoot = (file: ManifestFile): string => path.resolve(root, file.path);
+  const entryStat = (target: string) => {
+    try {
+      return lstatSync(target);
+    } catch {
+      return undefined;
+    }
+  };
   const planned = manifest.files.map((file) => {
-    const current = readIfExists(atRoot(file));
+    const target = atRoot(file);
+    const entry = file.kind === 'hook' ? entryStat(target) : undefined;
+    const current = entry?.isDirectory() ? undefined : readIfExists(target);
     const state: State =
       current === undefined
-        ? 'gone'
+        ? (entry === undefined ? 'gone' : 'occupied')
         : file.kind === 'hook' && !current.includes(MANAGED_HOOK_MARKER)
           ? 'foreign'
           : sha256(current) === file.sha256
@@ -2308,6 +2351,10 @@ export function revertInit(options: InitOptions): RevertResult {
       });
       continue;
     }
+    if (state === 'occupied') {
+      actions.push({ kind: 'skip', path: rel, detail: 'not a readable hook file, left alone' });
+      continue;
+    }
     if (state === 'changed' && !force) {
       actions.push({ kind: 'skip', path: rel, detail: 'changed since init, left alone' });
       conflicts.push({
@@ -2361,11 +2408,12 @@ export function revertInit(options: InitOptions): RevertResult {
   // the plan, since it removed nothing: the place is empty if nothing is
   // there now, or what is there is a recorded entry slated for removal.
   let adopted = manifest.adopted;
+  const blockingEntry = recordedHooks.find(
+    (entry) => entry.state === 'foreign' || entry.state === 'occupied'
+  );
   if (adopted !== null && restoreTo !== null && umbrellaHookGone) {
     const occupied = (): boolean => {
-      try {
-        lstatSync(restoreTo);
-      } catch {
+      if (entryStat(restoreTo) === undefined) {
         return false;
       }
       if (!dryRun) {
@@ -2416,16 +2464,16 @@ export function revertInit(options: InitOptions): RevertResult {
       });
       adopted = null;
     }
-  } else if (adopted !== null && planned.some((entry) => entry.state === 'foreign')) {
-    // The recorded hook path holds a hook another tool wrote: the adopted
-    // hook is not written over it, and stays in the manifest.
-    const foreign = planned.find((entry) => entry.state === 'foreign') as (typeof planned)[number];
-    const rel = relative(atRoot(foreign.file));
+  } else if (adopted !== null && blockingEntry !== undefined) {
+    const rel = relative(atRoot(blockingEntry.file));
+    const obstruction = blockingEntry.state === 'foreign'
+      ? `${rel} holds a hook conductor did not write`
+      : `Something is at ${rel}`;
     conflicts.push({
       path: rel,
       reason: 'adopted-restore-blocked',
       guidance:
-        `${rel} holds a hook conductor did not write, so ${adopted.product}'s own hook was not ` +
+        `${obstruction}, so ${adopted.product}'s own hook was not ` +
         `restored over it. Its content stays in ${MANIFEST_RELATIVE_PATH}; move ${rel} aside and re-run.`,
     });
   }

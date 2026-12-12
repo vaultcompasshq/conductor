@@ -2705,6 +2705,25 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     expect(result.hookRuntime).toMatchObject({ recorded: true, entry: install.entry, commandDir: null });
   });
 
+  it('records no command directory when a broken .git file names a gitdir containing git\'s outside-every-repository text', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    const other = gitRepo();
+    const command = path.join(other, 'tools', 'bin', 'conductor');
+    mkdirSync(path.dirname(command), { recursive: true });
+    chmodSync(path.join(other, 'tools'), 0o755);
+    chmodSync(path.dirname(command), 0o755);
+    writeFileSync(
+      path.join(path.dirname(command), '.git'),
+      `gitdir: ${path.join(other, 'not a git repository (or any of the parent directories)')}\n`
+    );
+    symlinkSync(install.entry, command);
+
+    const result = init(repo, { runtime: { node: install.node, entry: install.entry, command } });
+
+    expect(result.hookRuntime).toMatchObject({ recorded: true, entry: install.entry, commandDir: null });
+  });
+
   it('records no command directory inside the repository, even its own node_modules/.bin (issue 229)', () => {
     const repo = gitRepo();
     writeFileSync(path.join(repo, '.git', 'info', 'exclude'), 'node_modules\n');
@@ -3860,6 +3879,27 @@ describe('a crafted manifest cannot escape the repository', () => {
     expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(true);
   });
 
+  it('refuses a manifest entry that is a link outside the repo pointing at a file inside it, and leaves the link', () => {
+    const repo = gitRepo();
+    expect(init(repo).ok).toBe(true);
+    const inside = path.join(repo, 'inside.txt');
+    writeFileSync(inside, 'kept\n');
+    const link = path.join(tempDir(), 'outside-link');
+    symlinkSync(inside, link);
+    const manifestPath = path.join(repo, MANIFEST_RELATIVE_PATH);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.files.push({ path: link, sha256: digest('kept\n'), kind: 'policy' });
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    const result = revertInit({ cwd: repo, pathValue: '' });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toContain('manifest-path-outside-repository');
+    expect(result.actions).toEqual([]);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
+  });
+
   it('refuses to write an adopted hook an escaping adopted.path points outside the repo', () => {
     const repo = gitRepo();
     const outside = path.join(tempDir(), 'pwned.sh');
@@ -4169,6 +4209,36 @@ describe('a manifest cannot reach into the git directory', () => {
     });
   });
 
+  it('reports a directory blocking adopted hook restoration in dry-run and real revert, then restores on retry', () => {
+    const repo = gitRepo();
+    const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+    const policyPath = path.join(repo, POLICY_FILE_NAME);
+    const manifestPath = path.join(repo, MANIFEST_RELATIVE_PATH);
+    const original = `#!/bin/sh\n# ${DEP_GUARD_HOOK_MARKER}\ndep-guard scan --staged\n`;
+    writeFileSync(hookPath, original);
+    expect(init(repo, { adopt: true }).ok).toBe(true);
+    rmSync(hookPath);
+    mkdirSync(hookPath);
+
+    for (const dryRun of [true, false]) {
+      const result = revertInit({ cwd: repo, pathValue: '', dryRun });
+
+      expect(result.ok).toBe(false);
+      expect(result.conflicts.map((c) => c.reason)).toEqual(['adopted-restore-blocked']);
+      expect(result.actions).toContainEqual({
+        kind: 'skip', path: '.git/hooks/pre-commit', detail: 'not a readable hook file, left alone',
+      });
+      expect(lstatSync(hookPath).isDirectory()).toBe(true);
+      expect(existsSync(policyPath)).toBe(dryRun);
+      expect(existsSync(manifestPath)).toBe(true);
+    }
+
+    renameSync(hookPath, path.join(repo, 'blocked-hook'));
+    expect(revertInit({ cwd: repo, pathValue: '' }).ok).toBe(true);
+    expect(readFileSync(hookPath, 'utf8')).toBe(original);
+    expect(existsSync(manifestPath)).toBe(false);
+  });
+
   it('still removes the recorded hook after husky is declared in package.json since init', () => {
     // The hook path --hook computes moves to .husky/pre-commit once husky is
     // declared, but the hook init wrote is pre-commit in the hooks directory
@@ -4204,6 +4274,61 @@ describe('a manifest cannot reach into the git directory', () => {
     expect(existsSync(path.join(repo, 'pre-commit'))).toBe(false);
     expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
   });
+
+  it('plans and removes the managed hook from the former core.hooksPath on revert', () => {
+    const repo = gitRepo();
+    const oldHook = path.join(repo, 'hooks-a', 'pre-commit');
+    const newHook = path.join(repo, 'hooks-b', 'pre-commit');
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-a'], { cwd: repo });
+    expect(init(repo).ok).toBe(true);
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: repo });
+    mkdirSync(path.dirname(newHook));
+    writeFileSync(newHook, '#!/bin/sh\necho another hook\n');
+
+    const dry = revertInit({ cwd: repo, pathValue: '', dryRun: true });
+    expect(dry.ok).toBe(true);
+    expect(dry.actions).toContainEqual({ kind: 'remove', path: 'hooks-a/pre-commit', detail: 'removed' });
+    expect(existsSync(oldHook)).toBe(true);
+
+    const result = revertInit({ cwd: repo, pathValue: '' });
+    expect(result.ok).toBe(true);
+    expect(result.actions).toEqual(dry.actions);
+    expect(existsSync(oldHook)).toBe(false);
+    expect(readFileSync(newHook, 'utf8')).toBe('#!/bin/sh\necho another hook\n');
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(false);
+  });
+
+  it.each(['no managed marker', 'inside .git', 'linked path', 'adopted content'])(
+    'refuses revert after core.hooksPath changes with %s, even with --force',
+    (condition) => {
+      const repo = gitRepo();
+      const formerDir = condition === 'inside .git' ? '.git/hooks' : 'hooks-a';
+      const oldHook = path.join(repo, formerDir, 'pre-commit');
+      execFileSync('git', ['config', 'core.hooksPath', formerDir], { cwd: repo });
+      if (condition === 'adopted content') {
+        mkdirSync(path.dirname(oldHook));
+        writeFileSync(oldHook, `#!/bin/sh\n# ${DEP_GUARD_HOOK_MARKER}\ndep-guard scan --staged\n`);
+      }
+      expect(init(repo, { adopt: condition === 'adopted content' }).ok).toBe(true);
+      if (condition === 'no managed marker') {
+        writeFileSync(oldHook, '#!/bin/sh\necho another hook\n');
+      }
+      if (condition === 'linked path') {
+        const moved = path.join(repo, 'moved-hook');
+        renameSync(oldHook, moved);
+        symlinkSync(moved, oldHook);
+      }
+      execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: repo });
+
+      const result = revertInit({ cwd: repo, pathValue: '', force: true });
+      expect(result.ok).toBe(false);
+      expect(result.conflicts.map((c) => c.reason)).toContain('manifest-hook-path-not-hook');
+      expect(result.actions).toEqual([]);
+      expect(existsSync(oldHook)).toBe(true);
+      expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
+    }
+  );
 
   it('refuses a files entry at the .git file of a linked worktree, and the file survives', () => {
     const repo = gitRepo();

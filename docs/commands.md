@@ -54,20 +54,24 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   entry sits and by where it resolves, so a link there pointing into the
   working tree is refused too (`manifest-path-in-git-directory`);
   when a hook entry or the adopted hook is at a path that is not one of the
-  two init computes for its own hook, the one `--hook` writes now and
-  `pre-commit` in the hooks directory git runs
-  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`; if
-  `core.hooksPath` has changed since init, set it back and re-run); and
+  two init computes for its own hook, subject to the removal exception below.
+  Those paths are the one `--hook` writes now and `pre-commit` in the hooks
+  directory git runs (`manifest-hook-path-not-hook`,
+  `manifest-adopted-path-not-hook`). It also refuses
   when any other entry names one of those two hook paths
-  (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
-  the marker init writes into every hook (another tool's, written since) is
+  (`manifest-entry-at-hook-path`). After `core.hooksPath` changes, revert can
+  remove a recorded regular `pre-commit` file outside the guarded directories and
+  inside the working tree if it carries the managed marker, resolves without
+  links, and the manifest holds no adopted content. If revert still refuses
+  after the path changed, set `core.hooksPath` back and re-run. A hook at the
+  recorded path that lacks the marker init writes into every hook is
   left alone and reported, with or without `--force`, and the rest of the
   revert goes on. An adopted hook is restored only to the computed path and
   only when nothing is there: otherwise it is reported
   (`adopted-restore-blocked`), the rest of the revert still happens, and
   the manifest is kept with the adopted content and the recorded hook entry,
-  so moving the blocking file aside and running `--revert` again restores
-  the adopted hook. A re-run before that reports the same conflict and
+  so moving the blocking entry (including a directory) aside and running
+  `--revert` again restores the adopted hook. A re-run before that reports the same conflict and
   changes nothing.
 - `--adopt` replaces one gate's own pre-commit hook with the umbrella hook.
   Without it, init reports the collision and stops rather than stacking a
