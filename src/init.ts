@@ -1108,8 +1108,9 @@ function recordRuntime(
   // puts on PATH, so the rules are stricter. Recorded only when:
   //  - that command resolves to the very entry point recorded above, so an
   //    embedder's own script is never taken for it, and its directory is not
-  //    the entry's own (a command that is the entry file, as a pnpm or volta
-  //    shim runs it, has no separate directory to record);
+  //    the entry's own (a command that is the entry file, as a pnpm shim
+  //    runs it, has no separate directory to record; volta's per-package
+  //    bin directory IS recorded, and holds only conductor);
   //  - the directory, resolved through its links (the resolved path is the
   //    one checked and recorded), is outside the working tree altogether,
   //    node_modules included, and is not the recorded bin: the checkout's
