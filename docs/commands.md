@@ -42,7 +42,29 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
 - `--revert` removes exactly what a previous init wrote, and nothing else.
   A file changed since init is reported and left alone. The one exception is
   the `.guardrails/` line init appends to `.gitignore`: `--revert` does not
-  remove it.
+  remove it. The manifest is the record of what to remove, so `--revert`
+  refuses, changing nothing and exiting 2 (a `--dry-run` reports the same
+  refusal), when the manifest is not exactly `.guardrails/manifest.json`
+  under the repository root (a case variant or a link,
+  `manifest-not-at-its-path`); when git tracks it under any case
+  (`manifest-tracked`: a committed manifest says whatever a commit put in
+  it); when it names a path inside the git directory, the common git
+  directory, the hooks directory or a `.git` file (`manifest-path-in-git-directory`);
+  when a hook entry or the adopted hook is at a path that is not one of the
+  two init computes for its own hook, the one `--hook` writes now and
+  `pre-commit` in the hooks directory git runs
+  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`); and
+  when any other entry names one of those two hook paths
+  (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
+  the marker init writes into every hook (another tool's, written since) is
+  left alone and reported, with or without `--force`, and the rest of the
+  revert goes on. An adopted hook is restored only to the computed path and
+  only when nothing is there: otherwise it is reported
+  (`adopted-restore-blocked`), the rest of the revert still happens, and
+  the manifest is kept with the adopted content and the recorded hook entry,
+  so moving the blocking file aside and running `--revert` again restores
+  the adopted hook. A re-run before that reports the same conflict and
+  changes nothing.
 - `--adopt` replaces one gate's own pre-commit hook with the umbrella hook.
   Without it, init reports the collision and stops rather than stacking a
   second invocation of a gate that is already hooked. A hook the umbrella
