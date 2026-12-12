@@ -46,6 +46,13 @@ unedited 1.0.0 hook is updated rather than refused as edited; the test that
 reads it checks the digest, so the constant and the file cannot drift
 apart.
 
+`conductor-1.1.0-pre-commit.sh` is 1.1.0's hook body with nothing recorded,
+`renderHook(null)` as the 1.1.0 source has it, byte for byte. A 1.1.0 hook
+that recorded a node and a conductor differs from it only on its three
+`conductor_node=`, `conductor_entry=` and `conductor_bin=` lines, so init
+compares an installed hook with those lines emptied against the digest in
+`PREVIOUS_HOOK_SHA256`; every other byte still has to match.
+
 ## lefthook 2.1.12 and 1.7.18
 
     pnpm add -D lefthook@<version>
