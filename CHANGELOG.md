@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Added
+
+- `conductor run --help` and `conductor init --help` end with an "Examples:" section: five invocations for `run` (a plain run, the staged commit-stage run the hook makes, a pull-request run with `--base` and `--trust-base`, SARIF to a file, `--advisory`) and four for `init` (`--dry-run`, `--hook`, `--json`, `--revert`). docs/commands.md carries the same examples under each command. Help text only: no flag, behaviour, exit code or report text changes.
+
 ## [1.1.0] - 2026-12-10
 
 **A minor release: the pre-commit hook runs the node and the conductor that
