@@ -16,6 +16,8 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Added
 
+- **A blocked run says what to do next.** Before, a blocked run listed its findings and stopped. On a run that exits 1 (or would have, under `--advisory`) the head block of the text report now ends with one line per gate that blocked: `next-step: <role> (<product>) blocked. Full report: re-run with --gate <role> --verbose. To fix a finding or, as a maintainer, allow one: <address>`. The address is section 6 of docs/adopter-runbook.md, which says for each gate where a reviewed finding is recorded and links that gate's own documentation. The Action copies the lines to the job summary under the named findings, as text, only when the whole line is that closed shape. They are the last lines of the head block, so an older Action reading a newer report loses nothing it showed before, and the pull request comment leads with the same lines as before and carries these in the full report. A gate that is not enforced and a run that could not run have none. **No exit code changes**, and no finding, count or verdict sentence changes: the lines are computed after all of them.
+
 - `conductor run --help` and `conductor init --help` end with an "Examples:" section: five invocations for `run` (a plain run, the staged commit-stage run the hook makes, a pull-request run with `--base` and `--trust-base`, SARIF to a file, `--advisory`) and four for `init` (`--dry-run`, `--hook`, `--json`, `--revert`). docs/commands.md carries the same examples under each command. Help text only: no flag, behaviour, exit code or report text changes.
 
 ### Security

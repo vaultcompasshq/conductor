@@ -315,6 +315,7 @@ required.
    gate intent (intent-guard): skipped (deferred to stage ci)
    findings: 1 (1 blocking):
    finding: BLOCKING vault-guard vault-guard/anthropic jest.config.mjs:14: Possible secret of type 'anthropic'
+   next-step: secrets (vault-guard) blocked. Full report: re-run with --gate secrets --verbose. To fix a finding or, as a maintainer, allow one: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#6-record-reviewed-findings-in-each-gates-own-file
    conductor run: 2 gate(s), 1 finding(s)
 
    dependencies  dep-guard 0.22.1  exit 0  153ms  via dep-guard on path
@@ -334,7 +335,10 @@ required.
 
    The lines under the verdict token are the report's head: one line per
    gate (ran, did not run, skipped or disabled), then how many findings
-   there are and the first ten that block, by name. The sections under them
+   there are and the first ten that block, by name, then, on a run that
+   blocked, one `next-step:` line per gate that blocked: how to see that
+   gate's full report and where the documentation says how to fix a finding
+   or record a reviewed one. The sections under them
    carry the detail, and every finding that does not block.
 
    The `mode`, `corpusBuiltAt`, `lockfileFormat`, `online`, `lookups` and
@@ -1265,6 +1269,11 @@ reason, then `and N more blocking`. The job log prints the same finding
 lines. So a run that blocked says what it
 caught without anybody opening the SARIF log, and a run where a gate could
 not run says which gate and why on the page a reviewer already looks at.
+Under the findings a blocked run then has one `next-step:` line per gate
+that blocked: which gate, the two flags that show its full report
+(`--gate <role> --verbose`), and a link to the part of the
+[adopter runbook](docs/adopter-runbook.md#6-record-reviewed-findings-in-each-gates-own-file)
+that says where a reviewed finding is recorded for each gate.
 Those lines are copied from the head of the text report, by position: a gate
 line only when the whole line is built from conductor's own words and
 numbers, and a finding line (whose path, package name and message come from

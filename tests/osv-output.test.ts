@@ -169,10 +169,12 @@ describe('block mode, and a comparison unavailable for a lockfile', () => {
     expect(lines[2]).toBe('new in this pull request: 1 (vulnerabilities gate; 1 already on the base)');
     expect(lines[3]).toBe('gate vulnerabilities (osv-scanner 2.4.0): ran, exit 1, 2 blocking');
     expect(lines[4]).toBe('findings: 2 (2 blocking):');
-    // The head block's last line on a run with rules from a trust base: where
-    // the control-change lines and the verdict are in this report.
+    // Under the named findings on a run with rules from a trust base: where
+    // the control-change lines and the verdict are in this report. Then, on
+    // a blocked run, the gate's next-step line, the head block's last.
     expect(lines[7]).toMatch(/^control-changes: count at report line [0-9]+; 0 proposed; verdict at report line [0-9]+$/);
-    expect(lines[8]).toBe('conductor run: 1 gate(s), 2 finding(s)');
+    expect(lines[8]).toMatch(/^next-step: vulnerabilities \(osv-scanner\) blocked\. /);
+    expect(lines[9]).toBe('conductor run: 1 gate(s), 2 finding(s)');
     expect(lines.some((l) => l.startsWith('present-on-base:'))).toBe(false);
   });
 });
