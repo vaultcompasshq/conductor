@@ -884,8 +884,15 @@ export function buildProgram(): Command {
             // from a file in the repository, and never process.argv[1], which
             // is an embedder's own script when it calls buildProgram().
             // planInit resolves both through their links and decides whether
-            // they may be recorded.
-            runtime: { node: process.execPath, entry: fileURLToPath(import.meta.url) },
+            // they may be recorded. process.argv[1] is passed only as the
+            // command whose directory may be recorded (issue 229), and
+            // planInit records that directory only when the command resolves
+            // to this very module.
+            runtime: {
+              node: process.execPath,
+              entry: fileURLToPath(import.meta.url),
+              ...(process.argv[1] === undefined ? {} : { command: process.argv[1] }),
+            },
           };
           const result = applyInit(planInit(initOptions), initOptions);
 
