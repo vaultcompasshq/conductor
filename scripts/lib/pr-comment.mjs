@@ -109,6 +109,9 @@ const NO_POLICY_LINE =
   /^no-policy: this workflow checks nothing until \.guardrails\.yaml is on the base branch; run conductor init and merge it$/;
 const POLICY_REMOVED_LINE =
   /^policy-removed: this pull request deletes \.guardrails\.yaml; once merged, nothing is enforced on the base branch and every pull-request run is refused until a policy is back on it$/;
+// Gates that ran clean and scanned nothing, and why: fixed words and a count.
+const NOTHING_SCANNED_LINE =
+  /^nothing-scanned: (?:nothing is staged, so [0-9]+ gate\(s\) run on the staged set had nothing to scan|[0-9]+ gate\(s\) reported 0 files scanned)$/;
 const RUN_LEVEL_LINE = new RegExp(
   '^(?:present-on-base: [0-9]+ reported, not blocking' +
     '|intent-spec: (?:none chosen, two or more specs matched the branch equally' +
@@ -119,7 +122,8 @@ const RUN_LEVEL_LINE = new RegExp(
     '|new in this pull request: [0-9]+ \\(vulnerabilities gate; [0-9]+ already on the base\\)' +
     `|${PROPOSAL_LINE.source.slice(1, -1)}` +
     `|${NO_POLICY_LINE.source.slice(1, -1)}` +
-    `|${POLICY_REMOVED_LINE.source.slice(1, -1)})$`
+    `|${POLICY_REMOVED_LINE.source.slice(1, -1)}` +
+    `|${NOTHING_SCANNED_LINE.source.slice(1, -1)})$`
 );
 const GATE_REASON =
   'binary-missing|configured-command-missing|spawn-failed|gate-error|unparseable-output|preparation-failed' +

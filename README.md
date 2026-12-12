@@ -1424,7 +1424,8 @@ and `conductor/gate-failed`, which count toward the exit code, and diagnostics
 that never do: `conductor/blocking-count-mismatch` and
 `conductor/blocking-threshold-unknown`, plus the `conductor/` notes on what the
 vulnerabilities gate was handed and how it was run, such as
-`conductor/lockfiles-empty`.
+`conductor/lockfiles-empty`, and the `conductor/nothing-scanned` note on a
+dep-guard or vault-guard run that examined nothing.
 
 Also out: intent at the cohesion level, which is what a merge or a
 promotion would want; and anything that

@@ -974,6 +974,85 @@ export function decideTrustBase(
   return { ref: trustBase, withheld: null, refused: null, proposals: [] };
 }
 
+/**
+ * Why a gate that ran clean is reported as having scanned nothing: the run
+ * was `--staged` and git reports nothing staged, or the gate's own output
+ * says it scanned 0 files. A closed set, because the report's run-level
+ * line for it is a closed shape (src/output-text.ts#nothingScannedLines).
+ */
+export type NothingScannedReason = 'staged-set-empty' | 'zero-files-reported';
+
+/** The words the nothing-to-scan note ends with too, so the two read alike. */
+const CLEAN_BECAUSE_NOTHING =
+  'the verdict is clean because there was nothing to read, not because a scan found nothing.';
+
+/**
+ * Whether the index holds no change against HEAD (against the empty tree
+ * before the first commit): what `--staged` hands a gate. Null when git
+ * could not say, which is reported as nothing at all.
+ */
+export function stagedSetEmpty(repoRoot: string): boolean | null {
+  const diff = runGit(repoRoot, ['diff', '--cached', '--quiet']);
+  if (diff.error !== undefined) {
+    return null;
+  }
+  return diff.status === 0 ? true : diff.status === 1 ? false : null;
+}
+
+/**
+ * A dep-guard or vault-guard run that exited clean with no finding and examined
+ * nothing: the reason and the `conductor/nothing-scanned` note for it, or
+ * null. Before this a run that scanned nothing read as a pass.
+ *
+ * Two facts, and conductor states only what it saw. On a `--staged` run it
+ * asks git whether anything is staged; the two gates' `--staged` scans what
+ * the commit adds, so with nothing staged they were handed nothing.
+ * vault-guard also reports how many files it scanned, and its own count
+ * outranks the index: a count above 0 is never called nothing, and a count
+ * of 0 is said whether or not the run was staged.
+ *
+ * A NOTE, NEVER A VERDICT: called only on the clean branch of runGate, after
+ * the exit code and the findings are fixed, and it changes neither.
+ */
+export function nothingScanned(
+  gate: Pick<GatePolicy, 'product'>,
+  facts: { staged: boolean; repoRoot: string; blocked: boolean; findings: number; filesScanned: unknown }
+): { reason: NothingScannedReason; diagnostic: Diagnostic } | null {
+  // `blocked` is the product profile's reading of the exit code, never a
+  // comparison made here.
+  if (facts.blocked || facts.findings !== 0) {
+    return null;
+  }
+  if (gate.product !== 'dep-guard' && gate.product !== 'vault-guard') {
+    return null;
+  }
+  const counted = gate.product === 'vault-guard' && typeof facts.filesScanned === 'number';
+  if (counted && facts.filesScanned !== 0) {
+    return null;
+  }
+  if (facts.staged && stagedSetEmpty(facts.repoRoot) === true) {
+    return {
+      reason: 'staged-set-empty',
+      diagnostic: {
+        code: 'conductor/nothing-scanned',
+        message:
+          `nothing is staged, so ${gate.product} --staged had nothing to scan` +
+          `${counted ? ' (it reported 0 files scanned)' : ''}; ${CLEAN_BECAUSE_NOTHING}`,
+      },
+    };
+  }
+  if (counted) {
+    return {
+      reason: 'zero-files-reported',
+      diagnostic: {
+        code: 'conductor/nothing-scanned',
+        message: `${gate.product} reported 0 files scanned, so nothing was scanned; ${CLEAN_BECAUSE_NOTHING}`,
+      },
+    };
+  }
+  return null;
+}
+
 export interface GateOutcome {
   role: GateRole;
   product: Product;
@@ -1005,6 +1084,12 @@ export interface GateOutcome {
    * against: the two facts that decide what the gate's verdict is even about.
    */
   intent?: { contractSource: ContractSource; baseRef: string | null; note?: string; changedPaths?: number };
+  /**
+   * Present only on a dep-guard or vault-guard run that exited clean with no
+   * finding and examined nothing, with why (`nothingScanned`, below). The
+   * report reads it to say so; the exit code never does.
+   */
+  nothingScanned?: NothingScannedReason;
   /**
    * Present only on a pull-request run. Whether this gate was put into
    * pull-request mode, and what it said was proposed.
@@ -3236,6 +3321,19 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
                 : { 'not-scanned': notScannedDetail(selection.notScanned) }),
             },
           };
+    // A run that examined nothing says so (words only: the exit code and the
+    // findings above are already fixed). Never in the preview, which has its
+    // own block and is never staged.
+    const nothing =
+      options.preview !== undefined
+        ? null
+        : nothingScanned(gate, {
+            staged: options.staged && argv.includes('--staged'),
+            repoRoot: options.repoRoot,
+            blocked,
+            findings: findings.length,
+            filesScanned: run.details.filesScanned,
+          });
     return {
       ...withRun,
       exitCode,
@@ -3247,7 +3345,9 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
         ...selectionDiagnostics,
         ...emptyDiagnostics,
         ...comparisonDiagnostics,
+        ...(nothing === null ? [] : [nothing.diagnostic]),
       ],
+      ...(nothing === null ? {} : { nothingScanned: nothing.reason }),
       ...(baseComparison === undefined ? {} : { baseComparison }),
       // The gate's own answer about the control inputs, folded onto the
       // decision the umbrella made before spawning it. A gate that was NOT
