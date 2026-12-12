@@ -342,6 +342,21 @@ describe('a clean run through the CLI', () => {
   });
 });
 
+describe('conductor run --help', () => {
+  it('ends with an Examples: section', () => {
+    // No repository and no policy file: help is printed before anything is
+    // read, so a bare temporary directory is enough.
+    const result = runCli(tempDir(), ['run', '--help'], tempDir());
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('Examples:');
+    // After the option list, not before it.
+    expect(result.stdout.indexOf('Examples:')).toBeGreaterThan(result.stdout.indexOf('--project <dir>'));
+    expect(result.stdout).toContain('conductor run --staged --stage commit');
+  });
+});
+
 describe('conductor run --output', () => {
   function allThreeStubbed(): string {
     const bin = tempDir();

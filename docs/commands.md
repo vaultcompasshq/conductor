@@ -93,6 +93,24 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   `node_modules`), or `recorded: false` with a `reason`. A refused hook
   carries no `hookRuntime`.
 
+Examples, the same ones `conductor init --help` prints:
+
+```
+# Print every file init would write or change, and write nothing.
+conductor init --dry-run
+
+# Write the policy file, the manifest and one pre-commit hook running the
+# commit-stage gates.
+conductor init --hook
+
+# Write the policy file and the manifest, and print the result as one line
+# of JSON for a script.
+conductor init --json
+
+# Remove exactly what a previous init wrote.
+conductor init --revert
+```
+
 The rest of this section, on hook managers already wired into the
 repository, applies only when `--hook` is given: none of it is consulted,
 and none of it can block the policy file from being written, on a plain
@@ -222,6 +240,28 @@ proceeds normally without mentioning them.
   that does not exist, is not a directory, or is not inside a git repository
   is a usage error naming the path and exits 2 rather than falling back to
   the current directory.
+
+Examples, the same ones `conductor run --help` prints:
+
+```
+# Run every enabled gate and print one text report.
+conductor run
+
+# What the pre-commit hook runs: the index against HEAD, commit-stage
+# gates only.
+conductor run --staged --stage commit
+
+# A pull-request run: rules from the base ref, and the intent gate measured
+# against what the branch changed since it. Needs a clone that has the ref.
+conductor run --base refs/remotes/origin/main --trust-base refs/remotes/origin/main
+
+# Write a SARIF log to a file, for a CI step that uploads it.
+conductor run --format sarif --output conductor.sarif
+
+# Report blocking findings without failing the run: exit 1 becomes exit 0.
+# A gate that could not run still exits 2.
+conductor run --advisory
+```
 
 ### Exit codes
 
