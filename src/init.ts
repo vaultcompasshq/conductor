@@ -71,6 +71,7 @@ import {
   closeSync,
   constants as fsConstants,
   existsSync,
+  fchmodSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -79,6 +80,7 @@ import {
   rmSync,
   rmdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs';
@@ -2077,13 +2079,20 @@ export function revertInit(options: InitOptions): RevertResult {
   // path, and a recorded path can spell the same place another way (on macOS
   // the temp directory is /var, a link to /private/var), which would
   // otherwise print as a climb out of the repository and back in.
-  const relative = (file: string): string => {
+  //
+  // The PARENT only, never the last component: a recorded entry that is
+  // itself a link is reported by its own name, which is what rmSync would
+  // remove, not by where it points.
+  const located = (file: string): string | null => {
     const resolved = path.resolve(root, file);
-    return path
-      .relative(root, resolveThroughLinks(resolved) ?? resolved)
+    const parent = resolveThroughLinks(path.dirname(resolved));
+    return parent === null ? null : path.join(parent, path.basename(resolved));
+  };
+  const relative = (file: string): string =>
+    path
+      .relative(root, located(file) ?? path.resolve(root, file))
       .split(path.sep)
       .join('/');
-  };
 
   // The manifest is committed input, so every path it names is contained to
   // the repository before anything is written or deleted. A crafted manifest
@@ -2120,12 +2129,14 @@ export function revertInit(options: InitOptions): RevertResult {
   //
   // Two computed paths count as init's own hook: the one --hook writes now,
   // and pre-commit in the effective hooks directory, which is where --hook
-  // wrote before husky was declared (or core.hooksPath changed) since.
+  // wrote before husky was declared since. A core.hooksPath changed since
+  // init is NOT covered: the hook init wrote is then in neither place, and
+  // its entry is refused as manifest-hook-path-not-hook.
   const location = hookLocationFor(options.cwd, root);
   const ownHooks = [...new Set([location.hookPath, location.executedHookPath])].flatMap(
     (hookPath) => {
       const real = resolveThroughLinks(hookPath);
-      return real === null ? [] : [{ hookPath, real }];
+      return real === null ? [] : [{ hookPath, real, at: located(hookPath) }];
     }
   );
   const realRoot = realOrResolved(root);
@@ -2152,12 +2163,21 @@ export function revertInit(options: InitOptions): RevertResult {
     const real = resolveThroughLinks(path.resolve(root, candidate));
     return real === null ? null : (ownHooks.find((own) => own.real === real)?.hookPath ?? null);
   };
+  // Where an entry itself sits, with only its parent resolved. Judging the
+  // resolved target alone let a link under .git/hooks pointing into the
+  // working tree pass as a working-tree file, and rmSync then removed the
+  // LINK. So a non-hook entry is judged by both spellings: it is refused if
+  // either is an own-hook path or inside a guarded directory.
+  const atOwnHook = (candidate: string): boolean => {
+    const at = located(candidate);
+    return ownHookFor(candidate) !== null || (at !== null && ownHooks.some((own) => own.at === at));
+  };
   for (const file of manifest.files) {
     const own = ownHookFor(file.path);
     if (own !== null && file.kind === 'hook') {
       continue;
     }
-    if (own !== null) {
+    if (file.kind !== 'hook' && atOwnHook(file.path)) {
       conflicts.push({
         path: relative(path.resolve(root, file.path)),
         reason: 'manifest-entry-at-hook-path',
@@ -2174,18 +2194,24 @@ export function revertInit(options: InitOptions): RevertResult {
         reason: 'manifest-hook-path-not-hook',
         guidance:
           `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} as the hook, but it is not a hook ` +
-          'path init computes for this repository, so nothing was written or removed. Repair or ' +
+          'path init computes for this repository, so nothing was written or removed. If ' +
+          'core.hooksPath has changed since init, set it back and re-run; otherwise repair or ' +
           'delete the manifest by hand.',
       });
       continue;
     }
     const real = resolveThroughLinks(path.resolve(root, file.path));
-    if (real === null || guarded.some((dir) => isWithin(dir, real))) {
+    const at = located(file.path);
+    if (
+      real === null ||
+      at === null ||
+      guarded.some((dir) => isWithin(dir, real) || isWithin(dir, at))
+    ) {
       conflicts.push({
         path: relative(path.resolve(root, file.path)),
         reason: 'manifest-path-in-git-directory',
         guidance:
-          `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} but resolves inside the git ` +
+          `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} but sits or resolves inside the git ` +
           'directory or the hooks directory, and it is not the hook init writes, so nothing was ' +
           'written or removed. Repair or delete the manifest by hand.',
       });
@@ -2367,8 +2393,21 @@ export function revertInit(options: InitOptions): RevertResult {
       // keeps the write from depending on that check staying where it is.
       if (!dryRun) {
         mkdirSync(path.dirname(restoreTo), { recursive: true });
-        writeFileSync(restoreTo, adopted.content, { encoding: 'utf8', flag: 'wx' });
-        chmodSync(restoreTo, 0o755);
+        // Exclusive create, and the mode set through the descriptor just
+        // opened, so neither step can land on something put at the path
+        // in between. writeFileSync on the descriptor loops over short
+        // writes. A failure after the create removes the file this call
+        // created, so a failed restore leaves no empty executable hook.
+        const fd = openSync(restoreTo, 'wx', 0o755);
+        try {
+          fchmodSync(fd, 0o755);
+          writeFileSync(fd, adopted.content, 'utf8');
+        } catch (error) {
+          closeSync(fd);
+          unlinkSync(restoreTo);
+          throw error;
+        }
+        closeSync(fd);
       }
       actions.push({
         kind: 'restore',

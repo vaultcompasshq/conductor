@@ -50,11 +50,14 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   `manifest-not-at-its-path`); when git tracks it under any case
   (`manifest-tracked`: a committed manifest says whatever a commit put in
   it); when it names a path inside the git directory, the common git
-  directory, the hooks directory or a `.git` file (`manifest-path-in-git-directory`);
+  directory, the hooks directory or a `.git` file, judged both by where the
+  entry sits and by where it resolves, so a link there pointing into the
+  working tree is refused too (`manifest-path-in-git-directory`);
   when a hook entry or the adopted hook is at a path that is not one of the
   two init computes for its own hook, the one `--hook` writes now and
   `pre-commit` in the hooks directory git runs
-  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`); and
+  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`; if
+  `core.hooksPath` has changed since init, set it back and re-run); and
   when any other entry names one of those two hook paths
   (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
   the marker init writes into every hook (another tool's, written since) is
