@@ -133,13 +133,16 @@ export type { HookManager, ManagedHookManager };
 /**
  * The node and conductor entry point a hook runs, recorded at init (issue
  * 215), plus the install's node_modules/.bin a worktree with none of its own
- * falls back to. Absolute paths on ONE machine, so they are written only
- * into a hook file under the git directory, which git never tracks.
+ * falls back to, and the directory of the conductor command that ran init
+ * (issue 229), where a global install keeps the gates beside it. Absolute
+ * paths on ONE machine, so they are written only into a hook file under the
+ * git directory, which git never tracks.
  */
 export interface RecordedRuntime {
   node: string;
   entry: string;
   bin: string | null;
+  commandDir: string | null;
 }
 
 /** A value as one single-quoted shell word: nothing in it is ever expanded. */
@@ -183,6 +186,7 @@ export function renderHook(runtime: RecordedRuntime | null): string {
 conductor_node=${shellWord(runtime?.node ?? '')}
 conductor_entry=${shellWord(runtime?.entry ?? '')}
 conductor_bin=${shellWord(runtime?.bin ?? '')}
+conductor_command_dir=${shellWord(runtime?.commandDir ?? '')}
 
 # A conductor installed only as a devDependency of this repository is not
 # on PATH, and was invisible to its own hook until this line existed: every
@@ -207,23 +211,34 @@ fi
 # PATH, first match wins, in the order 1.0.0 had with two additions (issue
 # 215): this checkout's node_modules/.bin; else, only when the checkout has
 # none, the recorded install's (a fresh worktree); then the PATH the hook was
-# given; then, LAST, the recorded node's own directory, so a gate or a shim
+# given; then the recorded node's own directory, so a gate or a shim
 # started through "#!/usr/bin/env node" finds a node when PATH has none,
-# without shadowing anything 1.0.0 found first. A directory that is empty
-# (a node at /) or holds the separator is never added: either would put a
-# relative or empty entry on PATH. The recorded node still runs by its
-# absolute path below.
+# without shadowing anything 1.0.0 found first; then, LAST (issue 229), the
+# directory of the conductor command that ran init, where a global install
+# (a custom npm prefix) keeps the gates, so they are found from a shell
+# whose PATH lacks that directory, again without shadowing anything found
+# earlier. A directory that is empty (a node at /) or holds the separator is
+# never added, and an empty PATH gets no separator from a directory added
+# before or after it: either would put a relative or empty entry, the
+# current directory, on PATH. The recorded
+# node still runs by its absolute path below.
 if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
-  PATH="$conductor_root/node_modules/.bin:$PATH"
+  PATH="$conductor_root/node_modules/.bin\${PATH:+:$PATH}"
 elif [ -n "$conductor_bin" ] && [ -d "$conductor_bin" ]; then
-  PATH="$conductor_bin:$PATH"
+  PATH="$conductor_bin\${PATH:+:$PATH}"
 fi
 conductor_node_off_path=0
 if [ -n "$conductor_node" ] && [ -x "$conductor_node" ]; then
   conductor_node_dir=\${conductor_node%/*}
   case "$conductor_node_dir" in
     ''|*:*) conductor_node_off_path=1 ;;
-    *) PATH="$PATH:$conductor_node_dir" ;;
+    *) PATH="\${PATH:+$PATH:}$conductor_node_dir" ;;
+  esac
+fi
+if [ -n "$conductor_command_dir" ] && [ -d "$conductor_command_dir" ]; then
+  case "$conductor_command_dir" in
+    *:*) ;;
+    *) PATH="\${PATH:+$PATH:}$conductor_command_dir" ;;
   esac
 fi
 export PATH
@@ -349,11 +364,45 @@ const HOOK = renderHook(null);
 const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
   // 1.0.0
   'bfedf3019c3b067ed6af3e1d6c6047595676263c3a76f0ae5a0c444b50922916',
+  // 1.1.0, with nothing recorded: tests/fixtures/hooks/conductor-1.1.0-pre-commit.sh.
+  // A 1.1.0 hook that recorded a runtime is compared with its recorded
+  // lines emptied (previousConductorHookSha256).
+  'a4024cf360a9c70aefceb8794aa4fc48afe3d97f52ed6a6f19b5ba8a829c62bf',
 ]);
 
+type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir';
+
+const RECORDED_NAMES: readonly RecordedName[] = ['node', 'entry', 'bin', 'command_dir'];
+
+/** One `conductor_<name>=` line: one or more single-quoted words, nothing unquoted. */
+function recordedLine(name: RecordedName): RegExp {
+  return new RegExp(`^conductor_${name}=((?:'[^']*'|\\\\')+)$`, 'm');
+}
+
+// eslint-disable-next-line no-control-regex
+const RECORDED_CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Whether every recorded line present in a hook holds, unquoted, either
+ * nothing or an absolute path with no control character: the only values
+ * recordRuntime records (it resolves every path with realpathSync.native
+ * and refuses control characters), and so the only ones any released
+ * conductor wrote. A relative value, or one spanning lines, is an edit.
+ */
+function recordedValuesPlausible(text: string): boolean {
+  return RECORDED_NAMES.every((name) => {
+    const value = recordedValue(text, name);
+    return (
+      value === undefined ||
+      value === '' ||
+      (path.isAbsolute(value) && !RECORDED_CONTROL_CHARACTER.test(value))
+    );
+  });
+}
+
 /** The value of one `conductor_<name>=` line of a hook, unquoted, or undefined. */
-function recordedValue(text: string, name: 'node' | 'entry' | 'bin'): string | undefined {
-  const line = new RegExp(`^conductor_${name}=((?:'[^']*'|\\\\')*)$`, 'm').exec(text);
+function recordedValue(text: string, name: RecordedName): string | undefined {
+  const line = recordedLine(name).exec(text);
   if (line === null) {
     return undefined;
   }
@@ -361,18 +410,48 @@ function recordedValue(text: string, name: 'node' | 'entry' | 'bin'): string | u
 }
 
 /**
+ * The digest of a hook with the value on each of its recorded lines emptied
+ * (issue 229): what a released body that recorded a runtime (1.1.0) reads
+ * as when compared with PREVIOUS_HOOK_SHA256. Only a line that is exactly
+ * `conductor_<name>=` and one or more single-quoted shell words is emptied,
+ * and only when every value is one recordRuntime could have written
+ * (recordedValuesPlausible), else null; every other byte still has to
+ * match a released body.
+ */
+function previousConductorHookSha256(text: string): string | null {
+  if (!recordedValuesPlausible(text)) {
+    return null;
+  }
+  let cleared = text;
+  for (const name of RECORDED_NAMES) {
+    cleared = cleared.replace(recordedLine(name), `conductor_${name}=''`);
+  }
+  return sha256(cleared);
+}
+
+/**
  * Whether a hook is exactly what this version's renderHook writes for the
- * values on its own three recorded lines (issue 215): conductor's hook,
- * whatever node it recorded. The digest with those three lines normalised.
+ * values on its own four recorded lines (issues 215 and 229): conductor's
+ * hook, whatever node it recorded. The digest with those lines normalised.
  */
 function isCurrentConductorHook(text: string): boolean {
   const node = recordedValue(text, 'node');
   const entry = recordedValue(text, 'entry');
   const bin = recordedValue(text, 'bin');
-  if (node === undefined || entry === undefined || bin === undefined) {
+  const commandDir = recordedValue(text, 'command_dir');
+  if (
+    node === undefined ||
+    entry === undefined ||
+    bin === undefined ||
+    commandDir === undefined ||
+    !recordedValuesPlausible(text)
+  ) {
     return false;
   }
-  const runtime = node === '' && entry === '' && bin === '' ? null : { node, entry, bin: bin === '' ? null : bin };
+  const runtime =
+    node === '' && entry === '' && bin === '' && commandDir === ''
+      ? null
+      : { node, entry, bin: bin === '' ? null : bin, commandDir: commandDir === '' ? null : commandDir };
   return renderHook(runtime) === text;
 }
 
@@ -563,7 +642,7 @@ export interface InitOptions {
    * and never read from the repository. Recorded into the hook only where
    * recordRuntime allows it. Absent, the hook finds conductor on PATH.
    */
-  runtime?: { node: string; entry: string };
+  runtime?: { node: string; entry: string; command?: string };
   /**
    * Act on a file that has changed since init wrote it: on init, replace a
    * managed hook somebody has edited; on revert, remove one. Never touches a
@@ -768,6 +847,122 @@ function isWithin(parent: string, candidate: string): boolean {
   );
 }
 
+/** Owner, group and mode of one directory, as statSync gives them. */
+export interface DirectoryStat {
+  uid: number;
+  gid: number;
+  mode: number;
+}
+
+/**
+ * Whether a command directory (issue 229) may be recorded for the hook to
+ * put on PATH: nobody but root or, on macOS, an admin (who can already
+ * become root) can add a file to it or swap it for another directory.
+ * `chain` is the stat of the directory itself first, then of every
+ * ancestor up to the file system root; an empty chain is refused.
+ *
+ * The directory itself:
+ *  - is owned by the current user or by root;
+ *  - is never world-writable, sticky or not, so /tmp never passes;
+ *  - is group-writable only on darwin, and then only when its group is
+ *    gid 0 (wheel) or gid 80 (admin), whose members can already become
+ *    root. That is the layout Homebrew documents for its bin directory.
+ *    Everywhere else group write is refused, gid 0 on linux included, and
+ *    so is any other group, the user's own gid included, since a
+ *    user-private group cannot be assumed: a group-writable npm prefix made
+ *    under umask 002 on linux is not recorded.
+ *
+ * Every ancestor, because whoever can write an ancestor can rename the
+ * directory below it away and put another in its place, while the recorded
+ * node and entry, which may sit elsewhere, stay intact:
+ *  - is owned by the current user or by root;
+ *  - is writable by others only under the same group rule, or when it has
+ *    the sticky bit, which stops anyone but an entry's owner (or root) from
+ *    renaming or removing that entry: so /tmp is fine as an ancestor.
+ *
+ * Checked once, at init. The hook re-checks nothing but that the recorded
+ * path is still a directory. So under a sticky ancestor such as /tmp, if
+ * the recorded directory is later removed, another user can create that
+ * path again and the hook would use it; a directory whose ancestors the
+ * user owns and nobody else can write does not have this. Do not install
+ * into a shared temporary directory.
+ *
+ * Where there is no uid (Windows) the owner tests are skipped. A directory
+ * there is not expected to be recorded at all: Node (libuv) reports a
+ * directory's mode with write for owner, group and other unless it carries
+ * the read-only attribute, so the drive root, and any ancestor without that
+ * attribute, reads as world-writable without the sticky bit and is refused.
+ * Not verified on Windows.
+ */
+export function commandDirTrusted(
+  chain: readonly DirectoryStat[],
+  who: { uid: number | undefined; platform: NodeJS.Platform }
+): boolean {
+  if (chain.length === 0) {
+    return false;
+  }
+  return chain.every((stat, index) => {
+    if (who.uid !== undefined && stat.uid !== who.uid && stat.uid !== 0) {
+      return false;
+    }
+    if (index > 0 && (stat.mode & 0o1000) !== 0) {
+      return true;
+    }
+    if ((stat.mode & 0o002) !== 0) {
+      return false;
+    }
+    if ((stat.mode & 0o020) !== 0) {
+      return who.platform === 'darwin' && (stat.gid === 0 || stat.gid === 80);
+    }
+    return true;
+  });
+}
+
+/**
+ * Whether `dir` is inside any git working tree (issue 229): 'inside',
+ * 'outside' only when git says it is not a repository, and 'unknown' for
+ * anything else (git missing, a git directory rather than a working tree, a
+ * repository git refuses to read, a broken .git file met on the way up),
+ * which callers treat as inside. git
+ * discovers the repository from `dir` itself: the variables that would
+ * point it elsewhere or stop the search early are removed, and the locale
+ * is C so the "not a git repository" message can be read.
+ */
+function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', GIT_DISCOVERY_ACROSS_FILESYSTEM: '1' };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'LANGUAGE']) {
+    delete env[name];
+  }
+  const probe = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
+    encoding: 'utf8',
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (probe.error !== undefined) {
+    return 'unknown';
+  }
+  if (probe.status === 0) {
+    return probe.stdout.trim() === 'true' ? 'inside' : 'unknown';
+  }
+  // Only git's own "searched every parent and found nothing". A bare "not a
+  // git repository: <gitdir>" is a broken .git file met during the search,
+  // where git stops before any working tree further up, so it says nothing
+  // about being outside one.
+  return /not a git repository \(or any of the parent directories\)/.test(probe.stderr) ? 'outside' : 'unknown';
+}
+
+/** The stat of `dir` and of each of its ancestors, up to the root. */
+function directoryChain(dir: string): DirectoryStat[] {
+  const chain: DirectoryStat[] = [];
+  for (let current = dir; ; current = path.dirname(current)) {
+    const { uid, gid, mode } = statSync(current);
+    chain.push({ uid, gid, mode });
+    if (path.dirname(current) === current) {
+      return chain;
+    }
+  }
+}
+
 /**
  * A path resolved through every symbolic link on it, including a hook file
  * or hooks directory that is itself a link. A part that does not exist yet
@@ -817,7 +1012,7 @@ function recordRuntime(
   cwd: string,
   root: string,
   hookPath: string,
-  runtime: { node: string; entry: string }
+  runtime: { node: string; entry: string; command?: string }
 ): NonNullable<InitResult['hookRuntime']> {
   const commonDir = gitOutput(cwd, ['rev-parse', '--git-common-dir']);
   const gitDir = realOrResolved(path.resolve(cwd, commonDir ?? '.git'));
@@ -901,7 +1096,50 @@ function recordRuntime(
   } catch {
     bin = null;
   }
-  return { recorded: true, node: resolved[0] as string, entry: resolved[1] as string, bin };
+  // Issue 229: the directory of the conductor command that ran init, the
+  // bin directory of links an npm-style global install keeps the gates in,
+  // or not at all. Unlike node and entry this is a whole directory the hook
+  // puts on PATH, so the rules are stricter. Recorded only when:
+  //  - that command resolves to the very entry point recorded above, so an
+  //    embedder's own script is never taken for it, and its directory is not
+  //    the entry's own (a command that is the entry file, as a pnpm or volta
+  //    shim runs it, has no separate directory to record);
+  //  - the directory, resolved through its links (the resolved path is the
+  //    one checked and recorded), is outside the working tree altogether,
+  //    node_modules included, and is not the recorded bin: the checkout's
+  //    own install is already searched, and conductor_bin is used only when
+  //    a checkout has none, which an unconditional append would bypass;
+  //  - it is outside every git working tree, not only this one (a
+  //    superproject's tracked directory, a sibling checkout): git is asked
+  //    from the directory itself (workTreeAt), and anything but "not a
+  //    repository" records nothing. So a home directory that is itself a
+  //    git working tree records nothing;
+  //  - nobody but root or, on macOS, an admin can add a file to it or swap
+  //    it, judged on it and every ancestor (commandDirTrusted). Any stat
+  //    or git failure records nothing.
+  const entry = resolved[1] as string;
+  let commandDir: string | null = null;
+  const command = runtime.command;
+  if (command !== undefined && path.isAbsolute(command) && !controlCharacter.test(command)) {
+    try {
+      const real = realpathSync.native(path.dirname(command));
+      const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+      commandDir =
+        realpathSync.native(command) === entry &&
+        statSync(real).isDirectory() &&
+        real !== path.dirname(entry) &&
+        !isWithin(realRoot, real) &&
+        real !== bin &&
+        !controlCharacter.test(real) &&
+        commandDirTrusted(directoryChain(real), { uid, platform: process.platform }) &&
+        workTreeAt(real) === 'outside'
+          ? real
+          : null;
+    } catch {
+      commandDir = null;
+    }
+  }
+  return { recorded: true, node: resolved[0] as string, entry, bin, commandDir };
 }
 
 export function planInit(options: InitOptions): InitResult {
@@ -1084,7 +1322,12 @@ export function planInit(options: InitOptions): InitResult {
   }
   const expectedHook =
     base.hookRuntime?.recorded === true
-      ? renderHook({ node: base.hookRuntime.node, entry: base.hookRuntime.entry, bin: base.hookRuntime.bin })
+      ? renderHook({
+          node: base.hookRuntime.node,
+          entry: base.hookRuntime.entry,
+          bin: base.hookRuntime.bin,
+          commandDir: base.hookRuntime.commandDir,
+        })
       : HOOK;
 
   // Under husky this is the TRACKED file, never the dispatcher: reading the
@@ -1129,7 +1372,8 @@ export function planInit(options: InitOptions): InitResult {
     } else if (
       installed === recorded ||
       isCurrentConductorHook(existingHook) ||
-      PREVIOUS_HOOK_SHA256.has(installed)
+      PREVIOUS_HOOK_SHA256.has(installed) ||
+      PREVIOUS_HOOK_SHA256.has(previousConductorHookSha256(existingHook) ?? '')
     ) {
       // On disk it is exactly what the manifest says a previous init wrote,
       // so nobody has touched it since and it is the umbrella's to replace.
@@ -1145,7 +1389,9 @@ export function planInit(options: InitOptions): InitResult {
             ? 'update: the installed hook is from an older conductor, or records a different node or conductor'
             : isCurrentConductorHook(existingHook)
               ? 'update: the installed hook is this conductor\'s, recording a different node or conductor'
-              : 'update: the installed hook is from an older conductor, byte for byte the body a release wrote',
+              : PREVIOUS_HOOK_SHA256.has(installed)
+                ? 'update: the installed hook is from an older conductor, byte for byte the body a release wrote'
+                : 'update: the installed hook is from an older conductor, the body a release wrote apart from the paths it recorded',
       });
       writes.push({ path: hookPath, content: expectedHook, executable: true, kind: 'hook' });
     } else if (options.force) {
@@ -2293,6 +2539,12 @@ export function renderInitHuman(result: InitResult): string {
       `The hook runs ${result.hookRuntime.entry} with the node at ${result.hookRuntime.node}, recorded on this ` +
         'machine, so it does not depend on PATH; re-run "conductor init --hook" after moving either.'
     );
+    if (result.hookRuntime.commandDir !== null) {
+      lines.push(
+        `A gate not found on PATH is looked for last in ${result.hookRuntime.commandDir}, the directory of the ` +
+          'conductor command that ran this init.'
+      );
+    }
   } else if (result.hookRuntime?.recorded === false) {
     lines.push(
       `The hook finds conductor through node_modules/.bin and PATH, because the runtime was not recorded: ${result.hookRuntime.reason}.`
