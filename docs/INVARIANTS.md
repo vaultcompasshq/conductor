@@ -3291,8 +3291,22 @@ What the hook runs, first match wins: the checkout's own
 `node_modules/.bin/conductor`, as in 1.0.0; the recorded pair when both
 exist; `conductor` on `PATH`. `PATH` is the checkout's `node_modules/.bin`
 (or the recorded install's when the checkout has none), then the `PATH` the
-hook was given, then the recorded node's directory last, never added when
-it is empty or holds a `:`. A recorded node that is gone or not executable,
+hook was given, then the recorded node's directory, never added when it is
+empty or holds a `:`, then last the directory of the conductor command that
+ran init (issue 229), only when it is a directory and holds no `:`; an
+empty `PATH` gets no leading separator. That directory is recorded by
+src/init.ts#recordRuntime only when the command resolves to the recorded
+entry and is in another directory, is outside every git working tree
+(asked of git from the directory itself; anything but "not a git
+repository" records nothing) and is not the recorded `bin`, and when it and
+every ancestor are owned by the current user or root, it is never
+world-writable, an ancestor is writable by others only with the sticky bit,
+and group write is accepted only on darwin for gid 0 or gid 80
+(src/init.ts#commandDirTrusted), so neither a repository's tracked content
+nor another local user chooses what is in it. Appended last, it shadows
+nothing of the same name found earlier; a gate with two candidate names
+(intent-guard, intent-guard-check) is looked up name by name across all of
+`PATH`, so its first name here wins over its second name found earlier. A recorded node that is gone or not executable,
 or a recorded entry that is gone, is named on stderr and the hook falls
 back to `PATH`; with nothing there either it exits 1 with one last line
 naming that path and the fix. `init --hook` from a linked worktree with no
@@ -3300,13 +3314,15 @@ naming that path and the fix. `init --hook` from a linked worktree with no
 because git runs the common directory's hooks, which lie outside that
 worktree; one with a `core.hooksPath` inside it is written to as usual. The hook an installed one is compared against, for "already
 installed", is the one this run would write. An installed hook that is
-this version's text for the values on its own three recorded lines
+this version's text for the values on its own four recorded lines
 (src/init.ts#isCurrentConductorHook), or byte for byte a released body
-(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's), is updated even with no
-manifest, so a moved node after a `git clean` is not an edit. Pinned by
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's and 1.1.0's) once the values on
+its recorded lines are emptied (src/init.ts#previousConductorHookSha256),
+is updated even with no manifest, so a moved node after a `git clean` is not an edit. Pinned by
 tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
 tests/init.test.ts (describe block "the last line of a hook that could not find conductor (issue 215)"),
 tests/init.test.ts (describe block "re-init over the hook body 1.0.0 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.1.0 actually shipped"),
 tests/init.test.ts (describe block "init --hook from a linked worktree")
 and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
 
@@ -3871,10 +3887,16 @@ the whole operation on any of these:
   hook entry, under the marker rule below, may remove a hook. This matters
   where the hooks directory is not guarded, as with husky 9's
   `.husky/pre-commit` or a `core.hooksPath` of `.`.
-- Any other entry that resolves inside the git directory, the common git
-  directory, the hooks directory (unless that is the root itself, from a
-  `core.hooksPath` of `.`) or a root `.git` file is refused as
-  `manifest-path-in-git-directory`.
+- Any other entry that sits or resolves inside the git directory, the
+  common git directory, the hooks directory (unless that is the root
+  itself, from a `core.hooksPath` of `.`) or a root `.git` file is refused
+  as `manifest-path-in-git-directory`. Both spellings are judged: the
+  resolved target, and the entry's own location with only its parent
+  resolved. Judging the target alone let a link in `.git/hooks` that points
+  at a working-tree script pass as a working-tree file, and revert then
+  removed the link. Non-hook entries are tested against the own-hook paths
+  the same two ways. Reported paths name an entry by where it sits, with its parent directory
+  resolved.
 
 Then two rules while acting. A recorded hook is removed only when it
 carries the marker init writes into every hook. One without it is a hook
@@ -3901,12 +3923,18 @@ as the executable hook when the own-hook path is empty, as it is in a fresh
 hook path, which reads as gone, and its `adopted.path` names the same path.
 Every check above passes, because such a manifest is indistinguishable from
 the one a real `init --hook --adopt` leaves after the hook was deleted by
-hand. Closing it would need an authenticated manifest, one revert can tell
-init wrote; nothing here does that. The commit route, the one a clone
+hand. The same holds when the installed conductor hook is there: an
+untracked forged manifest that records it with its matching digest has it
+removed and the adopted content restored in its place, which is exactly
+what a legitimate `--adopt` revert does. Whoever can write the untracked
+manifest can already write the hook itself. Closing it would need an
+authenticated manifest, one revert can tell init wrote; nothing here does
+that. The commit route, the one a clone
 delivers, is closed by the tracked and exact-path checks.
 
 Pinned by
 tests/init.test.ts ("refuses a committed manifest outright, and writes no hook"),
+tests/init.test.ts ("refuses a manifest that is only in HEAD, untracked in the index"),
 tests/init.test.ts ("refuses an untracked manifest whose adopted.path is another hook in .git/hooks"),
 tests/init.test.ts ("refuses a files entry at .git/HEAD whose digest matches, and HEAD survives"),
 tests/init.test.ts ("refuses a hook entry at a missing path outside the git directory, and writes nothing"),

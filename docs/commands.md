@@ -27,9 +27,10 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   checkout has no `node_modules/.bin/conductor` of its own, so starting
   conductor does not depend on the PATH of the shell making the commit (see
   [The hook](design-notes.md#the-hook)). The gates are still found in
-  `node_modules/.bin`, on that PATH, or beside the recorded node, and one
-  found in none of them is `binary-missing`; re-run `conductor init --hook`
-  after moving either. Run it from the main checkout: from a linked
+  `node_modules/.bin`, on that PATH, beside the recorded node, or, last, in
+  the directory of the conductor command that ran init (a global bin
+  directory such as a custom npm prefix's), and one found in none of them is
+  `binary-missing`, which blocks the commit when that gate is enforced; re-run `conductor init --hook` after moving either. Run it from the main checkout: from a linked
   worktree with no `core.hooksPath` the hook is refused
   (`linked-worktree`), since every worktree runs the main checkout's hook.
   A `core.hooksPath` inside that worktree is written to as usual, since git
@@ -49,11 +50,14 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   `manifest-not-at-its-path`); when git tracks it under any case
   (`manifest-tracked`: a committed manifest says whatever a commit put in
   it); when it names a path inside the git directory, the common git
-  directory, the hooks directory or a `.git` file (`manifest-path-in-git-directory`);
+  directory, the hooks directory or a `.git` file, judged both by where the
+  entry sits and by where it resolves, so a link there pointing into the
+  working tree is refused too (`manifest-path-in-git-directory`);
   when a hook entry or the adopted hook is at a path that is not one of the
   two init computes for its own hook, the one `--hook` writes now and
   `pre-commit` in the hooks directory git runs
-  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`); and
+  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`; if
+  `core.hooksPath` has changed since init, set it back and re-run); and
   when any other entry names one of those two hook paths
   (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
   the marker init writes into every hook (another tool's, written since) is
@@ -88,9 +92,14 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   the same as without it: 0 when the result is ok, 2 when it is not, and on a
   failed run the JSON is still written to stdout rather than the text to
   stderr. With `--hook`, when a hook is written or planned, the result
-  carries `hookRuntime`: `recorded: true` with the `node`, `entry` and `bin`
-  the hook records (`bin` is null unless conductor is installed in a
-  `node_modules`), or `recorded: false` with a `reason`. A refused hook
+  carries `hookRuntime`: `recorded: true` with the `node`, `entry`, `bin`
+  and `commandDir` the hook records (`bin` is null unless conductor is
+  installed in a `node_modules`; `commandDir` is the directory of the
+  conductor command that ran init, null unless that command is a link to the
+  recorded entry from another directory outside every git working tree
+  that nobody but root or, on macOS, an admin can write or swap; see
+  [The hook](design-notes.md#the-hook)), or `recorded: false` with
+  a `reason`. A refused hook
   carries no `hookRuntime`.
 
 Examples, the same ones `conductor init --help` prints:

@@ -33,12 +33,36 @@ the path it looked in and the fix. A hook written under `.git/hooks` by
 conductor 1.1.0 or later runs the node and conductor that ran
 `conductor init --hook`, so conductor starts whatever the PATH of an agent
 shell that loads no version manager. The gates must still be where it looks:
-in `node_modules/.bin`, on that shell's PATH, or beside the recorded node (as
-npm's default global install and nvm put them). Gates in a separate global
-directory (`pnpm add -g`, volta, a custom npm prefix) that is not on that
-shell's PATH are reported `binary-missing` and the commit is blocked with
-exit 2: put that directory on the shell's PATH or make the gates
-devDependencies. A hook written earlier, or one whose recorded
+in `node_modules/.bin`, on that shell's PATH, beside the recorded node (as
+npm's default global install and nvm put them), or, in a hook written by a
+release after 1.1.0, last in the directory of the conductor command that ran
+init. That directory is recorded only when conductor was started through a
+link in a bin directory of links (npm-style global installs: a custom npm
+prefix, Homebrew's node), only when it is outside every git working tree
+(this repository, a superproject, any other checkout; a home directory that
+is itself a git working tree records nothing), and only when nobody but root
+or, on macOS, an admin (who can already become root) can add a file to it
+or swap it: it and every directory above it are owned by you or root, it is
+never world-writable, a directory above it is world-writable only with the
+sticky bit (as `/tmp` is), and group write is accepted only on macOS for
+group wheel (gid 0) or admin (gid 80). That covers Homebrew's bin directory
+as Homebrew documents its layout (owner you, group admin, group-writable);
+this is from that documentation, not tested on a real Homebrew prefix. Any
+other group-writable directory is not recorded, for example an npm prefix
+made under umask 002 on Linux. pnpm and volta shims start node with the
+entry file itself as `argv[1]`, so there is no separate directory to record;
+this is reasoned from how those shims work, not tested against real
+installs. An enforced gate in a directory that is not recorded and not on
+that shell's PATH is reported `binary-missing` and the commit is blocked
+with exit 2 (an unenforced one is reported and does not block); put that
+directory on the shell's PATH or make the gates devDependencies. These
+conditions are checked once, when `conductor init --hook` runs; the hook
+only checks that the directory is still there. Do not install conductor
+under a shared temporary directory such as `/tmp`: if the recorded
+directory is later removed, another user could create it again and the
+hook would use it. On Windows the directory is not expected to be recorded
+(not verified there). A hook
+written earlier, or one whose recorded
 node has since moved, needs `conductor init --hook` re-run from a shell where
 conductor runs. Or remove the hook with `conductor init --revert`; it is
 optional.
@@ -68,10 +92,11 @@ outside the repository (a global hooks directory). Run it from the main
 checkout, not a linked worktree: every worktree runs the main checkout's
 hook. A hook under `.git/hooks` records the node and conductor that ran
 `conductor init --hook`, and, when conductor is installed in a
-`node_modules`, that install's `node_modules/.bin` (a global install records
-no such directory), so agents committing from fresh worktrees with no
-`node_modules` go through it too when the gates are there, beside the
-recorded node, or on their PATH; a
+`node_modules`, that install's `node_modules/.bin`, and, under the rules
+above, the directory of the conductor command outside the repository, so
+agents committing from fresh worktrees with no `node_modules` go through it
+too when the gates are there, beside the recorded node, on their PATH, or in
+that recorded command directory; a
 checkout's own `node_modules/.bin/conductor` still wins when there is one. A
 hook in a tracked file (husky's) records nothing and looks in the checkout's
 own `node_modules/.bin` and then on `PATH`.
