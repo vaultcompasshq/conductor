@@ -30,6 +30,7 @@ import {
   controlChangesPointer,
   findingSummaryLines,
   gateSummaryLines,
+  nextStepLines,
   renderText,
 } from '../src/output-text.js';
 import { type RunResult, refusedTrustBase } from '../src/run.js';
@@ -3470,7 +3471,13 @@ describe('action.yml: the verdict token from the gates step', () => {
       const run = runGatesForVerdict({ body, exit: blocking > 0 ? 1 : 0 });
       const token = (body.split('\n')[1] ?? '').replace('verdict-token: ', '');
       expect(token).toMatch(blocking > 0 ? /^blocked \(/ : /^pass$/);
-      expect(run.summary).toBe(`conductor verdict: ${token}\n\n${gatesBlock(gateSummaryLines(report))}${fence(expected)}`);
+      // A blocked run's next-step line follows the findings, as text; a run that passed has none.
+      const nextSteps = nextStepLines(report);
+      expect(nextSteps).toHaveLength(blocking > 0 ? 1 : 0);
+      expect(run.summary).toBe(
+        `conductor verdict: ${token}\n\n${gatesBlock(gateSummaryLines(report))}${fence(expected)}` +
+          nextSteps.map((line) => `${line}\n\n`).join('')
+      );
     }
   });
 
@@ -3724,7 +3731,9 @@ describe('action.yml: the verdict token from the gates step', () => {
     ]);
     expect(lines[9]).toBe('findings: 1 (1 blocking):');
     expect(lines[10]).toMatch(/^finding: BLOCKING vault-guard [\x20-\x7e]+$/);
-    expect(lines.slice(11)).toEqual(['```', '', '']);
+    // Under the fence, the blocked gate's next-step line: conductor's own words, nothing from the finding.
+    expect(lines.slice(11)).toEqual(['```', '', ...nextStepLines(report), '', '']);
+    expect(nextStepLines(report)).toHaveLength(1);
     expect(lines[10]).not.toMatch(/[`<>]/);
     expect(run.summary).not.toContain('::error::');
     expect(run.summary).not.toContain('##[');

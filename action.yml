@@ -1502,8 +1502,9 @@ runs:
               finding_shape='^finding: BLOCKING [ -~]+$'
               more_shape='^and [0-9]{1,7} more blocking$'
               #
-              # THE POINTER LINE, last in the head block (audit 2026-12-08,
-              # M1): where in the report the control-change count line, its
+              # THE POINTER LINE, directly under the named findings (audit
+              # 2026-12-08, M1; the next-step lines, below, come under it):
+              # where in the report the control-change count line, its
               # "proposed" lines and the verdict sentence are. The preview
               # block, when there is one, is printed directly under the
               # verdict sentence, so its header is two lines under that line.
@@ -1514,12 +1515,31 @@ runs:
               # WITHOUT searching the report for them.
               line_number='[1-9][0-9]{0,6}'
               control_pointer_shape="^control-changes: count at report line ($line_number); (0 proposed|($line_number) proposed, at report lines ($line_number) to ($line_number)); verdict at report line ($line_number)\$"
+              #
+              # THE NEXT-STEP LINES, under the pointer line (or, on a run with
+              # no pointer line, under the named findings), on a blocked run:
+              # one per gate that blocked, saying which gate, the two flags
+              # that show its full report, and where the documentation says
+              # how to fix a finding or record a reviewed one. A closed shape:
+              # a role (written twice, and the two must be the same), a
+              # product, fixed words and ONE fixed address, a page of
+              # conductor's own repository. Nothing a pull request or a gate
+              # printed is in the line, which is why it is copied as text and
+              # not into a code fence. At most five. One is copied only on a
+              # run whose token is blocked or advisory-blocked, and only for
+              # a gate the lines above list as having run, enforced. They are
+              # the last lines of the head block, so an Action older than
+              # they are stops above them having read everything it knows.
+              gate_role='dependencies|secrets|intent|secrets-history|vulnerabilities'
+              next_step_shape="^next-step: ($gate_role) \\((dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)\\) blocked\\. Full report: re-run with --gate ($gate_role) --verbose\\. To fix a finding or, as a maintainer, allow one: https://github\\.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook\\.md#6-record-reviewed-findings-in-each-gates-own-file\$"
+              next_step_lines=()
               gate_lines=()
               findings_lines=()
               finding_total=0
               head_line_number=0
               # Where the scan is: 0 above the findings block, 1 inside it,
-              # 2 below it, where only the pointer line is read.
+              # 2 below it, where the pointer line is read, at most one, and
+              # 3 below that, where only next-step lines are read.
               head_stage=0
               # The last line of the head block that was read and accepted.
               # A pointer is believed only when it points below it.
@@ -1588,19 +1608,42 @@ runs:
                   fi
                   head_stage=2
                 fi
-                # Below the findings block: the pointer line, or nothing. The
-                # scan ends here either way.
-                if [[ "$head_line" =~ $control_pointer_shape ]]; then
-                  control_count_at="${BASH_REMATCH[1]}"
-                  # Empty for "0 proposed", where the three groups took no
-                  # part in the match.
-                  if [ -n "${BASH_REMATCH[3]:-}" ]; then
-                    control_proposed="${BASH_REMATCH[3]}"
-                    control_first="${BASH_REMATCH[4]}"
-                    control_last="${BASH_REMATCH[5]}"
+                # Below the findings block: the pointer line, at most one and
+                # only as the first line here, then the next-step lines. The
+                # first line that is neither ends the scan.
+                if [ "$head_stage" -eq 2 ]; then
+                  head_stage=3
+                  if [[ "$head_line" =~ $control_pointer_shape ]]; then
+                    control_count_at="${BASH_REMATCH[1]}"
+                    # Empty for "0 proposed", where the three groups took no
+                    # part in the match.
+                    if [ -n "${BASH_REMATCH[3]:-}" ]; then
+                      control_proposed="${BASH_REMATCH[3]}"
+                      control_first="${BASH_REMATCH[4]}"
+                      control_last="${BASH_REMATCH[5]}"
+                    fi
+                    verdict_at="${BASH_REMATCH[6]}"
+                    head_end="$head_line_number"
+                    continue
                   fi
-                  verdict_at="${BASH_REMATCH[6]}"
-                  head_end="$head_line_number"
+                fi
+                # A next-step line: the closed shape whole, the same role in
+                # both places, on a run whose token says it blocked, and for
+                # a gate whose own line above says it ran and is enforced. At
+                # most five: there are five roles.
+                if [ "${#next_step_lines[@]}" -lt 5 ] && [[ "$verdict_token" == 'blocked ('* || "$verdict_token" == 'advisory-blocked ('* ]] && [[ "$head_line" =~ $next_step_shape ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[3]}" ]; then
+                  next_step_gate="gate ${BASH_REMATCH[1]} (${BASH_REMATCH[2]} "
+                  next_step_listed=0
+                  for gate_line in "${gate_lines[@]}"; do
+                    if [[ "$gate_line" == "$next_step_gate"*'): ran, '* ]] && [[ "$gate_line" != *', not enforced' ]]; then
+                      next_step_listed=1
+                    fi
+                  done
+                  if [ "$next_step_listed" -eq 1 ]; then
+                    next_step_lines+=("$head_line")
+                    head_end="$head_line_number"
+                    continue
+                  fi
                 fi
                 break
               done < "$TEXT_REPORT"
@@ -1621,6 +1664,15 @@ runs:
                   done
                   printf '```\n\n'
                 } >> "$GITHUB_STEP_SUMMARY"
+              fi
+              # The next step for each gate that blocked, as text: every
+              # character of these lines is conductor's own (the closed shape
+              # above), and the address in them is a link only outside a
+              # code fence.
+              if [ "${#next_step_lines[@]}" -gt 0 ]; then
+                for next_step_line in "${next_step_lines[@]}"; do
+                  printf '%s\n\n' "$next_step_line" >> "$GITHUB_STEP_SUMMARY"
+                done
               fi
               # The pull-request control changes: the report's count line and
               # its "  proposed  <product>" lines, READ AT THE LINE NUMBERS THE

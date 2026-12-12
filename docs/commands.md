@@ -435,7 +435,16 @@ ends with one more line,
 `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`,
 which says where in this report the control-change count line, the
 `proposed` lines and the closing verdict sentence are; the Action reads
-those lines by number for the job summary instead of looking for them. The
+those lines by number for the job summary instead of looking for them. On
+a blocked run (exit 1, or exit 1 that `--advisory` turned into 0) the head
+block then ends with one line per gate that blocked,
+`next-step: <role> (<product>) blocked. Full report: re-run with --gate <role> --verbose. To fix a finding or, as a maintainer, allow one: <address>`.
+The address is section 6 of the
+[adopter runbook](adopter-runbook.md#6-record-reviewed-findings-in-each-gates-own-file),
+which says for each gate where a reviewed finding is recorded and links
+that gate's own documentation. The Action copies these lines to the job
+summary under the named findings. They are words only: a gate that is not
+enforced, and a run that could not run, have none. The
 `conductor run:` count line follows the head block.
 
 Every line of the text report is one line: a control character, a line
