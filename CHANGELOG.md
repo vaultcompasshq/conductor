@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Security
+
+- `conductor init --revert` no longer acts on a manifest it should not trust. Before, containment to the repository root was the only check, and the git directory is inside the root: a manifest committed to a repository could make a revert in a clone of it write an executable git hook or delete a file of git's own. It now refuses, changing nothing and exiting 2, when the manifest is not exactly `.guardrails/manifest.json` (a case variant or a link, `manifest-not-at-its-path`), when git tracks it under any case (`manifest-tracked`), when it names a path inside the git directory, the common git directory, the hooks directory or a `.git` file (`manifest-path-in-git-directory`), when a hook entry or the adopted hook is not at a hook path init computes for the repository (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`), and when any other entry names that hook path (`manifest-entry-at-hook-path`). A hook at the recorded path without the marker init writes, such as one another tool wrote over init's since, is never removed, with or without `--force`: revert leaves it alone, says so, and removes the rest. An adopted hook is restored only to the computed hook path and never over a file already there (`adopted-restore-blocked`); the manifest is then kept with the adopted content and the recorded hook entry, so moving that file aside and running `--revert` again restores it. A `--dry-run` revert reports the same refusals. Recorded paths are now resolved against the repository root rather than the directory revert was run from.
+
 ## [1.1.0] - 2026-12-10
 
 **A minor release: the pre-commit hook runs the node and the conductor that
