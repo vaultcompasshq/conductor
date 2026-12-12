@@ -25,6 +25,7 @@ import {
   MANIFEST_RELATIVE_PATH,
   POLICY_FILE_NAME,
   applyInit,
+  commandDirTrusted,
   planInit,
   renderHook,
   renderInitHuman,
@@ -2516,10 +2517,241 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const runtime = recordedRuntime();
     const result = init(repo, { runtime });
 
-    expect(result.hookRuntime).toEqual({ recorded: true, node: runtime.node, entry: runtime.entry, bin: null });
+    expect(result.hookRuntime).toEqual({
+      recorded: true,
+      node: runtime.node,
+      entry: runtime.entry,
+      bin: null,
+      commandDir: null,
+    });
     const rendered = renderInitHuman(result);
     expect(rendered).toContain(runtime.node);
     expect(rendered).toContain(runtime.entry);
+  });
+
+  /**
+   * Issue 229: a global install under its own prefix, separate from node,
+   * keeps the gates in the same bin directory as the conductor command. The
+   * stand-in node looks a gate up on PATH the way conductor does, and exits
+   * 2 when it is missing, as a binary-missing gate makes conductor do.
+   */
+  function globalInstall(binDir = 'bin'): { node: string; entry: string; command: string; gate: string } {
+    const parent = realpathSync(tempDir());
+    const node = shim(
+      path.join(parent, 'n'),
+      'node',
+      [
+        '#!/bin/sh',
+        'echo "recorded node PATH: $PATH" >&2',
+        'if ! found=$(command -v dep-guard); then',
+        '  echo "dep-guard binary-missing" >&2',
+        '  exit 2',
+        'fi',
+        'echo "gate found: $found" >&2',
+        'exit 0',
+        '',
+      ].join('\n')
+    );
+    const entry = path.join(parent, 'g', 'lib', 'node_modules', '@vaultcompass', 'conductor', 'dist', 'cli.js');
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, '// stand-in conductor entry point\n');
+    const command = path.join(parent, 'g', binDir, 'conductor');
+    mkdirSync(path.dirname(command), { recursive: true });
+    // Not group-writable whatever the umask, so the owner and mode rule
+    // passes unless a test changes it.
+    chmodSync(path.join(parent, 'g'), 0o755);
+    chmodSync(path.dirname(command), 0o755);
+    symlinkSync(entry, command);
+    const gate = shim(path.join(parent, 'g', binDir), 'dep-guard');
+    return { node, entry, command, gate };
+  }
+
+  it('commits through a global install separate from node, from a shell with only the standard directories on PATH (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    const result = init(repo, { runtime: install });
+    expect(result.hookRuntime).toEqual({
+      recorded: true,
+      node: install.node,
+      entry: install.entry,
+      bin: null,
+      commandDir: path.dirname(install.command),
+    });
+    stage(repo);
+
+    const commit = commitWith(repo, pathLedBy(shimDirWithGit()));
+
+    expect(commit.stderr).toContain(`gate found: ${install.gate}`);
+    expect(commit.status).toBe(0);
+
+    // Without the command, as 1.1.0 recorded it, the same gate is missing
+    // and the commit is blocked with the generic last line and exit 2.
+    const unrecorded = gitRepo();
+    expect(init(unrecorded, { runtime: { node: install.node, entry: install.entry } }).hookRuntime).toMatchObject({
+      recorded: true,
+      commandDir: null,
+    });
+    const run = runHook(unrecorded, pathLedBy(shimDirWithGit()));
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain('dep-guard binary-missing');
+    expect(lastLine(run.stderr)).toMatch(/^conductor: a gate could not run/);
+  });
+
+  it('appends the command directory after the PATH it was given and the node directory, never before (issue 229)', () => {
+    const repo = gitRepo();
+    mkdirSync(path.join(repo, 'node_modules', '.bin'), { recursive: true });
+    const install = globalInstall();
+    init(repo, { runtime: install });
+    const given = shimDirWithGit();
+    const earlier = shim(given, 'dep-guard');
+
+    const run = runHook(repo, pathLedBy(given));
+
+    expect(run.status).toBe(0);
+    const seen = (/recorded node PATH: (.*)/.exec(run.stderr)?.[1] ?? '').split(path.delimiter);
+    const commandDir = path.dirname(install.command);
+    expect(seen[seen.length - 1]).toBe(commandDir);
+    expect(seen.indexOf(commandDir)).toBe(seen.length - 1);
+    expect(seen.indexOf(path.dirname(install.node))).toBe(seen.length - 2);
+    expect(seen.indexOf(given)).toBeLessThan(seen.indexOf(commandDir));
+    // A gate on the PATH the hook was given still wins over the recorded one.
+    expect(run.stderr).toContain(`gate found: ${earlier}`);
+  });
+
+  it('records no command directory inside the working tree outside node_modules (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    const command = path.join(repo, 'tools', 'conductor');
+    mkdirSync(path.dirname(command), { recursive: true });
+    chmodSync(path.dirname(command), 0o755);
+    symlinkSync(install.entry, command);
+    execFileSync('git', ['add', '-A'], { cwd: repo });
+    execFileSync('git', ['commit', '--quiet', '-m', 'tracked command'], { cwd: repo });
+
+    const result = init(repo, { runtime: { node: install.node, entry: install.entry, command } });
+
+    expect(result.hookRuntime).toMatchObject({ recorded: true, entry: install.entry, commandDir: null });
+    const hook = readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8');
+    expect(hook).toContain("conductor_command_dir=''");
+    expect(hook).not.toContain(path.join(realpathSync(repo), 'tools'));
+  });
+
+  it('records no command directory for a command that is not the recorded entry point (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    const embedder = shim(path.join(realpathSync(tempDir()), 'bin'), 'embedder');
+
+    const result = init(repo, { runtime: { node: install.node, entry: install.entry, command: embedder } });
+
+    expect(result.hookRuntime).toMatchObject({ recorded: true, commandDir: null });
+  });
+
+  it('records no command directory for a command that is the entry file itself, as a pnpm or volta shim runs it (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+
+    const result = init(repo, { runtime: { node: install.node, entry: install.entry, command: install.entry } });
+
+    expect(result.hookRuntime).toMatchObject({ recorded: true, entry: install.entry, commandDir: null });
+  });
+
+  // Group write depends on the directory's gid, which a temporary directory
+  // inherits from wherever the OS puts it, so that half of the rule is
+  // pinned by the commandDirTrusted table below rather than here.
+  it('records no command directory that is world-writable, where another user could add a gate (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    chmodSync(path.dirname(install.command), 0o777);
+
+    const result = init(repo, { runtime: install });
+
+    expect(result.hookRuntime).toMatchObject({ recorded: true, entry: install.entry, commandDir: null });
+    expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toContain("conductor_command_dir=''");
+  });
+
+  it('records no command directory inside another git working tree, such as a superproject (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    // A second plain repository stands in for a superproject: what matters
+    // is that the directory is in some working tree other than this one.
+    const other = gitRepo();
+    const command = path.join(other, 'tools', 'bin', 'conductor');
+    mkdirSync(path.dirname(command), { recursive: true });
+    chmodSync(path.join(other, 'tools'), 0o755);
+    chmodSync(path.dirname(command), 0o755);
+    symlinkSync(install.entry, command);
+
+    const result = init(repo, { runtime: { node: install.node, entry: install.entry, command } });
+
+    expect(result.hookRuntime).toMatchObject({ recorded: true, entry: install.entry, commandDir: null });
+  });
+
+  it('records no command directory holding a broken .git file inside another git working tree (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    const other = gitRepo();
+    const command = path.join(other, 'tools', 'bin', 'conductor');
+    mkdirSync(path.dirname(command), { recursive: true });
+    chmodSync(path.join(other, 'tools'), 0o755);
+    chmodSync(path.dirname(command), 0o755);
+    // git stops at this file with "not a git repository: <gitdir>" and never
+    // reaches the working tree above it, which is not the same as outside.
+    writeFileSync(path.join(path.dirname(command), '.git'), `gitdir: ${path.join(other, 'nowhere')}\n`);
+    symlinkSync(install.entry, command);
+
+    const result = init(repo, { runtime: { node: install.node, entry: install.entry, command } });
+
+    expect(result.hookRuntime).toMatchObject({ recorded: true, entry: install.entry, commandDir: null });
+  });
+
+  it('records no command directory inside the repository, even its own node_modules/.bin (issue 229)', () => {
+    const repo = gitRepo();
+    writeFileSync(path.join(repo, '.git', 'info', 'exclude'), 'node_modules\n');
+    const install = globalInstall();
+    const entry = path.join(repo, 'node_modules', '@vaultcompass', 'conductor', 'dist', 'cli.js');
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, '// installed\n');
+    const command = path.join(repo, 'node_modules', '.bin', 'conductor');
+    mkdirSync(path.dirname(command), { recursive: true });
+    chmodSync(path.join(repo, 'node_modules'), 0o755);
+    chmodSync(path.dirname(command), 0o755);
+    symlinkSync(entry, command);
+
+    const result = init(repo, { runtime: { node: install.node, entry, command } });
+
+    expect(result.hookRuntime).toMatchObject({
+      recorded: true,
+      entry: realpathSync(entry),
+      bin: realpathSync(path.dirname(command)),
+      commandDir: null,
+    });
+  });
+
+  it('leaves a command directory holding a colon off PATH (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall('b:in');
+    const result = init(repo, { runtime: install });
+    expect(result.hookRuntime).toMatchObject({ commandDir: path.dirname(install.command) });
+
+    const run = runHook(repo, pathLedBy(shimDirWithGit()));
+
+    const seen = /recorded node PATH: (.*)/.exec(run.stderr)?.[1] ?? '';
+    expect(seen).not.toContain('b:in');
+    expect(seen.split(path.delimiter)[seen.split(path.delimiter).length - 1]).toBe(path.dirname(install.node));
+    expect(run.stderr).toContain('dep-guard binary-missing');
+    expect(run.status).toBe(2);
+  });
+
+  it('puts no empty entry on an empty PATH when it appends the node and command directories (issue 229)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    init(repo, { runtime: install });
+
+    const run = runHook(repo, '');
+
+    expect(/recorded node PATH: (.*)/.exec(run.stderr)?.[1]).toBe(
+      [path.dirname(install.node), path.dirname(install.command)].join(path.delimiter)
+    );
   });
 
   it('records nothing into a hook file git could track: husky keeps finding conductor through PATH, and says why', () => {
@@ -2678,7 +2910,13 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
 
     const result = init(repo, { runtime: { node: runtime.node, entry: path.join(repo, 'tools', 'cli.js') } });
 
-    expect(result.hookRuntime).toEqual({ recorded: true, node: runtime.node, entry: runtime.entry, bin: null });
+    expect(result.hookRuntime).toEqual({
+      recorded: true,
+      node: runtime.node,
+      entry: runtime.entry,
+      bin: null,
+      commandDir: null,
+    });
     const hook = readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8');
     expect(hook).toContain(`conductor_entry='${runtime.entry}'`);
     expect(hook).not.toContain(path.join(repo, 'tools'));
@@ -2887,6 +3125,28 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     expect([0, 2]).toContain(commit.status);
   });
 
+  it('is recorded by the real CLI: the directory of the conductor link it was started through (issue 229)', () => {
+    const repo = gitRepo();
+    const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'cli.js');
+    const binDir = path.join(realpathSync(tempDir()), 'bin');
+    mkdirSync(binDir);
+    chmodSync(binDir, 0o755);
+    symlinkSync(realpathSync(cli), path.join(binDir, 'conductor'));
+
+    const run = spawnSync(process.execPath, [path.join(binDir, 'conductor'), 'init', '--hook', '--json'], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: childEnv(pathLedBy(shimDirWithGit())),
+    });
+
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout).hookRuntime).toMatchObject({
+      recorded: true,
+      entry: realpathSync(cli),
+      commandDir: binDir,
+    });
+  });
+
   it('is recorded by the real CLI: the node that ran init, and the entry point it ran', () => {
     const repo = gitRepo();
     const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'cli.js');
@@ -3053,6 +3313,92 @@ describe('re-init over the hook body 1.0.0 actually shipped', () => {
     writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), `${V100_HOOK}echo edited\n`);
 
     expect(init(repo).conflicts[0]?.reason).toBe('changed-since-init');
+  });
+});
+
+/**
+ * Issue 229: whose directory the hook may put on PATH. Judged on owner,
+ * group and mode alone, so the table runs the same on every machine.
+ */
+describe('commandDirTrusted, the owner and mode rule for a recorded command directory', () => {
+  const me = 501;
+  const root755 = { uid: 0, gid: 0, mode: 0o40755 };
+  const mine755 = { uid: me, gid: 20, mode: 0o40755 };
+  it.each([
+    ['refuses a world-writable directory, even owned by root and sticky', [{ uid: 0, gid: 0, mode: 0o41777 }, root755], 'linux', false],
+    ['allows a group-writable directory whose group is gid 0 on darwin', [{ uid: me, gid: 0, mode: 0o40775 }, root755], 'darwin', true],
+    ['refuses a group-writable directory whose group is gid 0 on linux', [{ uid: me, gid: 0, mode: 0o40775 }, root755], 'linux', false],
+    ['allows a group-writable directory whose group is gid 80 (admin) on darwin', [{ uid: me, gid: 80, mode: 0o40775 }, root755], 'darwin', true],
+    ['refuses a group-writable directory whose group is gid 80 on linux', [{ uid: me, gid: 80, mode: 0o40775 }, root755], 'linux', false],
+    ['refuses a group-writable directory with any other group', [{ uid: me, gid: 1000, mode: 0o40775 }, root755], 'darwin', false],
+    ['refuses a directory owned by neither the user nor root', [{ uid: 1002, gid: 20, mode: 0o40755 }, root755], 'darwin', false],
+    ['allows a plain 755 directory owned by the user', [mine755, root755], 'linux', true],
+    ['allows a plain 755 directory owned by root', [root755], 'linux', true],
+    ['allows a sticky world-writable ancestor such as /tmp', [mine755, { uid: 0, gid: 0, mode: 0o41777 }, root755], 'linux', true],
+    ['refuses a world-writable ancestor without the sticky bit', [mine755, { uid: 0, gid: 0, mode: 0o40777 }, root755], 'linux', false],
+    ['refuses a group-writable ancestor on linux', [mine755, { uid: 0, gid: 0, mode: 0o40775 }, root755], 'linux', false],
+    ['allows a group-writable admin ancestor on darwin', [mine755, { uid: me, gid: 80, mode: 0o40775 }, root755], 'darwin', true],
+    ['refuses an ancestor owned by another user', [mine755, { uid: 1002, gid: 20, mode: 0o40755 }, root755], 'linux', false],
+    ['refuses an empty chain', [], 'linux', false],
+  ] as const)('%s', (_label, chain, platform, expected) => {
+    expect(commandDirTrusted(chain, { uid: me, platform })).toBe(expected);
+  });
+
+  it('skips the owner test where there is no uid, and still refuses a world-writable directory', () => {
+    expect(commandDirTrusted([{ uid: 1002, gid: 0, mode: 0o40755 }], { uid: undefined, platform: 'win32' })).toBe(true);
+    expect(commandDirTrusted([{ uid: 0, gid: 0, mode: 0o40777 }], { uid: undefined, platform: 'win32' })).toBe(false);
+  });
+});
+
+/**
+ * The hook body 1.1.0 shipped with nothing recorded, byte for byte (issue
+ * 229). 1.1.0 records a runtime into three lines of that body, so a 1.1.0
+ * hook is recognised with those lines emptied.
+ */
+describe('re-init over the hook body 1.1.0 actually shipped', () => {
+  const V110_HOOK = readFileSync(path.join(HOOK_FIXTURES, 'conductor-1.1.0-pre-commit.sh'), 'utf8');
+  const V110_RECORDED = V110_HOOK.replace("conductor_node=''", "conductor_node='/opt/probe/n/node'")
+    .replace("conductor_entry=''", "conductor_entry='/opt/probe/g/lib/cli.js'")
+    .replace("conductor_bin=''", "conductor_bin='/opt/probe/repo/node_modules/.bin'");
+
+  function hookWith(text: string): string {
+    const repo = gitRepo();
+    mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+    writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), text);
+    return repo;
+  }
+
+  it('is the previous body, not the current one, and carries the marker', () => {
+    expect(V110_HOOK).not.toBe(renderHook(null));
+    expect(V110_RECORDED).not.toBe(V110_HOOK);
+    expect(V110_HOOK).toMatch(new RegExp(MANAGED_HOOK_MARKER));
+    expect(createHash('sha256').update(V110_HOOK).digest('hex')).toBe(
+      'a4024cf360a9c70aefceb8794aa4fc48afe3d97f52ed6a6f19b5ba8a829c62bf'
+    );
+  });
+
+  it.each([
+    ['nothing recorded', V110_HOOK],
+    ['a recorded runtime', V110_RECORDED],
+  ])('updates a 1.1.0 hook with %s and no manifest in place, rather than refusing it as edited', (_label, text) => {
+    const repo = hookWith(text);
+
+    const result = init(repo);
+
+    expect(result.ok).toBe(true);
+    expect(result.conflicts).toEqual([]);
+    expect(result.actions.find((action) => action.path.endsWith('pre-commit'))?.detail).toMatch(/older conductor/);
+    expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toBe(renderHook(null));
+  });
+
+  it.each([
+    ['a line appended', `${V110_RECORDED}echo edited\n`],
+    ['a command after a recorded value', V110_RECORDED.replace("'/opt/probe/n/node'", "'/opt/probe/n/node'; touch pwned")],
+    ['an unquoted empty value', V110_HOOK.replace("conductor_node=''", 'conductor_node=')],
+    ['a relative value', V110_HOOK.replace("conductor_node=''", "conductor_node='bin/node'")],
+    ['a quoted value spanning two lines', V110_HOOK.replace("conductor_node=''", "conductor_node='/opt/probe/n\nnode'")],
+  ])('still refuses a 1.1.0 hook somebody edited with %s, with no manifest', (_label, text) => {
+    expect(init(hookWith(text)).conflicts[0]?.reason).toBe('changed-since-init');
   });
 });
 

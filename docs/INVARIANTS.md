@@ -3291,8 +3291,22 @@ What the hook runs, first match wins: the checkout's own
 `node_modules/.bin/conductor`, as in 1.0.0; the recorded pair when both
 exist; `conductor` on `PATH`. `PATH` is the checkout's `node_modules/.bin`
 (or the recorded install's when the checkout has none), then the `PATH` the
-hook was given, then the recorded node's directory last, never added when
-it is empty or holds a `:`. A recorded node that is gone or not executable,
+hook was given, then the recorded node's directory, never added when it is
+empty or holds a `:`, then last the directory of the conductor command that
+ran init (issue 229), only when it is a directory and holds no `:`; an
+empty `PATH` gets no leading separator. That directory is recorded by
+src/init.ts#recordRuntime only when the command resolves to the recorded
+entry and is in another directory, is outside every git working tree
+(asked of git from the directory itself; anything but "not a git
+repository" records nothing) and is not the recorded `bin`, and when it and
+every ancestor are owned by the current user or root, it is never
+world-writable, an ancestor is writable by others only with the sticky bit,
+and group write is accepted only on darwin for gid 0 or gid 80
+(src/init.ts#commandDirTrusted), so neither a repository's tracked content
+nor another local user chooses what is in it. Appended last, it shadows
+nothing of the same name found earlier; a gate with two candidate names
+(intent-guard, intent-guard-check) is looked up name by name across all of
+`PATH`, so its first name here wins over its second name found earlier. A recorded node that is gone or not executable,
 or a recorded entry that is gone, is named on stderr and the hook falls
 back to `PATH`; with nothing there either it exits 1 with one last line
 naming that path and the fix. `init --hook` from a linked worktree with no
@@ -3300,13 +3314,15 @@ naming that path and the fix. `init --hook` from a linked worktree with no
 because git runs the common directory's hooks, which lie outside that
 worktree; one with a `core.hooksPath` inside it is written to as usual. The hook an installed one is compared against, for "already
 installed", is the one this run would write. An installed hook that is
-this version's text for the values on its own three recorded lines
+this version's text for the values on its own four recorded lines
 (src/init.ts#isCurrentConductorHook), or byte for byte a released body
-(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's), is updated even with no
-manifest, so a moved node after a `git clean` is not an edit. Pinned by
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's and 1.1.0's) once the values on
+its recorded lines are emptied (src/init.ts#previousConductorHookSha256),
+is updated even with no manifest, so a moved node after a `git clean` is not an edit. Pinned by
 tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
 tests/init.test.ts (describe block "the last line of a hook that could not find conductor (issue 215)"),
 tests/init.test.ts (describe block "re-init over the hook body 1.0.0 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.1.0 actually shipped"),
 tests/init.test.ts (describe block "init --hook from a linked worktree")
 and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
 
