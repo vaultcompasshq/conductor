@@ -3887,10 +3887,16 @@ the whole operation on any of these:
   hook entry, under the marker rule below, may remove a hook. This matters
   where the hooks directory is not guarded, as with husky 9's
   `.husky/pre-commit` or a `core.hooksPath` of `.`.
-- Any other entry that resolves inside the git directory, the common git
-  directory, the hooks directory (unless that is the root itself, from a
-  `core.hooksPath` of `.`) or a root `.git` file is refused as
-  `manifest-path-in-git-directory`.
+- Any other entry that sits or resolves inside the git directory, the
+  common git directory, the hooks directory (unless that is the root
+  itself, from a `core.hooksPath` of `.`) or a root `.git` file is refused
+  as `manifest-path-in-git-directory`. Both spellings are judged: the
+  resolved target, and the entry's own location with only its parent
+  resolved. Judging the target alone let a link in `.git/hooks` that points
+  at a working-tree script pass as a working-tree file, and revert then
+  removed the link. Non-hook entries are tested against the own-hook paths
+  the same two ways. Reported paths name an entry by where it sits, with its parent directory
+  resolved.
 
 Then two rules while acting. A recorded hook is removed only when it
 carries the marker init writes into every hook. One without it is a hook
@@ -3917,12 +3923,18 @@ as the executable hook when the own-hook path is empty, as it is in a fresh
 hook path, which reads as gone, and its `adopted.path` names the same path.
 Every check above passes, because such a manifest is indistinguishable from
 the one a real `init --hook --adopt` leaves after the hook was deleted by
-hand. Closing it would need an authenticated manifest, one revert can tell
-init wrote; nothing here does that. The commit route, the one a clone
+hand. The same holds when the installed conductor hook is there: an
+untracked forged manifest that records it with its matching digest has it
+removed and the adopted content restored in its place, which is exactly
+what a legitimate `--adopt` revert does. Whoever can write the untracked
+manifest can already write the hook itself. Closing it would need an
+authenticated manifest, one revert can tell init wrote; nothing here does
+that. The commit route, the one a clone
 delivers, is closed by the tracked and exact-path checks.
 
 Pinned by
 tests/init.test.ts ("refuses a committed manifest outright, and writes no hook"),
+tests/init.test.ts ("refuses a manifest that is only in HEAD, untracked in the index"),
 tests/init.test.ts ("refuses an untracked manifest whose adopted.path is another hook in .git/hooks"),
 tests/init.test.ts ("refuses a files entry at .git/HEAD whose digest matches, and HEAD survives"),
 tests/init.test.ts ("refuses a hook entry at a missing path outside the git directory, and writes nothing"),

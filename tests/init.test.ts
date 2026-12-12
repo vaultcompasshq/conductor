@@ -5,6 +5,7 @@ import {
   chmodSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync, symlinkSync,
   mkdtempSync,
   readFileSync,
@@ -3917,6 +3918,26 @@ describe('a manifest cannot reach into the git directory', () => {
     );
   }
 
+  it('refuses a manifest that is only in HEAD, untracked in the index', () => {
+    // The index answers first in the committed-manifest test above, so this
+    // one removes it from the index: only the HEAD check can see it. The
+    // manifest would pass every later check, so without that check revert
+    // would act on it and succeed.
+    const repo = gitRepo();
+    writeManifest(repo, { version: 1, files: [], adopted: null });
+    execFileSync('git', ['add', '-f', MANIFEST_RELATIVE_PATH], { cwd: repo });
+    execFileSync('git', ['commit', '--quiet', '-m', 'track the manifest'], { cwd: repo });
+    execFileSync('git', ['rm', '--quiet', '--cached', '--', MANIFEST_RELATIVE_PATH], { cwd: repo });
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(true);
+
+    const result = revertInit({ cwd: repo, pathValue: '' });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-tracked']);
+    expect(result.actions).toEqual([]);
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(true);
+  });
+
   it('refuses a committed manifest outright, and writes no hook', () => {
     const repo = gitRepo();
     // The forged shape: a hook entry that does not exist reads as 'gone',
@@ -4280,6 +4301,68 @@ describe('a manifest cannot reach into the git directory', () => {
       expect(result.ok).toBe(false);
       expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-not-at-its-path']);
       expect(readFileSync(path.join(repo, 'meta', 'manifest.json'), 'utf8')).toBe(manifest);
+      expect(result.actions).toEqual([]);
+    }
+  );
+
+  // A link whose own location is inside a guarded directory but whose target
+  // is in the working tree: judged by the target alone, it passed as a
+  // working-tree file, and rmSync then removed the LINK.
+  function linkedHookScript(repo: string, linkDir: string): { link: string; script: string; body: string } {
+    const script = path.join(repo, 'scripts', 'post-commit');
+    const body = '#!/bin/sh\necho committed\n';
+    mkdirSync(path.dirname(script), { recursive: true });
+    writeFileSync(script, body);
+    execFileSync('git', ['add', '--', 'scripts/post-commit'], { cwd: repo });
+    execFileSync('git', ['commit', '--quiet', '-m', 'add a hook script'], { cwd: repo });
+    const link = path.join(repo, linkDir, 'post-commit');
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(path.relative(path.dirname(link), script), link);
+    return { link, script, body };
+  }
+
+  withSymlinks(
+    'refuses a policy entry that is a link in .git/hooks to a working-tree script, and keeps both (skipped: symbolic links cannot be made here)',
+    () => {
+      const repo = gitRepo();
+      const { link, script, body } = linkedHookScript(repo, path.join('.git', 'hooks'));
+      writeManifest(repo, {
+        version: 1,
+        files: [{ path: '.git/hooks/post-commit', sha256: digest(body), kind: 'policy' }],
+        adopted: null,
+      });
+
+      const result = revertInit({ cwd: repo, pathValue: '' });
+
+      expect(result.ok).toBe(false);
+      expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-path-in-git-directory']);
+      // Named by the entry, not by the script it points at.
+      expect(result.conflicts[0].path).toBe('.git/hooks/post-commit');
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readFileSync(script, 'utf8')).toBe(body);
+      expect(result.actions).toEqual([]);
+    }
+  );
+
+  withSymlinks(
+    'refuses a policy entry that is a link in a core.hooksPath directory to a working-tree script, and keeps both (skipped: symbolic links cannot be made here)',
+    () => {
+      const repo = gitRepo();
+      execFileSync('git', ['config', 'core.hooksPath', 'githooks'], { cwd: repo });
+      const { link, script, body } = linkedHookScript(repo, 'githooks');
+      writeManifest(repo, {
+        version: 1,
+        files: [{ path: 'githooks/post-commit', sha256: digest(body), kind: 'policy' }],
+        adopted: null,
+      });
+
+      const result = revertInit({ cwd: repo, pathValue: '' });
+
+      expect(result.ok).toBe(false);
+      expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-path-in-git-directory']);
+      expect(result.conflicts[0].path).toBe('githooks/post-commit');
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readFileSync(script, 'utf8')).toBe(body);
       expect(result.actions).toEqual([]);
     }
   );
