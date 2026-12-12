@@ -275,6 +275,63 @@ const PROJECT_OPTION_HELP =
   'naming the path, never a silent fall back to the current directory.';
 
 /**
+ * The "Examples:" block under `conductor init --help`.
+ *
+ * Help text only: nothing reads these lines back, and no flag is defined
+ * here. Every flag named below is one the init command declares in
+ * buildProgram, and docs/commands.md carries the same block under the
+ * command, so a flag renamed there has to be renamed in both.
+ */
+const INIT_HELP_EXAMPLES = [
+  '',
+  'Examples:',
+  '  # Print every file init would write or change, and write nothing.',
+  '  conductor init --dry-run',
+  '',
+  '  # Write the policy file, the manifest and one pre-commit hook running the',
+  '  # commit-stage gates.',
+  '  conductor init --hook',
+  '',
+  '  # Write the policy file and the manifest, and print the result as one line',
+  '  # of JSON for a script.',
+  '  conductor init --json',
+  '',
+  '  # Remove exactly what a previous init wrote.',
+  '  conductor init --revert',
+].join('\n');
+
+/**
+ * The "Examples:" block under `conductor run --help`, on the same terms as
+ * INIT_HELP_EXAMPLES above.
+ *
+ * The Action reads `run --help` to learn which flags an installed conductor
+ * has (action.yml, the gates step), by looking for the flag's name anywhere
+ * in the output. An example therefore names only flags the run command
+ * declares below, never one it does not have.
+ */
+const RUN_HELP_EXAMPLES = [
+  '',
+  'Examples:',
+  '  # Run every enabled gate and print one text report.',
+  '  conductor run',
+  '',
+  '  # What the pre-commit hook runs: the index against HEAD, commit-stage',
+  '  # gates only.',
+  '  conductor run --staged --stage commit',
+  '',
+  '  # A pull-request run: rules from the base ref, and the intent gate measured',
+  '  # against what the branch changed since it. Needs a clone that has the ref.',
+  '  conductor run --base refs/remotes/origin/main --trust-base refs/remotes/origin/main',
+  '',
+  '  # Write a SARIF log to a file, for a CI step that uploads it.',
+  '  conductor run --format sarif --output conductor.sarif',
+  '',
+  '  # Report blocking findings without failing the run: exit 1 becomes exit 0.',
+  '  # A gate that could not run still exits 2.',
+  '  conductor run --advisory',
+].join('\n');
+
+/**
  * The process exit code for a run, with --advisory applied.
  *
  * ONE PLACE, so the mapping cannot drift from what the verdict line claims:
@@ -817,6 +874,7 @@ export function buildProgram(): Command {
     )
     .option('--json', 'print the result as JSON')
     .option('--project <dir>', PROJECT_OPTION_HELP)
+    .addHelpText('after', INIT_HELP_EXAMPLES)
     .exitOverride()
     .action(
       (options: {
@@ -967,6 +1025,7 @@ export function buildProgram(): Command {
       'pull-request mode only, needs --trust-base, never with --staged: when the trust base has no .guardrails.yaml and this pull request adds one, run the policy it adds as a proposal instead of refusing. Only enabled, stage and enforce are taken from it, from the committed file; every other key is the product default. The run exits 0 whatever the gates find, with the verdict token proposal (N) or proposal-nothing-checked and a line saying nothing was enforced; it exits 2 when a gate the proposed policy enforces could not run. Refused, exit 2 as without the flag, unless all of this holds: the policy file is absent from the trust base, from every merge base of the trust base and HEAD, and from the first-parent history of the trust base; the repository is not shallow; no GIT_ variable outside a short allowlist is set. Pass it only for a pull request into the default branch: the Action does exactly that. On any other run it changes nothing.'
     )
     .option('--project <dir>', PROJECT_OPTION_HELP)
+    .addHelpText('after', RUN_HELP_EXAMPLES)
     .exitOverride()
     .action((options: RunCliOptions) => {
       const cwd = process.cwd();
