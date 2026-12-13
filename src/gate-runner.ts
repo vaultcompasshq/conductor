@@ -1011,12 +1011,27 @@ export function stagedSetEmpty(repoRoot: string): boolean | null {
  * outranks the index: a count above 0 is never called nothing, and a count
  * of 0 is said whether or not the run was staged.
  *
+ * EXCEPT A DEP-GUARD DENY LIST. dep-guard judges its deny list against
+ * every declared dependency on every run, staged included, not only what
+ * the change adds, so with a list in force an empty index still checked
+ * something. Its output carries `run.deny` (`{ "entries": N }`) only when a
+ * non-empty list applied, and conductor reads that as the gate's own word:
+ * present, never nothing.
+ *
  * A NOTE, NEVER A VERDICT: called only on the clean branch of runGate, after
  * the exit code and the findings are fixed, and it changes neither.
  */
 export function nothingScanned(
   gate: Pick<GatePolicy, 'product'>,
-  facts: { staged: boolean; repoRoot: string; blocked: boolean; findings: number; filesScanned: unknown }
+  facts: {
+    staged: boolean;
+    repoRoot: string;
+    blocked: boolean;
+    findings: number;
+    filesScanned: unknown;
+    /** dep-guard's own `run.deny`, as it printed it: absent when no deny list applied. */
+    denyList?: unknown;
+  }
 ): { reason: NothingScannedReason; diagnostic: Diagnostic } | null {
   // `blocked` is the product profile's reading of the exit code, never a
   // comparison made here.
@@ -1024,6 +1039,9 @@ export function nothingScanned(
     return null;
   }
   if (gate.product !== 'dep-guard' && gate.product !== 'vault-guard') {
+    return null;
+  }
+  if (gate.product === 'dep-guard' && facts.denyList !== undefined) {
     return null;
   }
   const counted = gate.product === 'vault-guard' && typeof facts.filesScanned === 'number';
@@ -1051,6 +1069,15 @@ export function nothingScanned(
     };
   }
   return null;
+}
+
+/** One field of a gate's own top-level `run` object, as printed, or undefined. */
+function rawRunField(parsed: unknown, field: string): unknown {
+  if (typeof parsed !== 'object' || parsed === null) {
+    return undefined;
+  }
+  const run = (parsed as Record<string, unknown>).run;
+  return typeof run === 'object' && run !== null ? (run as Record<string, unknown>)[field] : undefined;
 }
 
 export interface GateOutcome {
@@ -3333,6 +3360,7 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
             blocked,
             findings: findings.length,
             filesScanned: run.details.filesScanned,
+            denyList: rawRunField(parsed, 'deny'),
           });
     return {
       ...withRun,

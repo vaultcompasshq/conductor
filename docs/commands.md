@@ -486,6 +486,9 @@ the two gates was handed an empty staged set:
 vault-guard's own output says it scanned 0 files, staged or not:
 `vault-guard reported 0 files scanned, so nothing was scanned`. vault-guard's
 own count outranks the index, so a count above 0 is never called nothing.
+dep-guard with a deny list is never called nothing either: it judges the
+list against every declared dependency on every run, an empty staged set
+included, and its output says a list applied (`run.deny`).
 The note is in the gate's section of the text report; the head block ends
 with a fixed line (`nothing-scanned: nothing is staged, so N gate(s) run on
 the staged set had nothing to scan`, or `nothing-scanned: N gate(s) reported
@@ -500,9 +503,11 @@ set and there is nothing else to say (no finding, no other note, no skipped
 or left-out gate), a run without `--verbose`, such as the hook's, prints one
 line instead:
 `conductor: nothing staged, so nothing was scanned. N gate(s) ran: ... Exit
-0. Re-run with --verbose for the full report.` `--verbose`, and the
-`--text-report` copy on every run, give the full report with the token
-`nothing-checked`. Every other such run prints the full report. The note
+0. Re-run with --verbose for the full report.` On that run `--verbose`, and
+the `--text-report` copy with or without it, give the full report with the
+token `nothing-checked`. Every other such run prints the full report, whose
+token is `nothing-checked` only when every gate that ran checked nothing and
+`pass` when another gate did check something. The note
 itself never reaches the exit code and no finding is added or changed: a
 run whose only gates scanned nothing exits 0, and a sibling gate that blocks
 still makes the run exit 1. It is not raised for a gate that blocked or
@@ -570,8 +575,9 @@ path or a package name as a `\uXXXX` escape. SARIF keeps the characters.
   had nothing to judge, or was skipped), or every gate that ran examined
   nothing: the vulnerabilities gate with no lockfile it reads, the intent
   gate with no contract to check against or an empty change set, which it
-  ran on without judging any path, or dep-guard or vault-guard on an empty
-  staged set or with 0 files scanned (`conductor/nothing-scanned`). The second case was `pass` in
+  ran on without judging any path, or dep-guard (with no deny list) or
+  vault-guard on an empty staged set, or vault-guard with 0 files scanned
+  (`conductor/nothing-scanned`). The second case was `pass` in
   0.8.x, the empty change set was `pass` through 0.17.x, and the nothing-scanned case was `pass` through 1.1.0. The exit status is unchanged, since nothing failed, but this is not
   a pass: nothing was verified. In the Action the `verdict` output carries
   this token, so a workflow can tell it apart from `pass`.

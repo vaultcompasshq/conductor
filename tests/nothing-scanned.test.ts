@@ -229,6 +229,26 @@ describe('a gate that ran clean and scanned nothing', () => {
     expect(outcome.nothingScanned).toBeUndefined();
   });
 
+  it('never calls dep-guard nothing when its deny list applied, even with nothing staged', () => {
+    // dep-guard judges its deny list against every declared dependency on a
+    // --staged run too, and says a list applied with run.deny.
+    const withDeny = JSON.parse(CLEAN_DEP_GUARD) as { run: Record<string, unknown> };
+    withDeny.run.deny = { entries: 1 };
+    const bin = stubs(0);
+    stubGate(bin, 'dep-guard', { stdout: JSON.stringify(withDeny), exit: 0 });
+    const repoRoot = repoWithNothingStaged();
+    const outcome = runGate(DEPENDENCIES, { repoRoot, staged: true, pathValue: bin });
+    expect(outcome.exitCode).toBe(0);
+    expect(outcome.nothingScanned).toBeUndefined();
+    expect(noteOf(outcome)).toBeUndefined();
+    // The run is then not nothing-checked, and not the one nothing-staged line.
+    const run = runAll(TWO_GATES, { repoRoot, staged: true, pathValue: bin });
+    expect(run.exitCode).toBe(0);
+    expect(run.gates.map((gate) => gate.nothingScanned)).toEqual([undefined, 'staged-set-empty']);
+    expect(verdictToken(run, false)).toBe('pass');
+    expect(renderText(run, { version: '9.9.9' })).not.toMatch(/nothing staged, so nothing was scanned/);
+  });
+
   it('says nothing when git cannot say what is staged', () => {
     // Not a repository: the gate still ran with --staged, and conductor has no fact to state.
     const outcome = runGate(DEPENDENCIES, { repoRoot: tempDir(), staged: true, pathValue: stubs(0) });
@@ -606,7 +626,8 @@ describe('an Action of 1.1.0 handed a report from this conductor', () => {
    * A run where dep-guard blocks on a finding and vault-guard reported 0 files:
    * gate rows, a findings block and a nothing-scanned line in one head block.
    * With `trustBase`, the same run as one that read its rules from a trust
-   * base, so the head block carries the pointer line too.
+   * base and in which dep-guard said a control change was proposed, so the
+   * head block carries the pointer line and the report a proposed line.
    */
   function blockedRun(trustBase: boolean): RunResult {
     const bin = stubs(0);
@@ -615,8 +636,15 @@ describe('an Action of 1.1.0 handed a report from this conductor', () => {
       exit: 1,
     });
     const run = runAll(TWO_GATES, { repoRoot: repoWithNothingStaged(), staged: false, pathValue: bin });
-    return trustBase ? { ...run, trustBase: { ref: 'origin/main', policyChanged: false, refusal: null } } : run;
+    return trustBase
+      ? {
+          ...run,
+          trustBase: { ref: 'origin/main', policyChanged: false, refusal: null },
+          proposals: [{ product: 'dep-guard', role: 'dependencies', line: PROPOSED }],
+        }
+      : run;
   }
+  const PROPOSED = 'deny list: removes the entry for left-pad';
 
   const report = (run: RunResult): string => renderText(run, { version: '9.9.9', verbose: true });
 
@@ -648,7 +676,11 @@ describe('an Action of 1.1.0 handed a report from this conductor', () => {
       }
       expect(summary).not.toContain('could not be read');
       if (trustBase) {
-        expect(summary).toMatch(/control changes:\n\n```text\npull-request mode: rules from origin\/main\./);
+        // The count line and the proposed line under it, both read.
+        expect(summary).toMatch(
+          /control changes:\n\n```text\npull-request mode: rules from origin\/main\. 1 control change\(s\) proposed[^\n]*\nproposed  dep-guard +deny list: removes the entry for left-pad\n```/
+        );
+        expect(summary).not.toContain('missing from the report');
       }
     }
     // The old reader never copies the new line; the new one does.
@@ -742,6 +774,23 @@ describe('the pre-commit hook on a commit with nothing staged', () => {
       env,
     });
     expect(sarif.status).toBe(0);
-    expect(readFileSync(file, 'utf8').split('\n')[1]).toBe('verdict-token: nothing-checked');
+    // The whole report, not the one nothing-staged line: version and token,
+    // both gate rows, the nothing-scanned line, the count line, each gate's
+    // note, and the closing verdict sentence last.
+    const copied = readFileSync(file, 'utf8').trimEnd().split('\n');
+    expect(copied[0]).toMatch(/^conductor \d+\.\d+\.\d+/);
+    expect(copied.slice(1, 6)).toEqual([
+      'verdict-token: nothing-checked',
+      'gate dependencies (dep-guard 9.9.9): ran, exit 0, 0 blocking, checked nothing',
+      'gate secrets (vault-guard 9.9.9): ran, exit 0, 0 blocking, checked nothing',
+      'nothing-scanned: nothing is staged, so 2 gate(s) run on the staged set had nothing to scan',
+      'conductor run: 2 gate(s), 0 finding(s)',
+    ]);
+    expect(copied.filter((line) => line.startsWith('  ! conductor/nothing-scanned: nothing is staged, so '))).toHaveLength(2);
+    expect(copied.at(-1)).toBe(
+      'verdict: exit 0, nothing was checked: dependencies ran with --staged and nothing is staged; ' +
+        'secrets ran with --staged and nothing is staged.'
+    );
+    expect(copied.join('\n')).not.toContain('Re-run with --verbose for the full report');
   });
 });

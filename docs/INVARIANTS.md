@@ -6660,7 +6660,11 @@ null. It states two facts and no more. `staged-set-empty`: the run was
 null is reported as nothing at all). `zero-files-reported`: vault-guard's
 own output says it scanned 0 files, staged or not. vault-guard's count
 outranks the index, so a count above 0 is never called nothing; dep-guard
-gives no count, so it is marked only on an empty staged set. A gate that
+gives no count, so it is marked only on an empty staged set, and only when
+its output carries no `run.deny`. dep-guard judges its deny list against
+every declared dependency on every run, an empty staged set included, and
+prints `run.deny` only when a non-empty list applied, so with a list in
+force the gate checked something and is never called nothing. A gate that
 blocked or reported a finding is never marked, and the blocked reading is the
 product profile's, handed in, not an exit code compared here. Only those two
 products: the intent gate and the two external tools have their own
@@ -6683,22 +6687,23 @@ gate that ran was handed an empty staged set and nothing else is to be
 said, a report without `--verbose` is one line
 (src/output-text.ts#nothingStagedOnly); `--verbose` and the `--text-report`
 copy (`fullWhenNothingStaged`) are the full report, and the token is
-`nothing-checked` either way. Pinned in
-tests/nothing-scanned.test.ts by "marks both gates on a --staged run with
-nothing staged, and leaves the exit code at 0", "marks neither gate when
-something is staged and vault-guard scanned it", "never calls a run nothing
-when vault-guard's own count is above 0, even with nothing staged", "never
-marks a gate that blocked or found something, whatever is staged", "says
-nothing when git cannot say what is staged", "exits 0 either way: the note
-is words only", "prints the full report, not the one clean line, and says
-why on the third line", "keeps the token pass when another gate did scan
-something, and names the one that did not" and "carries the note in the
-SARIF log as a notification with its reason, never as a result", and by
-"registers the note as a diagnostic, and the run exits as if it were not
-there", "counts a staged submodule bump, even when a committed .gitmodules
-says ignore = all", "reads the index the commit is made from, a temporary
-one included, as git commit -a hands a hook" and "gives the full report
-with the nothing-checked token under --verbose and in --text-report".
+`nothing-checked` either way. Pinned by "marks both gates on a --staged
+run with nothing staged, and leaves the exit code at 0", "marks neither
+gate when something is staged and vault-guard scanned it", "never calls a
+run nothing when vault-guard's own count is above 0, even with nothing
+staged", "never calls dep-guard nothing when its deny list applied, even
+with nothing staged", "never marks a gate that blocked or found something,
+whatever is staged", "says nothing when git cannot say what is staged",
+"exits 0 either way: the note is words only", "prints the full report
+under --verbose, and says why on the last line of the head block", "keeps
+the token pass when another gate did scan something, and names the one
+that did not", "carries the note in the SARIF log as a notification with
+its reason, never as a result", "registers the note as a diagnostic, and
+the run exits as if it were not there", "counts a staged submodule bump,
+even when a committed .gitmodules says ignore = all", "reads the index the
+commit is made from, a temporary one included, as git commit -a hands a
+hook" and "gives the full report with the nothing-checked token under
+--verbose and in --text-report" in tests/nothing-scanned.test.ts.
 
 A DIRECTLY SPAWNED INTENT GATE THAT CHECKED NOTHING IS REPORTED LIKE THE
 PULL-REQUEST SKIP (issue 103). intent-guard 1.10.4 keeps JSON status `ok`
