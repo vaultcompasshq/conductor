@@ -1275,16 +1275,18 @@ numbers, and a finding line (whose path, package name and message come from
 the scanned repository) only inside a code block, after conductor has
 escaped and shortened each field.
 Under the findings a blocked run then has one `next-step:` line per gate
-that blocked: which gate, where the full report is (the pull request
-comment when `pr-comment` is `true`, and the SARIF log; the report's own
-line names the CLI flags, which a workflow cannot add to the Action's
-command), and a link to the part of the
+that blocked: which gate, where the full report is (the SARIF log, and on
+a `pull_request` or `pull_request_target` event the pull request comment
+when `pr-comment` is `true`; the report's own line names the CLI flags,
+which a workflow cannot add to the Action's command), and a link to the
+part of the
 [adopter runbook](docs/adopter-runbook.md#record-reviewed-findings)
 that says where a reviewed finding is recorded for each gate. The Action
 writes that line itself, and only for a `next-step:` line of the report's
-closed shape, under a findings line that names blocking findings, on a run
-whose token says it blocked, for a gate whose own line says it ran,
-enforced, with more than 0 blocking, and once per gate.
+closed shape, on a run whose token says it blocked, for a gate whose own
+line says it ran, enforced, and blocked (more than 0 blocking, under a
+findings line that names blocking findings, or a non-zero exit with 0
+blocking), and once per gate.
 
 **The sticky match only ever adopts conductor's own comment.** On
 `pull_request_target` this step runs with a write token even though the

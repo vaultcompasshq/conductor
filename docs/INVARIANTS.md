@@ -7073,31 +7073,47 @@ released copies keep printing; a comment above it says so.
   (tests/next-step.test.ts "leads with the same lines as before and carries the next-step lines in the full report").
   Checked by hand on 2026-12-12 against the action.yml and
   scripts/lib/pr-comment.mjs of the v1.1.0 tag: a report with these lines,
-  with and without a pointer line, gives the same step summary and the same
-  comment as the report without them. No test pins the released files.
+  with and without a pointer line, gives the same step summary as the
+  report without them, and a comment with the same lead whose collapsed
+  full report (the report itself) carries the lines. No test pins the
+  released files. In a report long enough to be cut to fit a comment the
+  lines take room in that full report, so the cut comes earlier and can
+  drop the closing verdict sentence from a comment that kept it before; the
+  lead, the verdict token included, is unchanged.
 - THE GATES STEP READS ONE ONLY WHEN IT CAN BE NOTHING ELSE
   (action.yml#runs.steps.gates): the whole line is the closed shape, with
   the same role in both places and the one address; the token on line 2 is
-  `blocked (N)` or `advisory-blocked (N)`; it sits below a findings count
-  line that names blocking findings, under the pointer line or, with none,
-  directly under the named findings (anywhere higher in the head block it
-  ends the scan and is not read); the per-gate line above for that role and
-  product says it ran, enforced, with more than 0 blocking; at most one per
-  role, so at most five. The step does not copy the line: a workflow cannot
-  add flags to the command the Action ran. It writes its own line from the
-  role and product the shape matched and fixed words, naming the pull
-  request comment and the SARIF log as where the full report is, with the
-  same address. Every character of it is conductor's own, so it goes out as
+  `blocked (N)` or `advisory-blocked (N)`; it sits under the pointer line
+  or, with none, directly under the named findings or the per-gate lines
+  (anywhere higher in the head block it ends the scan and is not read); the
+  per-gate line above for that role and product says it ran, enforced, and
+  blocked, in one of the two ways the renderer counts a gate as blocked:
+  more than 0 blocking, below a findings count line that names blocking
+  findings, or a non-zero exit with 0 blocking (a gate that blocked by its
+  exit status alone; the line alone cannot tell that from a non-zero exit
+  the renderer does not count, so the step checks that the gate line does
+  not contradict the renderer, which prints the line only for a gate it
+  counted); at most one per role, so at most five. A line of the shape that
+  fails these is not written and the scan goes on to the next line, so one
+  gate's line cannot hide another's; the shape is closed, so passing over
+  it reads nothing a pull request wrote. The step does not copy the line: a
+  workflow cannot add flags to the command the Action ran. It writes its
+  own line from the role and product the shape matched and fixed words,
+  naming the SARIF log, and on a pull_request or pull_request_target event
+  (the only events the comment steps run on) the pull request comment, as
+  where the full report is, with the same address. Every character of it is conductor's own, so it goes out as
   text, where the address is a link, and never into a code fence. Pinned by
   tests/next-step.test.ts
   ("writes a next-step line for each one in a report conductor rendered, as text under the findings",
-  "points at the comment and the SARIF log, and names no flag an Action user cannot add",
+  "writes one for a gate that blocked by its exit status alone, and for every gate after it",
+  "does not stop at a line it does not write: the next one is still read",
+  "points at the comment only on a pull request event, at the SARIF log on every event, and names no flag an Action user cannot add",
   "writes them on an advisory run too, and the step exits 0 as it did",
   "writes one for a hand-written line of the closed shape, and nothing when there is none",
   "writes nothing for a line that is not the closed shape whole",
   "reads them only at the end of the head block",
   "writes none on a run whose token does not say it blocked",
-  "writes none for a gate the lines above do not list as having run, enforced, with more than 0 blocking",
+  "writes none for a gate the lines above do not list as having run, enforced, and blocked",
   "writes at most one per role, and so at most five" and
   "reads the pointer line first and the next-step lines under it, never the other way round").
   The pointer line is still read at one place only, the first line under the

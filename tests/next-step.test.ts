@@ -33,6 +33,12 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURES = path.join(ROOT, 'tests', 'fixtures');
 const BLOCKING_DEP_GUARD = readFileSync(path.join(FIXTURES, 'dep-guard-0.2.0-blocking.json'), 'utf8');
 const BLOCKING_VAULT_GUARD = readFileSync(path.join(FIXTURES, 'vault-guard-1.4.2-blocking.json'), 'utf8');
+/** dep-guard's blocking output without its threshold: it still exits 1, and no finding reconciles as blocking. */
+const EXIT_ONLY_DEP_GUARD = (() => {
+  const payload = JSON.parse(BLOCKING_DEP_GUARD) as { run: Record<string, unknown> };
+  delete payload.run.failOn;
+  return JSON.stringify(payload);
+})();
 
 const temps: string[] = [];
 afterEach(() => {
@@ -60,15 +66,15 @@ function repoWithOneStaged(): string {
   return dir;
 }
 
-type Verdict = 'blocks' | 'clean' | 'missing';
+type Verdict = 'blocks' | 'exit-only' | 'clean' | 'missing';
 
 /** A PATH directory with a stub for each gate that is not `missing`. */
 function stubs(depGuard: Verdict, vaultGuard: Verdict): string {
   const bin = tempDir();
   if (depGuard !== 'missing') {
     stubGate(bin, 'dep-guard', {
-      stdout: depGuard === 'blocks' ? BLOCKING_DEP_GUARD : CLEAN_DEP_GUARD,
-      exit: depGuard === 'blocks' ? 1 : 0,
+      stdout: depGuard === 'blocks' ? BLOCKING_DEP_GUARD : depGuard === 'exit-only' ? EXIT_ONLY_DEP_GUARD : CLEAN_DEP_GUARD,
+      exit: depGuard === 'clean' ? 0 : 1,
     });
   }
   if (vaultGuard !== 'missing') {
@@ -105,10 +111,16 @@ const DOCS = 'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter
 const reportLine = (role: string, product: string): string =>
   `next-step: ${role} (${product}) blocked. Full report: add --gate ${role} --verbose to the same command. ` +
   `Where to record a reviewed finding: ${DOCS}`;
-/** The line the gates step writes to the job summary for it: no flags, since an Action user cannot add any. */
-const summaryLine = (role: string, product: string): string =>
-  `next-step: ${role} (${product}) blocked. Full report: the pull request comment when the pr-comment input is ` +
-  `true, and the SARIF log this action wrote. Where to record a reviewed finding: ${DOCS}`;
+/**
+ * The line the gates step writes to the job summary for it: no flags, since an Action user cannot add any.
+ * The pull request comment is named only on a pull request event, the only one the comment steps run on.
+ */
+const summaryLine = (role: string, product: string, event = 'push'): string =>
+  `next-step: ${role} (${product}) blocked. Full report: ` +
+  (event === 'pull_request' || event === 'pull_request_target'
+    ? 'the pull request comment when the pr-comment input is true, and the SARIF log this action wrote.'
+    : 'the SARIF log this action wrote.') +
+  ` Where to record a reviewed finding: ${DOCS}`;
 const DEPENDENCIES_LINE = reportLine('dependencies', 'dep-guard');
 const SECRETS_LINE = reportLine('secrets', 'vault-guard');
 const DEPENDENCIES_SUMMARY = summaryLine('dependencies', 'dep-guard');
@@ -240,8 +252,17 @@ describe('what a next-step line points at', () => {
   it('names only flags that run has', () => {
     const help = spawnSync('node', [path.join(ROOT, 'dist', 'cli.js'), 'run', '--help'], { encoding: 'utf8' });
     expect(help.status).toBe(0);
+    // The flags the renderer's own lines name, each one a flag in `run --help`.
+    const lines = nextStepLines(runWith('blocks', 'blocks'));
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      const flags = line.match(/--[a-z][a-z-]*/g) ?? [];
+      expect([line, flags]).toEqual([line, ['--gate', '--verbose']]);
+      for (const flag of flags) {
+        expect([flag, new RegExp(`(^|[ ,])${flag}( |$)`, 'm').test(help.stdout)]).toEqual([flag, true]);
+      }
+    }
     expect(help.stdout).toMatch(/--gate <role>/);
-    expect(help.stdout).toMatch(/--verbose/);
   });
 });
 
@@ -259,8 +280,17 @@ describe('the pull request comment of a blocked run', () => {
     expect(head?.gates).toEqual(gateSummaryLines(run));
     expect(head?.findings).toHaveLength(4);
     const body = buildCommentBody(report);
-    expect(body.slice(body.indexOf('<summary>Full report</summary>'))).toContain(SECRETS_LINE);
-    expect(body.slice(0, body.indexOf('<details>'))).not.toContain('next-step: ');
+    const full = body.slice(body.indexOf('<summary>Full report</summary>'));
+    expect(full).toContain(`\n${DEPENDENCIES_LINE}\n${SECRETS_LINE}\n`);
+    // The lead is the lead of the same report without the lines, character for character.
+    const lead = (text: string): string => text.slice(0, text.indexOf('<details>'));
+    const without = report
+      .split('\n')
+      .filter((line) => !line.startsWith('next-step: '))
+      .join('\n');
+    expect(without).not.toBe(report);
+    expect(lead(body)).toBe(lead(buildCommentBody(without)));
+    expect(lead(body)).not.toContain('next-step: ');
   });
 });
 
@@ -275,7 +305,7 @@ describe('action.yml: the step summary of a blocked run', () => {
   /** Runs the gates step for real against a conductor shim that writes this text report and exits as told. */
   function summaryFor(
     body: string,
-    options: { exit: number; advisory?: boolean; trustBase?: string } = { exit: 1 }
+    options: { exit: number; advisory?: boolean; trustBase?: string; event?: string } = { exit: 1 }
   ): { status: number; summary: string; output: string } {
     const dir = tempDir();
     const bin = path.join(dir, 'bin');
@@ -314,7 +344,7 @@ describe('action.yml: the step summary of a blocked run', () => {
         GITHUB_OUTPUT: githubOutput,
         GITHUB_STEP_SUMMARY: summary,
         GITHUB_EVENT_PATH: '',
-        GITHUB_EVENT_NAME: 'push',
+        GITHUB_EVENT_NAME: options.event ?? 'push',
         GITHUB_BASE_REF: '',
         GITHUB_HEAD_REF: '',
         DEFAULT_BRANCH: 'main',
@@ -363,12 +393,40 @@ describe('action.yml: the step summary of a blocked run', () => {
     expect(lines.slice(0, first).filter((line) => line.startsWith('```'))).toHaveLength(4);
   });
 
-  it('points at the comment and the SARIF log, and names no flag an Action user cannot add', () => {
-    const published = summaryFor(report([SECRETS_LINE])).summary;
-    expect(published).toContain(`\n${SECRETS_SUMMARY}\n`);
-    expect(published).not.toContain('--gate');
-    expect(published).not.toContain('--verbose');
-    expect(published).not.toContain(SECRETS_LINE);
+  it('writes one for a gate that blocked by its exit status alone, and for every gate after it', () => {
+    const run = runWith('exit-only', 'blocks');
+    expect(run.exitCode).toBe(1);
+    expect(gateSummaryLines(run)[0]).toBe('gate dependencies (dep-guard 9.9.9): ran, exit 1, 0 blocking');
+    expect(nextStepLines(run)).toEqual([DEPENDENCIES_LINE, SECRETS_LINE]);
+    const both = summaryFor(renderText(run, { version: '9.9.9', verbose: true }));
+    expect(both.status).toBe(1);
+    expect(both.summary.split('\n').filter((line) => line.startsWith('next-step: '))).toEqual([
+      DEPENDENCIES_SUMMARY,
+      SECRETS_SUMMARY,
+    ]);
+    // Alone: no findings line names a blocking finding, and the line is still written.
+    const alone = runWith('exit-only', 'clean');
+    expect(alone.exitCode).toBe(1);
+    const published = summaryFor(renderText(alone, { version: '9.9.9', verbose: true })).summary;
+    expect(published.split('\n').filter((line) => line.startsWith('next-step: '))).toEqual([DEPENDENCIES_SUMMARY]);
+  });
+
+  it('does not stop at a line it does not write: the next one is still read', () => {
+    // The dependencies gate is not listed, so its line is not written; the secrets line under it is.
+    expect(summaryFor(report([DEPENDENCIES_LINE, SECRETS_LINE])).summary).toBe(`${SUMMARY_HEAD}${SECRETS_SUMMARY}\n\n`);
+  });
+
+  it('points at the comment only on a pull request event, at the SARIF log on every event, and names no flag an Action user cannot add', () => {
+    for (const event of ['push', 'pull_request', 'pull_request_target', 'schedule']) {
+      const published = summaryFor(report([SECRETS_LINE]), { exit: 1, event }).summary;
+      const written = published.split('\n').filter((line) => line.startsWith('next-step: '));
+      expect([event, written]).toEqual([event, [summaryLine('secrets', 'vault-guard', event)]]);
+      expect([event, written[0]?.includes('the SARIF log this action wrote.')]).toEqual([event, true]);
+      expect([event, written[0]?.includes('pull request comment')]).toEqual([event, event.startsWith('pull_request')]);
+      expect(published).not.toContain('--gate');
+      expect(published).not.toContain('--verbose');
+      expect(published).not.toContain(SECRETS_LINE);
+    }
   });
 
   it('writes them on an advisory run too, and the step exits 0 as it did', () => {
@@ -418,9 +476,11 @@ describe('action.yml: the step summary of a blocked run', () => {
     expect(summaryFor(report([], [GATE, SECRETS_LINE, ...FINDINGS])).summary).toBe(
       `conductor verdict: blocked (1)\n\ngates:\n\n${fenced([GATE])}`
     );
-    // Directly under the gate lines with no findings block at all, it is not read either.
+    // Directly under the gate lines with no findings block at all, for a gate whose line counts blocking
+    // findings, it is not read either.
     expect(summaryFor(report([SECRETS_LINE], [GATE])).summary).toBe(`conductor verdict: blocked (1)\n\ngates:\n\n${fenced([GATE])}`);
-    // Under a findings count line that names no blocking finding, it is not read.
+    // Under a findings count line that names no blocking finding, for a gate whose line counts blocking
+    // findings, it is not read.
     const none = ['findings: 1 (0 blocking)'];
     expect(summaryFor(report([SECRETS_LINE], [GATE, ...none])).summary).toBe(
       `conductor verdict: blocked (1)\n\ngates:\n\n${fenced([GATE])}${fenced(none)}`
@@ -434,14 +494,16 @@ describe('action.yml: the step summary of a blocked run', () => {
     expect(summaryFor(passing, { exit: 0 }).summary).toBe(SUMMARY_HEAD.replace('blocked (1)', 'pass'));
   });
 
-  it('writes none for a gate the lines above do not list as having run, enforced, with more than 0 blocking', () => {
-    // Another gate than the one listed, a gate that did not run, one that is not enforced, and one that
-    // ran enforced and blocked nothing.
+  it('writes none for a gate the lines above do not list as having run, enforced, and blocked', () => {
+    // Another gate than the one listed, a gate that did not run, one that is not enforced (with blocking
+    // findings, or with a non-zero exit alone), and one that ran enforced and blocked nothing.
     expect(summaryFor(report([DEPENDENCIES_LINE])).summary).toBe(SUMMARY_HEAD);
     for (const gate of [
       'gate secrets (vault-guard 9.9.9): did not run (gate-error)',
       'gate secrets (vault-guard 9.9.9): ran, exit 1, 1 blocking, not enforced',
+      'gate secrets (vault-guard 9.9.9): ran, exit 1, 0 blocking, not enforced',
       'gate secrets (vault-guard 9.9.9): ran, exit 0, 0 blocking',
+      'gate secrets (vault-guard 9.9.9): ran, no exit code, 0 blocking',
     ]) {
       expect([gate, summaryFor(report([SECRETS_LINE], [gate, ...FINDINGS])).summary]).toEqual([
         gate,
@@ -452,6 +514,15 @@ describe('action.yml: the step summary of a blocked run', () => {
     const unversioned = 'gate secrets (vault-guard): ran, no exit code, 2 blocking';
     expect(summaryFor(report([SECRETS_LINE], [unversioned, ...FINDINGS])).summary).toBe(
       `${SUMMARY_HEAD.replace(GATE, unversioned)}${SECRETS_SUMMARY}\n\n`
+    );
+    // A gate that blocked by its exit status alone is read under a findings line that names none, or none at all.
+    const exitOnly = 'gate secrets (vault-guard 9.9.9): ran, exit 1, 0 blocking';
+    const none = ['findings: 1 (0 blocking)'];
+    expect(summaryFor(report([SECRETS_LINE], [exitOnly, ...none])).summary).toBe(
+      `conductor verdict: blocked (1)\n\ngates:\n\n${fenced([exitOnly])}${fenced(none)}${SECRETS_SUMMARY}\n\n`
+    );
+    expect(summaryFor(report([SECRETS_LINE], [exitOnly])).summary).toBe(
+      `conductor verdict: blocked (1)\n\ngates:\n\n${fenced([exitOnly])}${SECRETS_SUMMARY}\n\n`
     );
   });
 

@@ -518,8 +518,9 @@ section 6 of the
 which says for each gate where a reviewed finding is recorded and links
 that gate's own documentation. The Action writes a line per gate to the job
 summary under the named findings, with the same gate and address but
-pointing at the pull request comment and the SARIF log for the full
-report, since a workflow cannot add flags to the command the Action ran.
+pointing at the SARIF log (and, on a pull request event, the pull request
+comment) for the full report, since a workflow cannot add flags to the
+command the Action ran.
 They are words only: a gate that is not
 enforced, and a run that could not run, have none. The
 `conductor run:` count line follows the head block.

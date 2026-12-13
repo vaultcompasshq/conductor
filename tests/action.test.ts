@@ -76,12 +76,14 @@ const gatesScript = steps.find((step) => step.id === 'gates')?.run ?? '';
 /**
  * The line the gates step writes to the job summary for a report's next-step
  * line: the same gate and address, but where the full report is instead of
- * CLI flags, which a workflow cannot add to the command the Action ran.
+ * CLI flags, which a workflow cannot add to the command the Action ran. These
+ * runs set no GITHUB_EVENT_NAME, so not a pull request event: the line names
+ * the SARIF log and no comment (tests/next-step.test.ts covers the events).
  */
 function summaryNextStep(line: string): string {
   return line.replace(
     / Full report: add --gate [a-z-]+ --verbose to the same command\. /,
-    ' Full report: the pull request comment when the pr-comment input is true, and the SARIF log this action wrote. '
+    ' Full report: the SARIF log this action wrote. '
   );
 }
 const validateScript = steps.find((step) => step.id === 'validate')?.run ?? '';
