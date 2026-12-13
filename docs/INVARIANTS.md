@@ -3302,8 +3302,10 @@ repository" records nothing) and is not the recorded `bin`, and when it and
 every ancestor are owned by the current user or root, it is never
 world-writable, an ancestor is writable by others only with the sticky bit,
 and group write is accepted only on darwin for gid 0 or gid 80
-(src/init.ts#commandDirTrusted), so neither a repository's tracked content
-nor another local user chooses what is in it. Appended last, it shadows
+(src/init.ts#commandDirTrusted), so a repository's tracked content does not
+choose what is in it, and neither does another local user as far as owner
+and mode bits say. Access control lists are not read: a directory its owner
+or root has opened to another account through one still passes. Appended last, it shadows
 nothing of the same name found earlier; a gate with two candidate names
 (intent-guard, intent-guard-check) is looked up name by name across all of
 `PATH`, so its first name here wins over its second name found earlier. A recorded node that is gone or not executable,
@@ -3882,6 +3884,13 @@ the whole operation on any of these:
   and husky): the hook path `--hook` writes now, or `pre-commit` in the
   hooks directory git runs, which is where `--hook` wrote before husky was
   declared (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`).
+  A hook entry is judged by both spellings: it must resolve to an own hook
+  AND sit where that own hook sits, its parent resolved. Judged by the
+  target alone, another link in the hooks directory pointing at the hook
+  passed, and revert removed that link and left the hook installed. Pinned
+  by tests/init.test.ts ("refuses a hook entry that is another link in the hooks directory to the own hook, and removes nothing")
+  and, for a hooks-directory pre-commit that is itself a link init wrote
+  through, tests/init.test.ts ("still reverts an adopted hook whose hooks-directory pre-commit is a link init wrote through").
 - An entry that is not a `kind: hook` entry and resolves to one of those
   two own-hook paths is refused as `manifest-entry-at-hook-path`: only a
   hook entry, under the marker rule below, may remove a hook. This matters
@@ -3909,8 +3918,9 @@ computed hook path, never to the path the manifest spells, and only when
 nothing is at that path at that moment; otherwise revert reports
 `adopted-restore-blocked` and keeps the manifest with the adopted content
 AND every recorded `kind: hook` entry, which is what lets a re-run, once the
-blocking file is moved aside, find the hook gone and restore. Without the
-entries the kept manifest had no hook to find gone, and the re-run restored
+blocking file or directory is moved aside, find the hook gone and restore.
+The directory case is pinned by tests/init.test.ts ("reports a directory blocking adopted hook restoration in dry-run and real revert, then restores on retry").
+Without the entries the kept manifest had no hook to find gone, and the re-run restored
 nothing and said nothing. Pinned by
 tests/init.test.ts ("keeps the hook entry, and restores the adopted hook once the blocking file is moved aside")
 and tests/init.test.ts ("reports blocked again and changes nothing on a re-run before the file is moved"). Recorded paths are resolved against the

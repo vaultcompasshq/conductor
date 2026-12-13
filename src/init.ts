@@ -950,7 +950,13 @@ function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
   // git repository: <gitdir>" is a broken .git file met during the search,
   // where git stops before any working tree further up, so it says nothing
   // about being outside one.
-  return /not a git repository \(or any of the parent directories\)/.test(probe.stderr) ? 'outside' : 'unknown';
+  // The whole of stderr, anchored at both ends: git quotes the gitdir path
+  // in the other message, and a path can contain this very phrase, on a line
+  // of its own too, since a gitdir path can hold a newline. The name at the
+  // end is .git, as the variables that would change it are removed above.
+  return /^fatal: not a git repository \(or any of the parent directories\): \.git\n?$/.test(probe.stderr)
+    ? 'outside'
+    : 'unknown';
 }
 
 /** The stat of `dir` and of each of its ancestors, up to the root. */
@@ -1104,8 +1110,9 @@ function recordRuntime(
   // puts on PATH, so the rules are stricter. Recorded only when:
   //  - that command resolves to the very entry point recorded above, so an
   //    embedder's own script is never taken for it, and its directory is not
-  //    the entry's own (a command that is the entry file, as a pnpm or volta
-  //    shim runs it, has no separate directory to record);
+  //    the entry's own (a command that is the entry file, as a pnpm shim
+  //    runs it, has no separate directory to record; volta's per-package
+  //    bin directory IS recorded, and holds only conductor);
   //  - the directory, resolved through its links (the resolved path is the
   //    one checked and recorded), is outside the working tree altogether,
   //    node_modules included, and is not the recorded bin: the checkout's
@@ -2094,7 +2101,7 @@ export function revertInit(options: InitOptions): RevertResult {
       .split(path.sep)
       .join('/');
 
-  // The manifest is committed input, so every path it names is contained to
+  // The manifest is untrusted input, so every path it names is contained to
   // the repository before anything is written or deleted. A crafted manifest
   // could otherwise make revert delete a file anywhere on disk, or, through
   // adopted.path, write an executable one anywhere, and exit 0. Refused as a
@@ -2103,17 +2110,32 @@ export function revertInit(options: InitOptions): RevertResult {
   const escaping = [
     ...manifest.files.map((file) => file.path),
     ...(manifest.adopted === null ? [] : [manifest.adopted.path]),
-  ].filter((candidate) => !manifestPathInsideRepo(root, candidate));
+  ].flatMap((candidate): { candidate: string; linkOutside: boolean }[] => {
+    if (!manifestPathInsideRepo(root, candidate)) {
+      return [{ candidate, linkOutside: false }];
+    }
+    // manifestPathInsideRepo follows a final link, and rmSync removes the
+    // link itself. A link OUTSIDE the root that points at a file inside it
+    // passed, and revert removed the link. So where the entry itself sits
+    // must be inside the root as well.
+    const at = located(candidate);
+    return at !== null && !isWithin(realOrResolved(root), at)
+      ? [{ candidate, linkOutside: true }]
+      : [];
+  });
   if (escaping.length > 0) {
-    for (const candidate of escaping) {
+    for (const { candidate, linkOutside } of escaping) {
+      const where = linkOutside
+        ? 'sits outside this repository (a link there pointing into it)'
+        : 'resolves outside this repository';
       conflicts.push({
         path: relative(candidate),
         reason: 'manifest-path-outside-repository',
         guidance:
-          `${candidate} is recorded in ${MANIFEST_RELATIVE_PATH} but resolves outside this ` +
-          'repository, so nothing was written or removed. The manifest is a committed file, and ' +
-          'a path in it that points out of the repository is not one revert will act on. Repair ' +
-          'or delete the manifest by hand.',
+          `${candidate} is recorded in ${MANIFEST_RELATIVE_PATH} but ${where}, so nothing was ` +
+          'written or removed. The manifest is not tracked, so anyone who can write in this ' +
+          'checkout can edit it, and a path in it that leads out of the repository is not one ' +
+          'revert will act on. Repair or delete the manifest by hand.',
       });
     }
     return { ok: false, actions, conflicts, dryRun };
@@ -2173,8 +2195,17 @@ export function revertInit(options: InitOptions): RevertResult {
     return ownHookFor(candidate) !== null || (at !== null && ownHooks.some((own) => own.at === at));
   };
   for (const file of manifest.files) {
-    const own = ownHookFor(file.path);
-    if (own !== null && file.kind === 'hook') {
+    // A hook entry by both spellings as well: it must resolve to an own hook
+    // AND sit where that hook sits. Judged by the target alone, another link
+    // in the hooks directory pointing at the hook passed, and revert removed
+    // that link, said it was done, and left the hook in place.
+    const at = located(file.path);
+    const real = resolveThroughLinks(path.resolve(root, file.path));
+    if (
+      file.kind === 'hook' &&
+      at !== null &&
+      ownHooks.some((own) => own.at === at && own.real === real)
+    ) {
       continue;
     }
     if (file.kind !== 'hook' && atOwnHook(file.path)) {
@@ -2194,14 +2225,21 @@ export function revertInit(options: InitOptions): RevertResult {
         reason: 'manifest-hook-path-not-hook',
         guidance:
           `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} as the hook, but it is not a hook ` +
-          'path init computes for this repository, so nothing was written or removed. If ' +
-          'core.hooksPath has changed since init, set it back and re-run; otherwise repair or ' +
-          'delete the manifest by hand.',
+          `path init computes for this repository (that is ${relative(location.hookPath)} now), ` +
+          'so nothing was written or removed. core.hooksPath, or the husky setup, may have ' +
+          'changed since init. ' +
+          (manifest.adopted === null
+            ? 'If so, there are two ways out: set it back to where init wrote the hook and ' +
+              `re-run --revert, or check that ${file.path} is the hook init wrote and delete it ` +
+              `and ${MANIFEST_RELATIVE_PATH} by hand (${POLICY_FILE_NAME} is left behind for you ` +
+              'to remove too). Otherwise repair or delete the manifest by hand.'
+            : `The manifest holds the only copy of ${manifest.adopted.product}'s own hook that ` +
+              'init adopted, so do not delete it: set it back to where init wrote the hook and ' +
+              're-run --revert, which restores that hook. If not, copy that hook out of ' +
+              'adopted.content before you repair or delete the manifest.'),
       });
       continue;
     }
-    const real = resolveThroughLinks(path.resolve(root, file.path));
-    const at = located(file.path);
     if (
       real === null ||
       at === null ||
@@ -2225,8 +2263,9 @@ export function revertInit(options: InitOptions): RevertResult {
       guidance:
         `adopted.path in ${MANIFEST_RELATIVE_PATH} is ${manifest.adopted.path}, which is not the ` +
         `hook init writes in this repository (${relative(location.hookPath)}), so nothing was ` +
-        'written or removed. Adopted content is only ever restored to that hook. Repair or ' +
-        'delete the manifest by hand.',
+        'written or removed. Adopted content is only ever restored to that hook. The manifest ' +
+        "holds the only copy of the adopted hook's content, so read it out of adopted.content " +
+        'before you repair or delete the manifest by hand.',
     });
   }
   if (conflicts.length > 0) {
@@ -2241,17 +2280,26 @@ export function revertInit(options: InitOptions): RevertResult {
   // 'foreign': not init's, whatever its digest, so a manifest that knows the
   // digest of somebody's own hook cannot get it deleted, with or without
   // --force.
-  type State = 'gone' | 'match' | 'changed' | 'foreign';
+  type State = 'gone' | 'match' | 'changed' | 'foreign' | 'occupied';
   //
   // Every recorded path is read, removed and tested against the repository
   // root, the same root every check above resolved it against, never against
   // the directory revert happened to be run from.
   const atRoot = (file: ManifestFile): string => path.resolve(root, file.path);
+  const entryStat = (target: string) => {
+    try {
+      return lstatSync(target);
+    } catch {
+      return undefined;
+    }
+  };
   const planned = manifest.files.map((file) => {
-    const current = readIfExists(atRoot(file));
+    const target = atRoot(file);
+    const entry = file.kind === 'hook' ? entryStat(target) : undefined;
+    const current = entry?.isDirectory() ? undefined : readIfExists(target);
     const state: State =
       current === undefined
-        ? 'gone'
+        ? (entry === undefined ? 'gone' : 'occupied')
         : file.kind === 'hook' && !current.includes(MANAGED_HOOK_MARKER)
           ? 'foreign'
           : sha256(current) === file.sha256
@@ -2286,6 +2334,10 @@ export function revertInit(options: InitOptions): RevertResult {
   }
 
   const remaining: ManifestFile[] = [];
+  // What this run removes, so a dry run can tell whether the manifest's
+  // directory would be empty: with core.hooksPath at .guardrails, the hook
+  // shares it with the manifest.
+  const removedPaths = new Set<string>();
 
   for (const { file, state } of planned) {
     const rel = relative(atRoot(file));
@@ -2308,6 +2360,10 @@ export function revertInit(options: InitOptions): RevertResult {
       });
       continue;
     }
+    if (state === 'occupied') {
+      actions.push({ kind: 'skip', path: rel, detail: 'not a readable hook file, left alone' });
+      continue;
+    }
     if (state === 'changed' && !force) {
       actions.push({ kind: 'skip', path: rel, detail: 'changed since init, left alone' });
       conflicts.push({
@@ -2321,6 +2377,7 @@ export function revertInit(options: InitOptions): RevertResult {
     if (!dryRun) {
       rmSync(atRoot(file), { force: true });
     }
+    removedPaths.add(located(file.path) ?? atRoot(file));
     actions.push({
       kind: 'remove',
       path: rel,
@@ -2361,20 +2418,24 @@ export function revertInit(options: InitOptions): RevertResult {
   // the plan, since it removed nothing: the place is empty if nothing is
   // there now, or what is there is a recorded entry slated for removal.
   let adopted = manifest.adopted;
+  const blockingEntry = recordedHooks.find(
+    (entry) => entry.state === 'foreign' || entry.state === 'occupied'
+  );
   if (adopted !== null && restoreTo !== null && umbrellaHookGone) {
     const occupied = (): boolean => {
-      try {
-        lstatSync(restoreTo);
-      } catch {
+      if (entryStat(restoreTo) === undefined) {
         return false;
       }
       if (!dryRun) {
         return true;
       }
-      const realTarget = resolveThroughLinks(restoreTo);
+      // By where the entry sits, not where it resolves: removing a link
+      // elsewhere that points at the restore target frees nothing there.
+      const restoreAt = located(restoreTo);
       return !planned.some(
         (entry) =>
-          resolveThroughLinks(atRoot(entry.file)) === realTarget &&
+          restoreAt !== null &&
+          located(entry.file.path) === restoreAt &&
           (entry.state === 'match' || (entry.state === 'changed' && force))
       );
     };
@@ -2409,6 +2470,7 @@ export function revertInit(options: InitOptions): RevertResult {
         }
         closeSync(fd);
       }
+      removedPaths.delete(located(restoreTo) ?? restoreTo);
       actions.push({
         kind: 'restore',
         path: relative(restoreTo),
@@ -2416,16 +2478,16 @@ export function revertInit(options: InitOptions): RevertResult {
       });
       adopted = null;
     }
-  } else if (adopted !== null && planned.some((entry) => entry.state === 'foreign')) {
-    // The recorded hook path holds a hook another tool wrote: the adopted
-    // hook is not written over it, and stays in the manifest.
-    const foreign = planned.find((entry) => entry.state === 'foreign') as (typeof planned)[number];
-    const rel = relative(atRoot(foreign.file));
+  } else if (adopted !== null && blockingEntry !== undefined) {
+    const rel = relative(atRoot(blockingEntry.file));
+    const obstruction = blockingEntry.state === 'foreign'
+      ? `${rel} holds a hook conductor did not write`
+      : `Something is at ${rel}`;
     conflicts.push({
       path: rel,
       reason: 'adopted-restore-blocked',
       guidance:
-        `${rel} holds a hook conductor did not write, so ${adopted.product}'s own hook was not ` +
+        `${obstruction}, so ${adopted.product}'s own hook was not ` +
         `restored over it. Its content stays in ${MANIFEST_RELATIVE_PATH}; move ${rel} aside and re-run.`,
     });
   }
@@ -2451,9 +2513,10 @@ export function revertInit(options: InitOptions): RevertResult {
     actions.push({ kind: 'remove', path: MANIFEST_RELATIVE_PATH, detail: 'removed' });
     const manifestDir = path.dirname(MANIFEST_RELATIVE_PATH);
     const dirWouldBeEmpty = (): boolean =>
-      readdirSync(path.dirname(manifestPath)).every(
-        (entry) => path.join(path.dirname(manifestPath), entry) === manifestPath
-      );
+      readdirSync(path.dirname(manifestPath)).every((entry) => {
+        const inside = path.join(path.dirname(manifestPath), entry);
+        return inside === manifestPath || removedPaths.has(located(inside) ?? inside);
+      });
     if (dryRun) {
       // A dry run cannot rmdir to find out whether the directory would be
       // empty, so it looks: with the manifest gone, is anything else left?

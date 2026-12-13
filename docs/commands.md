@@ -43,7 +43,11 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
 - `--revert` removes exactly what a previous init wrote, and nothing else.
   A file changed since init is reported and left alone. The one exception is
   the `.guardrails/` line init appends to `.gitignore`: `--revert` does not
-  remove it. The manifest is the record of what to remove, so `--revert`
+  remove it. Nor does it remove a hooks directory init created to hold the
+  hook (a `core.hooksPath` directory that did not exist yet): once the hook
+  is removed that directory is left behind, empty, unless it is
+  `.guardrails` itself, which revert removes once nothing else is in it,
+  as it does whenever the manifest goes. The manifest is the record of what to remove, so `--revert`
   refuses, changing nothing and exiting 2 (a `--dry-run` reports the same
   refusal), when the manifest is not exactly `.guardrails/manifest.json`
   under the repository root (a case variant or a link,
@@ -57,7 +61,12 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   two init computes for its own hook, the one `--hook` writes now and
   `pre-commit` in the hooks directory git runs
   (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`; if
-  `core.hooksPath` has changed since init, set it back and re-run); and
+  `core.hooksPath` or the husky setup has changed since init, set it back
+  to where init wrote the hook and re-run; with no adopted hook recorded you
+  can instead check that the recorded file is the hook init wrote and delete
+  it and the manifest by hand, then remove `.guardrails.yaml` too, which that
+  leaves behind; with an adopted hook recorded, do not delete the manifest,
+  which holds the only copy of the adopted hook); and
   when any other entry names one of those two hook paths
   (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
   the marker init writes into every hook (another tool's, written since) is
@@ -66,8 +75,8 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   only when nothing is there: otherwise it is reported
   (`adopted-restore-blocked`), the rest of the revert still happens, and
   the manifest is kept with the adopted content and the recorded hook entry,
-  so moving the blocking file aside and running `--revert` again restores
-  the adopted hook. A re-run before that reports the same conflict and
+  so moving the blocking entry (including a directory) aside and running
+  `--revert` again restores the adopted hook. A re-run before that reports the same conflict and
   changes nothing.
 - `--adopt` replaces one gate's own pre-commit hook with the umbrella hook.
   Without it, init reports the collision and stops rather than stacking a
