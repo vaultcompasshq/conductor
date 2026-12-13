@@ -49,10 +49,11 @@ group wheel (gid 0) or admin (gid 80). That covers Homebrew's bin directory
 as Homebrew documents its layout (owner you, group admin, group-writable);
 this is from that documentation, not tested on a real Homebrew prefix. Any
 other group-writable directory is not recorded, for example an npm prefix
-made under umask 002 on Linux. pnpm and volta shims start node with the
-entry file itself as `argv[1]`, so there is no separate directory to record;
-this is reasoned from how those shims work, not tested against real
-installs. An enforced gate in a directory that is not recorded and not on
+made under umask 002 on Linux. pnpm and volta global installs are still not found, as seen
+on real installs on Linux (pnpm 9.15.9 and 10.28.0, volta 2.0.2): a pnpm
+shim starts node with the entry file itself as `argv[1]`, so there is no
+separate directory to record, and volta gives each package its own bin
+directory, so the one recorded holds only conductor and not the gates. An enforced gate in a directory that is not recorded and not on
 that shell's PATH is reported `binary-missing` and the commit is blocked
 with exit 2 (an unenforced one is reported and does not block); put that
 directory on the shell's PATH or make the gates devDependencies. These
