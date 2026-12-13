@@ -35,7 +35,7 @@ conductor 1.1.0 or later runs the node and conductor that ran
 shell that loads no version manager. The gates must still be where it looks:
 in `node_modules/.bin`, on that shell's PATH, beside the recorded node (as
 npm's default global install and nvm put them), or, in a hook written by a
-release after 1.1.0, last in the directory of the conductor command that ran
+release 1.2.0 or later, last in the directory of the conductor command that ran
 init. That directory is recorded only when conductor was started through a
 link in a bin directory of links (npm-style global installs: a custom npm
 prefix, Homebrew's node), only when it is outside every git working tree
