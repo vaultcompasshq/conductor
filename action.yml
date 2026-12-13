@@ -1502,24 +1502,46 @@ runs:
               finding_shape='^finding: BLOCKING [ -~]+$'
               more_shape='^and [0-9]{1,7} more blocking$'
               #
-              # THE POINTER LINE, last in the head block (audit 2026-12-08,
-              # M1): where in the report the control-change count line, its
+              # THE POINTER LINE, last in the head block but for the
+              # nothing-scanned lines (audit 2026-12-08, M1): where in the report the control-change count line, its
               # "proposed" lines and the verdict sentence are. The preview
               # block, when there is one, is printed directly under the
               # verdict sentence, so its header is two lines under that line.
               # A closed shape: fixed words and line numbers of at most seven
               # digits with no leading zero (a leading zero would be read as
-              # octal by the arithmetic below). At most one, and it ends the
-              # scan. It is how the block further down reads those lines
-              # WITHOUT searching the report for them.
+              # octal by the arithmetic below). At most one, and only the
+              # nothing-scanned lines may follow it. It is how the block
+              # further down reads those lines WITHOUT searching the report
+              # for them.
               line_number='[1-9][0-9]{0,6}'
               control_pointer_shape="^control-changes: count at report line ($line_number); (0 proposed|($line_number) proposed, at report lines ($line_number) to ($line_number)); verdict at report line ($line_number)\$"
+              #
+              # THE NOTHING-SCANNED LINES, the last of the head block: gates
+              # that ran clean on an empty staged set, or that reported 0
+              # files scanned (src/output-text.ts#nothingScannedLines). Fixed
+              # words and a count, at most two, read only directly after the
+              # pointer line or, on a run with no pointer, directly after the
+              # findings block (or the gate lines when there is none). They
+              # sit there, below everything an Action of 1.1.0 or earlier
+              # reads, because that Action stops at the first head-block line
+              # it does not know: anywhere higher would cost it the gate
+              # rows, the findings or the pointer. Believed only when the
+              # line under them is the report's count line, which conductor
+              # prints directly under the head block, so one placed anywhere
+              # else (between two gate rows, say) is never copied. Copied to
+              # the summary above the gate rows, with the run-level lines.
+              nothing_scanned_shape='^nothing-scanned: (nothing is staged, so [0-9]+ gate\(s\) run on the staged set had nothing to scan|[0-9]+ gate\(s\) reported 0 files scanned)$'
+              report_count_shape='^conductor run: [0-9]+ gate\(s\), [0-9]+ finding\(s\)$'
+              nothing_scanned_lines=()
+              nothing_scanned_pending=()
               gate_lines=()
               findings_lines=()
               finding_total=0
               head_line_number=0
               # Where the scan is: 0 above the findings block, 1 inside it,
-              # 2 below it, where only the pointer line is read.
+              # 2 below it, where the pointer line or a nothing-scanned line
+              # is read, 3 after the pointer, where only nothing-scanned
+              # lines are read.
               head_stage=0
               # The last line of the head block that was read and accepted.
               # A pointer is believed only when it points below it.
@@ -1588,9 +1610,9 @@ runs:
                   fi
                   head_stage=2
                 fi
-                # Below the findings block: the pointer line, or nothing. The
-                # scan ends here either way.
-                if [[ "$head_line" =~ $control_pointer_shape ]]; then
+                # Below the findings block: the pointer line, at most once,
+                # then the nothing-scanned lines. Anything else ends the scan.
+                if [ "$head_stage" -eq 2 ] && [[ "$head_line" =~ $control_pointer_shape ]]; then
                   control_count_at="${BASH_REMATCH[1]}"
                   # Empty for "0 proposed", where the three groups took no
                   # part in the match.
@@ -1601,9 +1623,25 @@ runs:
                   fi
                   verdict_at="${BASH_REMATCH[6]}"
                   head_end="$head_line_number"
+                  head_stage=3
+                  continue
+                fi
+                if [ "${#gate_lines[@]}" -gt 0 ] && [ "${#nothing_scanned_pending[@]}" -lt 2 ] && [[ "$head_line" =~ $nothing_scanned_shape ]]; then
+                  nothing_scanned_pending+=("$head_line")
+                  head_stage=3
+                  continue
+                fi
+                if [ "${#nothing_scanned_pending[@]}" -gt 0 ] && [[ "$head_line" =~ $report_count_shape ]]; then
+                  nothing_scanned_lines=("${nothing_scanned_pending[@]}")
+                  head_end=$((head_line_number - 1))
                 fi
                 break
               done < "$TEXT_REPORT"
+              if [ "${#nothing_scanned_lines[@]}" -gt 0 ]; then
+                for nothing_scanned_line in "${nothing_scanned_lines[@]}"; do
+                  printf '%s\n\n' "$nothing_scanned_line" >> "$GITHUB_STEP_SUMMARY"
+                done
+              fi
               if [ "${#gate_lines[@]}" -gt 0 ]; then
                 {
                   printf 'gates:\n\n```text\n'

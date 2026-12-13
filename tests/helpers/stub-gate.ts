@@ -187,11 +187,13 @@ export const CLEAN_DEP_GUARD = JSON.stringify({
 export const CLEAN_VAULT_GUARD = JSON.stringify({
   version: '1',
   scannedAt: '2026-09-02T00:00:00.000Z',
-  summary: { files: 0, secrets: 0 },
+  summary: { files: 1, secrets: 0 },
   run: {
     duration_ms: 1,
-    files_scanned: 0,
-    bytes_scanned: 0,
+    // One file, not none: a clean scan of 0 files is reported as a run that
+    // scanned nothing (conductor/nothing-scanned), which is not this payload.
+    files_scanned: 1,
+    bytes_scanned: 16,
     patterns_active: 59,
     diagnostics_count: 0,
     fail_on: 'medium',
