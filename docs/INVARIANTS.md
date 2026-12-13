@@ -3891,6 +3891,18 @@ the whole operation on any of these:
   by tests/init.test.ts ("refuses a hook entry that is another link in the hooks directory to the own hook, and removes nothing")
   and, for a hooks-directory pre-commit that is itself a link init wrote
   through, tests/init.test.ts ("still reverts an adopted hook whose hooks-directory pre-commit is a link init wrote through").
+  The refusal's guidance offers deleting the recorded file by hand only
+  when it could be a hook init wrote under a hooks path changed since: a
+  regular, untracked file named `pre-commit`, not a link and not inside
+  another repository or git directory. Otherwise it says the entry does
+  not name such a hook, to leave the file alone, and to repair or delete
+  the manifest. Pinned by tests/init.test.ts ("refuses a hook entry that is another link in the hooks directory to the own hook, and removes nothing"),
+  tests/init.test.ts ("refuses a hook entry naming a tracked githooks/pre-commit that carries the marker, even with --force")
+  and tests/init.test.ts ("refuses a hook entry naming a nested repository's .git/hooks/pre-commit that carries the marker, even with --force"),
+  which assert the guidance never tells the user to delete the named file. With an adopted hook recorded, both refusals lead
+  with setting the hooks path back and re-running, and say to copy the
+  hook out of `adopted.content` before any mention of deleting the
+  manifest, pinned by tests/init.test.ts ("leads both adopted-hook refusals with setting the hooks path back, and never says delete the manifest before adopted.content").
 - An entry that is not a `kind: hook` entry and resolves to one of those
   two own-hook paths is refused as `manifest-entry-at-hook-path`: only a
   hook entry, under the marker rule below, may remove a hook. This matters
@@ -3920,6 +3932,11 @@ nothing is at that path at that moment; otherwise revert reports
 AND every recorded `kind: hook` entry, which is what lets a re-run, once the
 blocking file or directory is moved aside, find the hook gone and restore.
 The directory case is pinned by tests/init.test.ts ("reports a directory blocking adopted hook restoration in dry-run and real revert, then restores on retry").
+The restored hook gets the permission bits init recorded in `adopted.mode`,
+made executable and never world-writable, so a 0775 hook made under umask
+0002 keeps group write; a manifest with no `adopted.mode`, written before
+init recorded it, restores 0755 as before. Pinned by tests/init.test.ts ("restores an adopted hook with the mode it had, group write included")
+and tests/init.test.ts ("restores an adopted hook as 0755 from a manifest that records no mode").
 Without the entries the kept manifest had no hook to find gone, and the re-run restored
 nothing and said nothing. Pinned by
 tests/init.test.ts ("keeps the hook entry, and restores the adopted hook once the blocking file is moved aside")

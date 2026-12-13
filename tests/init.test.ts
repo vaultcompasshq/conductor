@@ -1383,6 +1383,37 @@ describe('hook collisions', () => {
     expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toBe(original);
   });
 
+  // A hook made under umask 0002 is 0775; restoring it as 0755 lost group write.
+  function adoptGroupWritable(): { repo: string; hook: string } {
+    const repo = gitRepo();
+    const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
+    mkdirSync(path.dirname(hook), { recursive: true });
+    writeFileSync(hook, `#!/bin/sh\n# ${DEP_GUARD_HOOK_MARKER}\ndep-guard scan --staged\n`);
+    chmodSync(hook, 0o775);
+    expect(init(repo, { adopt: true }).ok).toBe(true);
+    return { repo, hook };
+  }
+
+  it('restores an adopted hook with the mode it had, group write included', () => {
+    const { repo, hook } = adoptGroupWritable();
+
+    expect(revertInit({ cwd: repo, pathValue: '' }).ok).toBe(true);
+
+    expect(statSync(hook).mode & 0o777).toBe(0o775);
+  });
+
+  it('restores an adopted hook as 0755 from a manifest that records no mode', () => {
+    const { repo, hook } = adoptGroupWritable();
+    const manifestPath = path.join(repo, MANIFEST_RELATIVE_PATH);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    delete manifest.adopted.mode;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    expect(revertInit({ cwd: repo, pathValue: '' }).ok).toBe(true);
+
+    expect(statSync(hook).mode & 0o777).toBe(0o755);
+  });
+
   it('treats a whitespace-only hook as absent, not as foreign', () => {
     const repo = gitRepo();
     mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
@@ -4299,6 +4330,16 @@ describe('a manifest cannot reach into the git directory', () => {
     expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
   });
 
+  // A refused hook entry init could not have written (tracked, a link, in a
+  // nested repository) must never be offered for deletion by hand.
+  function expectNoHandDeletion(guidance: string, entry: string): void {
+    expect(guidance).toContain('does not name a hook init could have written');
+    expect(guidance).toContain(`leave ${entry} alone`);
+    expect(guidance).not.toContain('check that');
+    expect(guidance).not.toContain('delete it');
+    expect(guidance).toContain('Repair or delete the manifest');
+  }
+
   // Issue 236 is not fixed: a hook entry left behind by a core.hooksPath
   // changed since init is refused, and the guidance says how to get out. A
   // manifest is forgeable by anyone who can write the checkout, so a marked
@@ -4358,6 +4399,37 @@ describe('a manifest cannot reach into the git directory', () => {
     expect(kept.adopted?.content).toBe(original);
   });
 
+  it('leads both adopted-hook refusals with setting the hooks path back, and never says delete the manifest before adopted.content', () => {
+    const repo = gitRepo();
+    const oldHook = path.join(repo, 'hooks-a', 'pre-commit');
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-a'], { cwd: repo });
+    mkdirSync(path.dirname(oldHook), { recursive: true });
+    writeFileSync(oldHook, `#!/bin/sh\n# ${DEP_GUARD_HOOK_MARKER}\ndep-guard scan --staged\n`);
+    expect(init(repo, { adopt: true }).ok).toBe(true);
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: repo });
+
+    const result = revertInit({ cwd: repo, pathValue: '' });
+
+    expect(result.conflicts.map((c) => c.reason)).toEqual([
+      'manifest-hook-path-not-hook',
+      'manifest-adopted-path-not-hook',
+    ]);
+    for (const { guidance } of result.conflicts) {
+      expect(guidance).toContain('only copy');
+      const safe = guidance.indexOf('set it back to where init wrote the hook and re-run --revert');
+      expect(safe).toBeGreaterThanOrEqual(0);
+      expect(safe).toBeLessThan(guidance.indexOf('adopted.content'));
+      for (const sentence of guidance.split(/(?<=\.)\s+/)) {
+        const del = sentence.indexOf('delete the manifest');
+        if (del >= 0) {
+          const copy = sentence.indexOf('adopted.content');
+          expect(copy).toBeGreaterThanOrEqual(0);
+          expect(copy).toBeLessThan(del);
+        }
+      }
+    }
+  });
+
   it('refuses a hook entry that is another link in the hooks directory to the own hook, and removes nothing', () => {
     const repo = gitRepo();
     expect(init(repo).ok).toBe(true);
@@ -4377,6 +4449,7 @@ describe('a manifest cannot reach into the git directory', () => {
 
       expect(result.ok).toBe(false);
       expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+      expectNoHandDeletion(result.conflicts[0]?.guidance ?? '', '.git/hooks/keep-link');
       expect(result.actions).toEqual([]);
     }
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
@@ -4483,6 +4556,7 @@ describe('a manifest cannot reach into the git directory', () => {
 
     expect(result.ok).toBe(false);
     expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expectNoHandDeletion(result.conflicts[0]?.guidance ?? '', 'githooks/pre-commit');
     expect(result.actions).toEqual([]);
     expect(readFileSync(tracked, 'utf8')).toBe(content);
   });
@@ -4506,6 +4580,7 @@ describe('a manifest cannot reach into the git directory', () => {
 
     expect(result.ok).toBe(false);
     expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expectNoHandDeletion(result.conflicts[0]?.guidance ?? '', 'sub/.git/hooks/pre-commit');
     expect(result.actions).toEqual([]);
     expect(readFileSync(nested, 'utf8')).toBe(content);
   });

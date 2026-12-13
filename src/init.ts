@@ -551,6 +551,8 @@ export interface InitAction {
 export interface AdoptedHook {
   product: Product;
   content: string;
+  /** Permission bits of the adopted hook, so revert restores them. */
+  mode: number;
 }
 
 export interface InitResult {
@@ -1447,7 +1449,11 @@ export function planInit(options: InitOptions): InitResult {
       });
       return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
     }
-    adoptedFrom = { product: gateProduct, content: existingHook };
+    adoptedFrom = {
+      product: gateProduct,
+      content: existingHook,
+      mode: statSync(hookPath).mode & 0o777,
+    };
     actions.push({
       kind: 'write',
       path: relHook,
@@ -1827,6 +1833,7 @@ export function applyInit(plan: InitResult, options: InitOptions): InitResult {
             path: plan.hookPath,
             content: plan.adoptedFrom.content,
             product: plan.adoptedFrom.product,
+            mode: plan.adoptedFrom.mode,
           },
   };
 
@@ -2194,6 +2201,41 @@ export function revertInit(options: InitOptions): RevertResult {
     const at = located(candidate);
     return ownHookFor(candidate) !== null || (at !== null && ownHooks.some((own) => own.at === at));
   };
+  // Why a refused hook entry cannot be the hook init wrote under a hooks
+  // directory that has changed since, or null when it could be. Only then is
+  // deleting it by hand offered: init writes a regular file named pre-commit,
+  // never a link, and never into another repository or git directory. A
+  // tracked file is not offered either, even a husky hook init wrote that was
+  // committed since: deleting a tracked file is not this guidance's call. A
+  // missing entry is left as could-be: there is nothing there to delete.
+  const realGitDirs = gitDirs.map(realOrResolved);
+  const notInitsHook = (candidate: string): string | null => {
+    const at = located(candidate);
+    let entry;
+    try {
+      entry = at === null ? undefined : lstatSync(at);
+    } catch {
+      entry = undefined;
+    }
+    if (at === null || entry === undefined) {
+      return null;
+    }
+    if (entry.isSymbolicLink()) {
+      return 'it is a link';
+    }
+    if (!entry.isFile() || path.basename(at) !== 'pre-commit') {
+      return 'init only writes a file named pre-commit';
+    }
+    if (!realGitDirs.some((dir) => isWithin(dir, at))) {
+      for (let dir = path.dirname(at); dir !== realRoot && isWithin(realRoot, dir); dir = path.dirname(dir)) {
+        if (path.basename(dir).toLowerCase() === '.git' || existsSync(path.join(dir, '.git'))) {
+          return 'it is inside another repository or git directory';
+        }
+      }
+    }
+    const listed = gitOutput(realRoot, ['ls-files', '--', `:(literal)${path.relative(realRoot, at)}`]);
+    return listed === null || listed.length > 0 ? 'git tracks it' : null;
+  };
   for (const file of manifest.files) {
     // A hook entry by both spellings as well: it must resolve to an own hook
     // AND sit where that hook sits. Judged by the target alone, another link
@@ -2220,23 +2262,35 @@ export function revertInit(options: InitOptions): RevertResult {
       continue;
     }
     if (file.kind === 'hook') {
+      const notInits = notInitsHook(file.path);
+      const keepAdopted =
+        manifest.adopted === null
+          ? ''
+          : `The manifest holds the only copy of ${manifest.adopted.product}'s own hook that ` +
+            'init adopted. ';
+      const copyFirst = 'copy that hook out of adopted.content first, then repair or delete the manifest.';
       conflicts.push({
         path: relative(path.resolve(root, file.path)),
         reason: 'manifest-hook-path-not-hook',
         guidance:
           `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} as the hook, but it is not a hook ` +
           `path init computes for this repository (that is ${relative(location.hookPath)} now), ` +
-          'so nothing was written or removed. core.hooksPath, or the husky setup, may have ' +
-          'changed since init. ' +
-          (manifest.adopted === null
-            ? 'If so, there are two ways out: set it back to where init wrote the hook and ' +
-              `re-run --revert, or check that ${file.path} is the hook init wrote and delete it ` +
-              `and ${MANIFEST_RELATIVE_PATH} by hand (${POLICY_FILE_NAME} is left behind for you ` +
-              'to remove too). Otherwise repair or delete the manifest by hand.'
-            : `The manifest holds the only copy of ${manifest.adopted.product}'s own hook that ` +
-              'init adopted, so do not delete it: set it back to where init wrote the hook and ' +
-              're-run --revert, which restores that hook. If not, copy that hook out of ' +
-              'adopted.content before you repair or delete the manifest.'),
+          'so nothing was written or removed. ' +
+          (notInits !== null
+            ? `It does not name a hook init could have written (${notInits}), so leave ` +
+              `${file.path} alone. ` +
+              (manifest.adopted === null
+                ? `Repair or delete the manifest by hand (${POLICY_FILE_NAME} is left behind for ` +
+                  'you to remove too).'
+                : `${keepAdopted}So ${copyFirst}`)
+            : 'core.hooksPath, or the husky setup, may have changed since init. ' +
+              (manifest.adopted === null
+                ? 'If so, there are two ways out: set it back to where init wrote the hook and ' +
+                  `re-run --revert, or check that ${file.path} is the hook init wrote and delete it ` +
+                  `and ${MANIFEST_RELATIVE_PATH} by hand (${POLICY_FILE_NAME} is left behind for ` +
+                  'you to remove too). Otherwise repair or delete the manifest by hand.'
+                : 'If so, set it back to where init wrote the hook and re-run --revert, which ' +
+                  `restores that hook. ${keepAdopted}If you cannot, ${copyFirst}`)),
       });
       continue;
     }
@@ -2263,9 +2317,11 @@ export function revertInit(options: InitOptions): RevertResult {
       guidance:
         `adopted.path in ${MANIFEST_RELATIVE_PATH} is ${manifest.adopted.path}, which is not the ` +
         `hook init writes in this repository (${relative(location.hookPath)}), so nothing was ` +
-        'written or removed. Adopted content is only ever restored to that hook. The manifest ' +
-        "holds the only copy of the adopted hook's content, so read it out of adopted.content " +
-        'before you repair or delete the manifest by hand.',
+        'written or removed. Adopted content is only ever restored to that hook, and the ' +
+        'manifest holds the only copy of it. If core.hooksPath or the husky setup changed since ' +
+        'init, set it back to where init wrote the hook and re-run --revert, which restores it. ' +
+        'If you cannot, copy that hook out of adopted.content first, then repair or delete the ' +
+        'manifest.',
     });
   }
   if (conflicts.length > 0) {
@@ -2459,9 +2515,19 @@ export function revertInit(options: InitOptions): RevertResult {
         // in between. writeFileSync on the descriptor loops over short
         // writes. A failure after the create removes the file this call
         // created, so a failed restore leaves no empty executable hook.
-        const fd = openSync(restoreTo, 'wx', 0o755);
+        //
+        // The mode init recorded, so a 0775 hook keeps group write, made
+        // executable as it always was and never world-writable (the manifest
+        // is untrusted input). A manifest from before init recorded a mode,
+        // or one recording something else, restores 0755 as it always did.
+        const recorded = adopted.mode;
+        const mode =
+          typeof recorded === 'number' && Number.isInteger(recorded) && recorded >= 0 && recorded <= 0o777
+            ? (recorded | 0o755) & ~0o002
+            : 0o755;
+        const fd = openSync(restoreTo, 'wx', mode);
         try {
-          fchmodSync(fd, 0o755);
+          fchmodSync(fd, mode);
           writeFileSync(fd, adopted.content, 'utf8');
         } catch (error) {
           closeSync(fd);
