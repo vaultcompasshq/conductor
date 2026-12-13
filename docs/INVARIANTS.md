@@ -3884,6 +3884,13 @@ the whole operation on any of these:
   and husky): the hook path `--hook` writes now, or `pre-commit` in the
   hooks directory git runs, which is where `--hook` wrote before husky was
   declared (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`).
+  A hook entry is judged by both spellings: it must resolve to an own hook
+  AND sit where that own hook sits, its parent resolved. Judged by the
+  target alone, another link in the hooks directory pointing at the hook
+  passed, and revert removed that link and left the hook installed. Pinned
+  by tests/init.test.ts ("refuses a hook entry that is another link in the hooks directory to the own hook, and removes nothing")
+  and, for a hooks-directory pre-commit that is itself a link init wrote
+  through, tests/init.test.ts ("still reverts an adopted hook whose hooks-directory pre-commit is a link init wrote through").
 - An entry that is not a `kind: hook` entry and resolves to one of those
   two own-hook paths is refused as `manifest-entry-at-hook-path`: only a
   hook entry, under the marker rule below, may remove a hook. This matters

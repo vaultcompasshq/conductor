@@ -950,9 +950,11 @@ function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
   // git repository: <gitdir>" is a broken .git file met during the search,
   // where git stops before any working tree further up, so it says nothing
   // about being outside one.
-  // Anchored to the start of a line: git quotes the gitdir path in the other
-  // message, and a path can contain this very phrase.
-  return /^fatal: not a git repository \(or any of the parent directories\): /m.test(probe.stderr)
+  // The whole of stderr, anchored at both ends: git quotes the gitdir path
+  // in the other message, and a path can contain this very phrase, on a line
+  // of its own too, since a gitdir path can hold a newline. The name at the
+  // end is .git, as the variables that would change it are removed above.
+  return /^fatal: not a git repository \(or any of the parent directories\): \.git\n?$/.test(probe.stderr)
     ? 'outside'
     : 'unknown';
 }
@@ -2193,8 +2195,17 @@ export function revertInit(options: InitOptions): RevertResult {
     return ownHookFor(candidate) !== null || (at !== null && ownHooks.some((own) => own.at === at));
   };
   for (const file of manifest.files) {
-    const own = ownHookFor(file.path);
-    if (own !== null && file.kind === 'hook') {
+    // A hook entry by both spellings as well: it must resolve to an own hook
+    // AND sit where that hook sits. Judged by the target alone, another link
+    // in the hooks directory pointing at the hook passed, and revert removed
+    // that link, said it was done, and left the hook in place.
+    const at = located(file.path);
+    const real = resolveThroughLinks(path.resolve(root, file.path));
+    if (
+      file.kind === 'hook' &&
+      at !== null &&
+      ownHooks.some((own) => own.at === at && own.real === real)
+    ) {
       continue;
     }
     if (file.kind !== 'hook' && atOwnHook(file.path)) {
@@ -2216,15 +2227,19 @@ export function revertInit(options: InitOptions): RevertResult {
           `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} as the hook, but it is not a hook ` +
           `path init computes for this repository (that is ${relative(location.hookPath)} now), ` +
           'so nothing was written or removed. core.hooksPath, or the husky setup, may have ' +
-          'changed since init. If so, there are two ways out: set it back to where init wrote ' +
-          `the hook and re-run --revert, or check that ${file.path} is the hook init wrote and ` +
-          `delete it and ${MANIFEST_RELATIVE_PATH} by hand. Otherwise repair or delete the ` +
-          'manifest by hand.',
+          'changed since init. ' +
+          (manifest.adopted === null
+            ? 'If so, there are two ways out: set it back to where init wrote the hook and ' +
+              `re-run --revert, or check that ${file.path} is the hook init wrote and delete it ` +
+              `and ${MANIFEST_RELATIVE_PATH} by hand (${POLICY_FILE_NAME} is left behind for you ` +
+              'to remove too). Otherwise repair or delete the manifest by hand.'
+            : `The manifest holds the only copy of ${manifest.adopted.product}'s own hook that ` +
+              'init adopted, so do not delete it: set it back to where init wrote the hook and ' +
+              're-run --revert, which restores that hook. If not, copy that hook out of ' +
+              'adopted.content before you repair or delete the manifest.'),
       });
       continue;
     }
-    const real = resolveThroughLinks(path.resolve(root, file.path));
-    const at = located(file.path);
     if (
       real === null ||
       at === null ||
@@ -2248,8 +2263,9 @@ export function revertInit(options: InitOptions): RevertResult {
       guidance:
         `adopted.path in ${MANIFEST_RELATIVE_PATH} is ${manifest.adopted.path}, which is not the ` +
         `hook init writes in this repository (${relative(location.hookPath)}), so nothing was ` +
-        'written or removed. Adopted content is only ever restored to that hook. Repair or ' +
-        'delete the manifest by hand.',
+        'written or removed. Adopted content is only ever restored to that hook. The manifest ' +
+        "holds the only copy of the adopted hook's content, so read it out of adopted.content " +
+        'before you repair or delete the manifest by hand.',
     });
   }
   if (conflicts.length > 0) {
@@ -2318,6 +2334,10 @@ export function revertInit(options: InitOptions): RevertResult {
   }
 
   const remaining: ManifestFile[] = [];
+  // What this run removes, so a dry run can tell whether the manifest's
+  // directory would be empty: with core.hooksPath at .guardrails, the hook
+  // shares it with the manifest.
+  const removedPaths = new Set<string>();
 
   for (const { file, state } of planned) {
     const rel = relative(atRoot(file));
@@ -2357,6 +2377,7 @@ export function revertInit(options: InitOptions): RevertResult {
     if (!dryRun) {
       rmSync(atRoot(file), { force: true });
     }
+    removedPaths.add(located(file.path) ?? atRoot(file));
     actions.push({
       kind: 'remove',
       path: rel,
@@ -2408,10 +2429,13 @@ export function revertInit(options: InitOptions): RevertResult {
       if (!dryRun) {
         return true;
       }
-      const realTarget = resolveThroughLinks(restoreTo);
+      // By where the entry sits, not where it resolves: removing a link
+      // elsewhere that points at the restore target frees nothing there.
+      const restoreAt = located(restoreTo);
       return !planned.some(
         (entry) =>
-          resolveThroughLinks(atRoot(entry.file)) === realTarget &&
+          restoreAt !== null &&
+          located(entry.file.path) === restoreAt &&
           (entry.state === 'match' || (entry.state === 'changed' && force))
       );
     };
@@ -2446,6 +2470,7 @@ export function revertInit(options: InitOptions): RevertResult {
         }
         closeSync(fd);
       }
+      removedPaths.delete(located(restoreTo) ?? restoreTo);
       actions.push({
         kind: 'restore',
         path: relative(restoreTo),
@@ -2488,9 +2513,10 @@ export function revertInit(options: InitOptions): RevertResult {
     actions.push({ kind: 'remove', path: MANIFEST_RELATIVE_PATH, detail: 'removed' });
     const manifestDir = path.dirname(MANIFEST_RELATIVE_PATH);
     const dirWouldBeEmpty = (): boolean =>
-      readdirSync(path.dirname(manifestPath)).every(
-        (entry) => path.join(path.dirname(manifestPath), entry) === manifestPath
-      );
+      readdirSync(path.dirname(manifestPath)).every((entry) => {
+        const inside = path.join(path.dirname(manifestPath), entry);
+        return inside === manifestPath || removedPaths.has(located(inside) ?? inside);
+      });
     if (dryRun) {
       // A dry run cannot rmdir to find out whether the directory would be
       // empty, so it looks: with the manifest gone, is anything else left?

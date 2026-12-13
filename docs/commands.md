@@ -45,7 +45,9 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   the `.guardrails/` line init appends to `.gitignore`: `--revert` does not
   remove it. Nor does it remove a hooks directory init created to hold the
   hook (a `core.hooksPath` directory that did not exist yet): once the hook
-  is removed that directory is left behind, empty. The manifest is the record of what to remove, so `--revert`
+  is removed that directory is left behind, empty, unless it is
+  `.guardrails` itself, which revert removes once nothing else is in it,
+  as it does whenever the manifest goes. The manifest is the record of what to remove, so `--revert`
   refuses, changing nothing and exiting 2 (a `--dry-run` reports the same
   refusal), when the manifest is not exactly `.guardrails/manifest.json`
   under the repository root (a case variant or a link,
@@ -60,8 +62,11 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   `pre-commit` in the hooks directory git runs
   (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`; if
   `core.hooksPath` or the husky setup has changed since init, set it back
-  to where init wrote the hook and re-run, or check that the recorded file
-  is the hook init wrote and delete it and the manifest by hand); and
+  to where init wrote the hook and re-run; with no adopted hook recorded you
+  can instead check that the recorded file is the hook init wrote and delete
+  it and the manifest by hand, then remove `.guardrails.yaml` too, which that
+  leaves behind; with an adopted hook recorded, do not delete the manifest,
+  which holds the only copy of the adopted hook); and
   when any other entry names one of those two hook paths
   (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
   the marker init writes into every hook (another tool's, written since) is
