@@ -6860,9 +6860,11 @@ which rule each line is under is written here.
 THE HEAD BLOCK IS READ BY POSITION. Every full text report starts with the
 version line, the verdict-token line, the run-level fixed lines, one line
 per gate, then the named findings, then, on a run that read its rules from a
-trust base, one pointer line, contiguous and in that order
-(src/output-text.ts#headerLines, and src/output-text.ts#renderText for the
-pointer line). The gates step
+trust base, one pointer line, then, on a blocked run, one next-step line per
+gate that blocked, then at most two nothing-scanned lines, contiguous and in
+that order (src/output-text.ts#headerLines, and
+src/output-text.ts#renderText for the pointer line, the next-step lines and
+the nothing-scanned lines). The gates step
 (action.yml#runs.steps.gates) and the comment poster
 (scripts/lib/pr-comment.mjs#headBlock) each read from line 3 for as long as
 the whole of each line matches a shape they hold, and stop at the first line
@@ -6937,9 +6939,9 @@ audit ran it. The exit code, the verdict token, the head block, SARIF and
 the job-log lines were not affected. Two things changed, and either alone
 closes the case the audit ran:
 
-- conductor says where the lines are. The last line of the head block on a
-  run that read rules from a trust base, but for any nothing-scanned lines
-  under it, is
+- conductor says where the lines are. The line of the head block directly
+  under the named findings, on a run that read rules from a trust base
+  (only the next-step lines and the nothing-scanned lines come under it), is
   `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`
   (`0 proposed` with no range when there are none;
   src/output-text.ts#controlChangesPointer). It is a closed shape, fixed
@@ -6951,7 +6953,8 @@ closes the case the audit ran:
   preview is then the same with a preview and without one.
 - the gates step reads those lines and no others. It accepts the pointer
   line only as the line after the per-gate lines and the findings block
-  (followed by nothing but the nothing-scanned lines, in the closed shape whole, a number of at most
+  (followed by nothing but the next-step lines and the nothing-scanned
+  lines, in the closed shape whole, a number of at most
   seven digits with no leading zero), reads at most one, and uses it only
   when it is consistent: the count line below the head block, the proposed
   lines below the count line and as many as it says, the verdict line below
@@ -7055,8 +7058,9 @@ count, and since issue 101 the proposal line
 (src/output-text.ts#POLICY_REMOVED_LINE). They name no ref, branch or file.
 The two nothing-scanned lines (src/output-text.ts#nothingScannedLines) are
 the same kind of fixed sentence with a number but are NOT in the slot: they
-are the last lines of the head block, after the named findings and after
-the pointer line when there is one, directly above the `conductor run:`
+are the last lines of the head block, after the named findings, after
+the pointer line when there is one and after the next-step lines of a
+blocked run, directly above the `conductor run:`
 count line, and each reader takes them only there and only with that count
 line directly under them. The reason is the Action at 1.1.0 and earlier,
 which a workflow can pin while installing a newer conductor: its two
@@ -7131,6 +7135,110 @@ bash)", which fails on macOS if that shell stops showing the weakness and
 the two tests above stop proving anything. Mutation-checked: removing the
 locale line turns both red.
 
+THE NEXT-STEP LINES: WHAT A BLOCKED RUN SAYS TO DO. Before these a blocked
+run listed its findings and stopped. On a run whose composed exit code is 1
+the head block now ends with one line per gate that blocked
+(src/output-text.ts#nextStepLines):
+`next-step: <role> (<product>) blocked. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
+"The same command", not "re-run with": the blocked run may have had
+`--staged`, `--trust-base` or `--base`. The address is one constant
+(src/output-text.ts#NEXT_STEP_DOCS): an explicit anchor,
+`record-reviewed-findings`, above section 6 of docs/adopter-runbook.md,
+which says gate by gate where a reviewed finding is recorded, links each
+gate's own documentation, and is the page that says those files are read
+from the base branch on a pull request. The anchor is not the heading's
+own, so renumbering or rewording the section does not break the address
+released copies keep printing; a comment above it says so.
+
+- WORDS ONLY. The lines are computed in `renderText` after the exit code,
+  the findings and the verdict sentence are fixed, and read the first two
+  and nothing else. The gates they name are exactly the ones the verdict
+  sentence counts as having blocked: enforced, and counted by the same
+  function the token uses. So an advisory run that would have blocked has
+  them (its composed exit code is still 1), and a clean run, a run that
+  could not run and an unenforced gate have none. Pinned by
+  tests/next-step.test.ts ("prints one line per gate that blocked, and the run still exits 1",
+  "names only the gate that blocked when the other was clean",
+  "prints them on an advisory run that would have blocked, whose composed exit code is still 1",
+  "prints none on a clean run",
+  "prints none on a run that could not run, even when another gate blocked" and
+  "prints none for a gate that is not enforced, which blocked nothing").
+- THEY POINT AT WHAT EXISTS. The two flags are flags `run` has and the
+  address is an anchor, once, directly above that section of a file in
+  this repository:
+  tests/next-step.test.ts ("names only flags that run has",
+  "links an explicit anchor in the adopter runbook, above the section on recording reviewed findings" and
+  "has a row in that section for every product a line can name").
+- THEY ARE THE LAST LINES OF THE HEAD BLOCK BUT FOR THE NOTHING-SCANNED
+  LINES, under the pointer line, and the pointer's line numbers count them
+  (tests/next-step.test.ts "keeps the pointer line directly under the named findings, still pointing at the right lines").
+  Last on purpose: a gates step older than these lines reads one line under
+  the named findings, the pointer line or nothing, and stops, so it has read
+  everything it knows before it meets a line it does not; and the comment
+  poster passes over them (the closed shape whole, at most five) without
+  copying them, so the comment leads with what it led with before and
+  carries the lines in the full report
+  (tests/next-step.test.ts "leads with the same lines as before and carries the next-step lines in the full report").
+  A blocked run can also carry nothing-scanned lines, when another gate
+  ran clean on nothing: those come under the next-step lines, directly
+  above the count line, where both readers believe them, and both readers
+  still read the next-step lines above them and, in the gates step, end the
+  next-step scan at the first nothing-scanned line
+  (tests/nothing-scanned.test.ts "prints the nothing-scanned line under the next-step line, and both readers take both").
+  The v1.1.0 readers kept in tests/fixtures/action-v1.1.0/ stop at the
+  first next-step line, so they keep every gate row and finding there
+  too.
+  Checked by hand on 2026-12-12 against the action.yml and
+  scripts/lib/pr-comment.mjs of the v1.1.0 tag: a report with these lines,
+  with and without a pointer line, gives the same step summary as the
+  report without them, and a comment with the same lead whose collapsed
+  full report (the report itself) carries the lines. No test pins the
+  released files. In a report long enough to be cut to fit a comment the
+  lines take room in that full report, so the cut comes earlier and can
+  drop the closing verdict sentence from a comment that kept it before; the
+  lead, the verdict token included, is unchanged.
+- THE GATES STEP READS ONE ONLY WHEN IT CAN BE NOTHING ELSE
+  (action.yml#runs.steps.gates): the whole line is the closed shape, with
+  the same role in both places and the one address; the token on line 2 is
+  `blocked (N)` or `advisory-blocked (N)`; it sits under the pointer line
+  or, with none, directly under the named findings or the per-gate lines
+  (anywhere higher in the head block it ends the scan and is not read, and
+  under a nothing-scanned line it ends the scan too); the
+  per-gate line above for that role and product says it ran, enforced, and
+  blocked, in one of the two ways the renderer counts a gate as blocked:
+  more than 0 blocking, below a findings count line that names blocking
+  findings, or a non-zero exit with 0 blocking (a gate that blocked by its
+  exit status alone; the line alone cannot tell that from a non-zero exit
+  the renderer does not count, so the step checks that the gate line does
+  not contradict the renderer, which prints the line only for a gate it
+  counted); at most one per role, so at most five. A line of the shape that
+  fails these is not written and the scan goes on to the next line, so one
+  gate's line cannot hide another's; the shape is closed, so passing over
+  it reads nothing a pull request wrote. The step does not copy the line: a
+  workflow cannot add flags to the command the Action ran. It writes its
+  own line from the role and product the shape matched and fixed words,
+  naming the SARIF log, and on a pull_request or pull_request_target event
+  (the only events the comment steps run on) the pull request comment, as
+  where the full report is, with the same address. Every character of it is conductor's own, so it goes out as
+  text, where the address is a link, and never into a code fence. Pinned by
+  tests/next-step.test.ts
+  ("writes a next-step line for each one in a report conductor rendered, as text under the findings",
+  "writes one for a gate that blocked by its exit status alone, and for every gate after it",
+  "does not stop at a line it does not write: the next one is still read",
+  "points at the comment only on a pull request event, at the SARIF log on every event, and names no flag an Action user cannot add",
+  "writes them on an advisory run too, and the step exits 0 as it did",
+  "writes one for a hand-written line of the closed shape, and nothing when there is none",
+  "writes nothing for a line that is not the closed shape whole",
+  "reads them only at the end of the head block",
+  "writes none on a run whose token does not say it blocked",
+  "writes none for a gate the lines above do not list as having run, enforced, and blocked",
+  "writes at most one per role, and so at most five" and
+  "reads the pointer line first and the next-step lines under it, never the other way round").
+  The pointer line is still read at one place only, the first line under the
+  named findings, and only one: the test named "reads the pointer line only
+  as the last line of the head block, and only one" above predates these
+  lines and still holds for what it checks.
+
 THE SCAN IS BOUNDED: no further than line 100 of the report, never past a
 line over 600 characters, at most 25 finding lines. tests/action.test.ts and
 scripts/tests/pr-comment.test.mjs each carry "reads no further than line 100
@@ -7142,10 +7250,12 @@ could-not-run, and that line prints no exit code.
 
 THE THREE SPELLINGS OF THE SHAPES AGREE. The renderer is TypeScript, the
 gates step is bash and the poster is JavaScript with no build step, so the
-shapes are written three times. (The pointer line is written twice: the
-poster does not read it, so its head block ends at that line, and the
-audit-shape tests above feed the renderer's own pointer line through the
-gates step.) What the renderer prints is fed through the
+shapes are written three times. (The pointer line and the next-step lines
+are not copied by the poster, which matches them only to pass over them to
+the nothing-scanned lines; the audit-shape tests above feed the renderer's
+own pointer line through the gates step, and tests/next-step.test.ts feeds
+the renderer's own next-step lines through the gates step and the
+poster.) What the renderer prints is fed through the
 other two: tests/action.test.ts ("accepts every head block line the text
 report renders, for every kind of line", "accepts the findings lines the
 text report renders, cut and uncut and with none blocking") and

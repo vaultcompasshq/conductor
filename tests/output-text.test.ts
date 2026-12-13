@@ -2716,8 +2716,12 @@ describe('text a gate or the repository supplied cannot start a report line (aud
       expect(lines[verdictAt]).toBe('');
       expect(lines[verdictAt + 1]).toBe(PREVIEW_HEADER);
       expect(lines[verdictAt + 2]).toMatch(/^preview: 1 gate\(s\), /);
-      // The pointer is the last line of the head block: the count line of the run is under it.
-      expect(lines[lines.indexOf(pointers[0] ?? '') + 1]).toMatch(/^conductor run: /);
+      // The pointer is directly under the named findings. This run blocked, so the next-step
+      // lines close the head block under it, and the count line of the run is under those.
+      const under = lines.slice(lines.indexOf(pointers[0] ?? '') + 1);
+      const nextSteps = under.findIndex((line) => !line.startsWith('next-step: '));
+      expect(nextSteps).toBeGreaterThan(0);
+      expect(under[nextSteps]).toMatch(/^conductor run: /);
     }
   });
 

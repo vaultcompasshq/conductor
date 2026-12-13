@@ -561,14 +561,31 @@ ends with one more line,
 `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`,
 which says where in this report the control-change count line, the
 `proposed` lines and the closing verdict sentence are; the Action reads
-those lines by number for the job summary instead of looking for them.
-Last of all, after that pointer line when there is one, come the
-`nothing-scanned:` lines when a gate ran clean and scanned nothing (above).
-They are last so that an Action of 1.1.0 or earlier, which stops reading the
-head block at the first line it does not know, still copies every gate row,
-finding and control change; the Action copies them only there, directly
-above the count line. The `conductor run:` count line follows the head
-block.
+those lines by number for the job summary instead of looking for them. On
+a blocked run (exit 1, or exit 1 that `--advisory` turned into 0) the head
+block then ends with one line per gate that blocked,
+`next-step: <role> (<product>) blocked. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
+"The same command" because the blocked run may have had `--staged`,
+`--trust-base` or `--base`, and a run without them is a different run. The
+address is an anchor that does not change with the section's number, above
+section 6 of the
+[adopter runbook](adopter-runbook.md#record-reviewed-findings),
+which says for each gate where a reviewed finding is recorded and links
+that gate's own documentation. The Action writes a line per gate to the job
+summary under the named findings, with the same gate and address but
+pointing at the SARIF log (and, on a pull request event, the pull request
+comment) for the full report, since a workflow cannot add flags to the
+command the Action ran.
+They are words only: a gate that is not
+enforced, and a run that could not run, have none.
+Last of all, after the pointer line and the next-step lines when there are
+any, come the `nothing-scanned:` lines when a gate ran clean and scanned
+nothing (above); a blocked run can carry both, when one gate blocked and
+another checked nothing. They are last so that an Action of 1.1.0 or
+earlier, which stops reading the head block at the first line it does not
+know, still copies every gate row, finding and control change; the Action
+copies them only there, directly above the count line. The
+`conductor run:` count line follows the head block.
 
 Every line of the text report is one line: a control character, a line
 break or a Unicode line separator in text a gate or the repository supplied

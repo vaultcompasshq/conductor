@@ -29,6 +29,7 @@ import { renderSarif } from '../src/output-sarif.js';
 import {
   gateLogLines,
   gateSummaryLines,
+  nextStepLines,
   nothingScannedLines,
   renderText,
   runLevelLines,
@@ -660,8 +661,10 @@ describe('an Action of 1.1.0 handed a report from this conductor', () => {
     const text = report(run);
     const lines = text.split('\n');
     const nothingAt = lines.indexOf('nothing-scanned: 1 gate(s) reported 0 files scanned');
-    // Last in the head block: after the findings and, when there is one, the pointer.
-    expect(lines[nothingAt - 1]).toMatch(trustBase ? /^control-changes: / : /^finding: BLOCKING /);
+    // Last in the head block: after the findings, the pointer when there is
+    // one, and the next-step line of this blocked run.
+    expect(lines[nothingAt - 1]).toMatch(/^next-step: dependencies \(dep-guard\) blocked\. /);
+    expect(lines[nothingAt - 2]).toMatch(trustBase ? /^control-changes: / : /^finding: BLOCKING /);
     expect(lines[nothingAt + 1]).toBe('conductor run: 2 gate(s), 2 finding(s)');
 
     const gates = gateSummaryLines(run);
@@ -692,6 +695,94 @@ describe('an Action of 1.1.0 handed a report from this conductor', () => {
     expect(oldHead?.findings).toEqual(findings);
     // Not posted whole: the head leads, the report is collapsed under it.
     expect(oldPoster.buildCommentBody(text)).toContain('<summary>Full report</summary>');
+  });
+
+  it('prints the nothing-scanned line under the next-step line, and both readers take both', async () => {
+    const poster = (await import(new URL('../scripts/lib/pr-comment.mjs', import.meta.url).href)) as {
+      headBlock: (text: string) => { token: string; runLevel: string[]; gates: string[]; findings: string[] } | null;
+      buildCommentBody: (text: string) => string;
+    };
+    const oldPoster = (await import(new URL('./fixtures/action-v1.1.0/pr-comment.mjs', import.meta.url).href)) as {
+      headBlock: (text: string) => { gates: string[]; findings: string[] } | null;
+    };
+    const docs = 'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings';
+    const nextStep =
+      'next-step: dependencies (dep-guard) blocked. Full report: add --gate dependencies --verbose to the same command. ' +
+      `Where to record a reviewed finding: ${docs}`;
+    // What the gates step writes for it on a push event: its own words, no flags.
+    const nextStepSummary =
+      `next-step: dependencies (dep-guard) blocked. Full report: the SARIF log this action wrote. Where to record a reviewed finding: ${docs}`;
+    const nothing = 'nothing-scanned: 1 gate(s) reported 0 files scanned';
+    for (const trustBase of [false, true]) {
+      // dep-guard blocked, vault-guard ran clean on 0 files: both kinds of line in one report.
+      const run = blockedRun(trustBase);
+      expect(run.exitCode).toBe(1);
+      expect(verdictToken(run, false)).toBe('blocked (2)');
+      expect(nextStepLines(run)).toEqual([nextStep]);
+      expect(nothingScannedLines(run)).toEqual([nothing]);
+      const text = report(run);
+      const lines = text.split('\n');
+
+      // The report: the pointer (or the last finding), the next-step line,
+      // the nothing-scanned line, then the count line.
+      const at = lines.indexOf(nextStep);
+      expect(lines[at - 1]).toMatch(trustBase ? /^control-changes: / : /^finding: BLOCKING /);
+      expect(lines.slice(at, at + 3)).toEqual([nextStep, nothing, 'conductor run: 2 gate(s), 2 finding(s)']);
+      expect(lines.filter((line) => line.startsWith('next-step: ') || line.startsWith('nothing-scanned: '))).toHaveLength(2);
+
+      const gates = gateSummaryLines(run);
+      const findings = lines.filter((line) => /^(findings: |finding: BLOCKING )/.test(line));
+
+      // The step summary: both lines handled, the nothing-scanned line copied
+      // above the gate rows, the next-step line written in the step's own
+      // words under the findings, and the control changes still read.
+      const summary = summaryWith(gatesScript, text, run.exitCode);
+      for (const line of [...gates, ...findings]) {
+        expect(summary).toContain(`${line}\n`);
+      }
+      expect(summary).toContain(`${nothing}\n`);
+      expect(summary).toContain(`${nextStepSummary}\n`);
+      expect(summary).not.toContain('add --gate');
+      expect(summary.indexOf(nothing)).toBeLessThan(summary.indexOf('gates:'));
+      expect(summary.indexOf(nextStepSummary)).toBeGreaterThan(summary.lastIndexOf('finding: BLOCKING '));
+      expect(summary).not.toContain('could not be read');
+      if (trustBase) {
+        expect(summary).toMatch(/control changes:\n\n```text\npull-request mode: rules from origin\/main\. 1 control change\(s\) proposed/);
+        expect(summary).not.toContain('missing from the report');
+      }
+
+      // The comment: the lead carries the nothing-scanned line, not the
+      // next-step line, which stays in the full report under it.
+      const head = poster.headBlock(text);
+      expect(head?.token).toBe('blocked (2)');
+      expect(head?.runLevel).toEqual([nothing]);
+      expect(head?.gates).toEqual(gates);
+      expect(head?.findings).toEqual(findings);
+      const body = poster.buildCommentBody(text);
+      const lead = body.slice(0, body.indexOf('<details'));
+      expect(lead).toContain(`\n${nothing}\n`);
+      expect(lead).not.toContain('next-step: ');
+      expect(body.slice(body.indexOf('<summary>Full report</summary>'))).toContain(`\n${nextStep}\n${nothing}\n`);
+
+      // The v1.1.0 readers stop at the next-step line, every gate row and finding read.
+      const oldSummary = summaryWith(oldGatesScript, text, run.exitCode);
+      for (const line of [...gates, ...findings]) {
+        expect(oldSummary).toContain(`${line}\n`);
+      }
+      expect(oldSummary).not.toContain('next-step');
+      expect(oldSummary).not.toContain('nothing-scanned');
+      expect(oldPoster.headBlock(text)?.gates).toEqual(gates);
+      expect(oldPoster.headBlock(text)?.findings).toEqual(findings);
+
+      // In the other order neither line is where its reader looks: the
+      // nothing-scanned line is not directly above the count line, and a
+      // next-step line under a nothing-scanned line ends the scan.
+      const swapped = [...lines.slice(0, at), nothing, nextStep, ...lines.slice(at + 2)].join('\n');
+      const swappedSummary = summaryWith(gatesScript, swapped, run.exitCode);
+      expect(swappedSummary).not.toContain('nothing-scanned');
+      expect(swappedSummary).not.toContain('next-step');
+      expect(poster.headBlock(swapped)?.runLevel).toEqual([]);
+    }
   });
 
   it('would have lost the gate rows and findings with the line where this pull request first put it', async () => {
