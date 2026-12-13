@@ -864,8 +864,9 @@ interface TrustBlock {
 }
 
 /**
- * THE POINTER LINE, the last line of the head block on a run that read its
- * rules from a trust base (audit 2026-12-08, M1). The step summary shows the
+ * THE POINTER LINE, in the head block directly under the named findings, on
+ * a run that read its rules from a trust base (audit 2026-12-08, M1). The
+ * next-step lines of a blocked run come under it. The step summary shows the
  * control-change count line, the `proposed` lines and the preview's count
  * line, and all three sit further down the report, among lines that carry
  * text a pull request chose. The Action used to find them by looking through
@@ -1316,7 +1317,9 @@ export const FINDINGS_HEADINGS = ['findings', PROPOSAL_FINDINGS_HEADING] as cons
  * and the comment poster copy them. Empty on every other run.
  *
  * NOT IN THE RUN-LEVEL SLOT: renderText prints them LAST in the head block,
- * after the named findings and after the pointer line when there is one.
+ * after the named findings, after the pointer line when there is one, and
+ * after the next-step lines of a blocked run (`nextStepLines`), so they are
+ * always directly above the report's count line.
  * The head-block readers of the Action at 1.1.0 and earlier (the gates step
  * and scripts/lib/pr-comment.mjs) stop at the first line they do not know,
  * and a workflow can pin such an Action while installing this conductor.
@@ -2486,19 +2489,76 @@ function versionLine(version: string | undefined): string[] {
 }
 
 /**
+ * Where the next-step lines send a reader: the section of the adopter
+ * runbook that says, gate by gate, where a reviewed finding is recorded and
+ * links each gate's own documentation. A file in this repository, and the
+ * anchor is pinned by a test, so the line never points at a page that is
+ * not there.
+ *
+ * AN EXPLICIT ANCHOR, not the heading's own: released copies of conductor
+ * print this address for as long as they are installed, so it must not
+ * depend on the section's number or wording. The runbook carries
+ * `<a id="record-reviewed-findings"></a>` above the heading, with a comment
+ * saying released versions link it.
+ */
+export const NEXT_STEP_DOCS =
+  'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings';
+
+/**
+ * THE NEXT-STEP LINES: one per gate that blocked, on a blocked run. Which
+ * gate blocked, the two flags that, added to the same command, show its full
+ * report, and where the documentation says how a reviewed finding is
+ * recorded. Before this a blocked run listed its findings and stopped.
+ *
+ * "Add to the same command", not "re-run with": the blocked run may have had
+ * --staged, --trust-base or --base, and a re-run without them is a different
+ * run.
+ *
+ * A CLOSED SHAPE: a role, a product, two flags `run` has and one fixed
+ * address, so nothing a gate or a pull request printed reaches the line and
+ * the Action copies it to the job summary when the whole of it matches.
+ *
+ * WORDS ONLY. Printed on exit 1 as composed (before any advisory mapping,
+ * so an advisory run that would have blocked has them too), for exactly the
+ * gates the verdict sentence counts as having blocked: enforced, and
+ * `blockingCount` above 0. A run that could not run says that instead, and
+ * an unenforced gate did not block anything. It reads the exit code and the
+ * findings the run already has and changes neither.
+ */
+export function nextStepLines(result: RunResult): string[] {
+  if (result.exitCode !== EXIT_BLOCKED) {
+    return [];
+  }
+  return result.gates
+    .filter((gate) => gate.enforce && blockingCount(gate) > 0)
+    .map(
+      (gate) =>
+        `next-step: ${gate.role} (${gate.product}) blocked. Full report: add --gate ${gate.role} --verbose ` +
+        `to the same command. Where to record a reviewed finding: ${NEXT_STEP_DOCS}`
+    );
+}
+
+/**
  * THE HEAD BLOCK: the version line, the verdict-token line directly under it
  * (the first line without a version), then the run-level fixed lines, then
  * one line per gate, then the named findings, then the pointer line
  * renderText adds on a run that read rules from a trust base
- * (controlChangesPointer), then the nothing-scanned lines renderText adds
- * (nothingScannedLines). Contiguous, in that order. A
+ * (controlChangesPointer), then the next-step lines renderText adds on a
+ * blocked run (nextStepLines), then the nothing-scanned lines renderText
+ * adds (nothingScannedLines). Contiguous, in that order. A
  * reader of the report (the Action, the comment poster) takes lines from the
  * third on for as long as each matches and stops at the first that does not.
  * Down to the last per-gate line every line is a closed shape: no text from
  * a gate or a pull request sits there. The named findings under them do
  * carry such text, each field escaped and capped by summaryField, each line
- * starting with a fixed word. The pointer line and the nothing-scanned
- * lines are closed shapes again.
+ * starting with a fixed word. The pointer line is a closed shape again, and
+ * so are the next-step lines and the nothing-scanned lines under it. Both
+ * go LAST so that a reader that does not know them (an Action older than
+ * they are) has already read everything it knows: it stops one line under
+ * the named findings or the pointer line. The nothing-scanned lines are the
+ * very last, directly above the report's count line, because that is where
+ * their readers believe them; the next-step lines sit between the pointer
+ * and them.
  * The closing verdict sentence is a separate thing and stays where it was.
  */
 function headerLines(result: RunResult, options: TextOptions): string[] {
@@ -2631,19 +2691,25 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
 
   lines.push('', verdict(result, Boolean(options.advisory)));
 
-  // THE POINTER LINE, last in the head block but for the nothing-scanned
-  // lines: where the count line, the proposed lines and the verdict sentence
-  // are in the finished report. A report line number is the head block's
-  // length, the pointer line itself, the nothing-scanned lines, and the
-  // index under them, counted from 1. The verdict sentence is the last entry
-  // of `lines`; the preview, when there is one, follows it.
+  // THE POINTER LINE, directly under the named findings: where the count
+  // line, the proposed lines and the verdict sentence are in the finished
+  // report. A report line number is the head block's length, the pointer line
+  // itself, the next-step lines and the nothing-scanned lines under it, and
+  // the index under them, counted from 1. The verdict sentence is the last
+  // entry of `lines`; the preview, when there is one, follows it.
   //
-  // THE NOTHING-SCANNED LINES close the head block, after the pointer: the
-  // one position an Action of 1.1.0 or earlier reads past without losing a
-  // line it copies (nothingScannedLines says why).
+  // THE NEXT-STEP LINES come under the pointer, on a blocked run only. A
+  // refused run never has them: it is exit 2.
+  //
+  // THE NOTHING-SCANNED LINES close the head block, after the pointer and
+  // the next-step lines and directly above the count line: the one position
+  // an Action of 1.1.0 or earlier reads past without losing a line it copies
+  // (nothingScannedLines says why), and the one its readers believe them in.
+  const nextSteps = refused ? [] : nextStepLines(result);
   const nothing = nothingScannedLines(result);
   const pointers = trust.countAt === null ? 0 : 1;
-  const lineNumber = (index: number): number => head.length + pointers + nothing.length + index + 1;
+  const lineNumber = (index: number): number =>
+    head.length + pointers + nextSteps.length + nothing.length + index + 1;
   return finishReport([
     ...head,
     ...(trust.countAt === null
@@ -2656,6 +2722,7 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
             lineNumber(lines.length - 1)
           ),
         ]),
+    ...nextSteps,
     ...nothing,
     ...lines,
     ...preview,

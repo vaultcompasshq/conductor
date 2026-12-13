@@ -85,7 +85,8 @@ export function truncateReport(reportText, limit = COMMENT_LIMIT) {
 // THE HEAD BLOCK of a text report, as src/output-text.ts writes it
 // (headerLines): the version, the verdict token, the run-level fixed lines,
 // one line per gate, then the named findings, then the pointer line on a
-// trust-base run and the nothing-scanned lines (renderText). The shapes below are the ones
+// trust-base run, the next-step lines on a blocked run and the
+// nothing-scanned lines (renderText). The shapes below are the ones
 // the gates step in action.yml checks before it copies the same lines to the
 // step summary; tests feed what the renderer prints through both.
 //
@@ -112,7 +113,8 @@ const POLICY_REMOVED_LINE =
   /^policy-removed: this pull request deletes \.guardrails\.yaml; once merged, nothing is enforced on the base branch and every pull-request run is refused until a policy is back on it$/;
 // Gates that ran clean and scanned nothing, and why: fixed words and a count.
 // NOT in the run-level slot: these are the LAST lines of the head block,
-// after the findings and after the pointer line, because a reader of 1.1.0 or
+// after the findings, the pointer line and the next-step lines, directly
+// above the report's count line, because a reader of 1.1.0 or
 // earlier stops at the first head-block line it does not know, and only
 // there does that cost it nothing (see headBlock).
 const NOTHING_SCANNED_LINE =
@@ -127,6 +129,20 @@ const POINTER_LINE = new RegExp(
     `verdict at report line ${POINTER_NUMBER}$`
 );
 const NOTHING_SCANNED_MAX = 2;
+// The next-step lines of a blocked run (src/output-text.ts#nextStepLines),
+// between the pointer line and the nothing-scanned lines: one per gate that
+// blocked, so at most five. Never copied here (the comment carries them in
+// the full report, and its lead is what it was before them); matched, the
+// closed shape whole with the same role twice, only so the nothing-scanned
+// lines under them can be reached.
+const NEXT_STEP_ROLE = '(dependencies|secrets|intent|secrets-history|vulnerabilities)';
+const NEXT_STEP_LINE = new RegExp(
+  `^next-step: ${NEXT_STEP_ROLE} \\((?:dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)\\) blocked\\. ` +
+    'Full report: add --gate \\1 --verbose to the same command\\. ' +
+    'Where to record a reviewed finding: ' +
+    'https://github\\.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook\\.md#record-reviewed-findings$'
+);
+const NEXT_STEP_MAX = 5;
 // The line conductor prints directly under the head block on every report
 // that has gate lines. The nothing-scanned lines are believed only above it.
 const REPORT_COUNT_LINE = /^conductor run: [0-9]+ gate\(s\), [0-9]+ finding\(s\)$/;
@@ -241,13 +257,18 @@ export function headBlock(reportText) {
     }
   }
   // THE NOTHING-SCANNED LINES, last in the head block: directly after the
-  // pointer line when there is one, otherwise directly after the findings
-  // (or the gate lines). Only on a report with gate lines, at most two, only
-  // when the report's count line is directly under them, and shown with the
-  // other run-level lines. A line of that shape anywhere else in the report
+  // next-step lines of a blocked run, which come after the pointer line when
+  // there is one, otherwise directly after the findings (or the gate
+  // lines). The pointer and next-step lines are passed over, never copied:
+  // the lead is what it was without them. Only on a report with gate lines,
+  // at most two, only when the report's count line is directly under them,
+  // and shown with the other run-level lines. A line of that shape anywhere else in the report
   // (between two gate rows, in a gate's own output) is never read.
   if (head.gates.length > 0) {
     if (next < HEAD_LINES_MAX && POINTER_LINE.test(lines[next] ?? '')) {
+      next += 1;
+    }
+    for (let steps = 0; steps < NEXT_STEP_MAX && next < HEAD_LINES_MAX && NEXT_STEP_LINE.test(lines[next] ?? ''); steps += 1) {
       next += 1;
     }
     const pending = [];
