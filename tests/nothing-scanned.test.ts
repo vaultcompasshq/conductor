@@ -733,8 +733,11 @@ describe('the pre-commit hook on a commit with nothing staged', () => {
   }
 
   it.each([
+    // A new message on --amend: amending with --no-edit in the same second
+    // as the original commit rebuilds the identical commit id, so the id
+    // alone cannot show that the commit landed.
     ['--allow-empty', ['commit', '--allow-empty', '-m', 'empty']],
-    ['--amend', ['commit', '--amend', '--no-edit']],
+    ['--amend', ['commit', '--amend', '-m', 'amended']],
   ])('prints the one nothing-staged line and the gate log lines on git commit %s, and the commit lands', (_label, args) => {
     const { repo, env } = hookedRepo();
     const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' });
@@ -745,6 +748,7 @@ describe('the pre-commit hook on a commit with nothing staged', () => {
     });
     expect(commit.status).toBe(0);
     expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' })).not.toBe(before);
+    expect(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: repo, encoding: 'utf8' }).trim()).toBe(args[args.length - 1]);
     // Everything the hook printed: the one report line and the two job log
     // lines, in whatever order the two streams arrive. Three lines, not 17.
     const said = `${commit.stdout}${commit.stderr}`.split('\n').filter((line) => line.startsWith('conductor'));

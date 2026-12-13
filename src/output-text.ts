@@ -2437,7 +2437,9 @@ function nothingStagedOnly(result: RunResult): boolean {
     result.gates.every(
       (gate) =>
         gate.couldNotRun === null &&
-        (gate.exitCode ?? 0) === 0 &&
+        // With no finding, gateExitBlocks is false only on a zero exit, so
+        // this keeps the one line to gates that exited clean.
+        !gateExitBlocks(gate) &&
         gate.nothingScanned === 'staged-set-empty' &&
         gate.findings.length === 0 &&
         gate.diagnostics.every((diagnostic) => diagnostic.code === 'conductor/nothing-scanned') &&
