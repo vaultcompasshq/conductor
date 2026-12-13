@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Changed
+
+- Development only: the TypeScript devDependency moves to 6.0.3, and tsconfig.base.json now names `"types": ["node"]`, since TypeScript 6 no longer includes @types/node by default.
+
 ## [1.2.0] - 2026-12-12
 
 **A minor release: a run that scanned nothing says so instead of reading as
