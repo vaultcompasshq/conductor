@@ -1149,17 +1149,20 @@ export function buildProgram(): Command {
         // exactly as the text report's per-finding BLOCKING marker is.
         // One rendering for a terminal, a file, a pipe and the --text-report
         // copy: a refused run is the short form on every one of them.
-        const renderTextReport = (): string =>
+        // The --text-report copy never takes the one-line nothing-staged
+        // form: it is the file somebody opens for the whole answer.
+        const renderTextReport = (file = false): string =>
           renderText(result, {
             verbose: Boolean(options.verbose),
             version: pkg.version,
             compact: Boolean(options.compactOnRefusal),
             advisory,
+            fullWhenNothingStaged: file,
           });
         const rendered = format === 'sarif' ? `${renderSarif(result, pkg.version)}\n` : renderTextReport();
         // The SAME result, rendered a second time, never a second run: the
         // token in this file is for the run that set the exit code below.
-        const textReport = options.textReport === undefined ? undefined : renderTextReport();
+        const textReport = options.textReport === undefined ? undefined : renderTextReport(true);
 
         if (options.output === undefined) {
           process.stdout.write(rendered);
