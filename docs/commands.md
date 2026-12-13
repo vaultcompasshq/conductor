@@ -65,14 +65,21 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   to where init wrote the hook and re-run; with no adopted hook recorded you
   can instead check that the recorded file is the hook init wrote and delete
   it and the manifest by hand, then remove `.guardrails.yaml` too, which that
-  leaves behind; with an adopted hook recorded, do not delete the manifest,
-  which holds the only copy of the adopted hook); and
+  leaves behind, but that is offered only when the recorded file could be a
+  hook init wrote: a regular, untracked file named `pre-commit`, not a link
+  and not inside another repository or git directory; for any other file
+  the guidance says to leave it alone and repair or delete the manifest;
+  with an adopted hook recorded, the manifest holds the only copy of the
+  adopted hook, so copy it out of `adopted.content` before you repair or
+  delete the manifest); and
   when any other entry names one of those two hook paths
   (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
   the marker init writes into every hook (another tool's, written since) is
   left alone and reported, with or without `--force`, and the rest of the
   revert goes on. An adopted hook is restored only to the computed path and
-  only when nothing is there: otherwise it is reported
+  only when nothing is there, with the permission bits init recorded for it
+  (made executable, never world-writable; 0755 from a manifest written
+  before init recorded them): otherwise it is reported
   (`adopted-restore-blocked`), the rest of the revert still happens, and
   the manifest is kept with the adopted content and the recorded hook entry,
   so moving the blocking entry (including a directory) aside and running
