@@ -71,6 +71,7 @@ import {
   closeSync,
   constants as fsConstants,
   existsSync,
+  fchmodSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -79,6 +80,7 @@ import {
   rmSync,
   rmdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs';
@@ -130,7 +132,33 @@ export {
 };
 export type { HookManager, ManagedHookManager };
 
-const HOOK = `#!/bin/sh
+/**
+ * The node and conductor entry point a hook runs, recorded at init (issue
+ * 215), plus the install's node_modules/.bin a worktree with none of its own
+ * falls back to, and the directory of the conductor command that ran init
+ * (issue 229), where a global install keeps the gates beside it. Absolute
+ * paths on ONE machine, so they are written only into a hook file under the
+ * git directory, which git never tracks.
+ */
+export interface RecordedRuntime {
+  node: string;
+  entry: string;
+  bin: string | null;
+  commandDir: string | null;
+}
+
+/** A value as one single-quoted shell word: nothing in it is ever expanded. */
+function shellWord(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The hook text. With no runtime it is the hook every earlier release wrote
+ * apart from the lines below that changed, and it finds conductor through
+ * node_modules/.bin and PATH alone.
+ */
+export function renderHook(runtime: RecordedRuntime | null): string {
+  return `#!/bin/sh
 # Guardrail pre-commit hook. ${MANAGED_HOOK_MARKER}
 # Installed by "conductor init". Remove it with "conductor init --revert".
 #
@@ -145,6 +173,23 @@ const HOOK = `#!/bin/sh
 # some minimal images, and reports success in some shells for a builtin
 # that is not an executable.
 
+# THE RUNTIME "conductor init --hook" RECORDED (issue 215): the node and the
+# conductor entry point that ran it on this machine, so a commit does not
+# depend on the committer's PATH. An agent shell that loaded no version
+# manager has no node on PATH, a stale node can come first, and a fresh
+# worktree has no node_modules; worktrees share this file, so an absolute
+# path to the install init ran from is what makes one work. Empty when init
+# recorded nothing, and then conductor is found on PATH as before.
+#
+# Paths on one machine, so they are written only into a hook file under the
+# git directory, which nothing tracks, and nothing the repository carries
+# decides them. A recorded path that is gone falls back to PATH, and failing
+# that blocks the commit and names the path.
+conductor_node=${shellWord(runtime?.node ?? '')}
+conductor_entry=${shellWord(runtime?.entry ?? '')}
+conductor_bin=${shellWord(runtime?.bin ?? '')}
+conductor_command_dir=${shellWord(runtime?.commandDir ?? '')}
+
 # A conductor installed only as a devDependency of this repository is not
 # on PATH, and was invisible to its own hook until this line existed: every
 # commit reported the umbrella missing and blocked, which is the right
@@ -153,12 +198,9 @@ const HOOK = `#!/bin/sh
 # today, but a hook invoked by hand or by another manager can start in a
 # subdirectory, where a relative "node_modules/.bin" points at nothing.
 conductor_no_git=0
+conductor_root=""
 if command -v git >/dev/null 2>&1; then
   conductor_root=$(git rev-parse --show-toplevel 2>/dev/null) || conductor_root=""
-  if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
-    PATH="$conductor_root/node_modules/.bin:$PATH"
-    export PATH
-  fi
 else
   # Without git the root cannot be found, so node_modules/.bin cannot be
   # looked in, so a conductor installed only there is invisible. That is a
@@ -168,13 +210,84 @@ else
   conductor_no_git=1
 fi
 
-if ! command -v conductor >/dev/null 2>&1; then
-  if [ "$conductor_no_git" -eq 1 ]; then
-    echo "conductor: git is not on this hook's PATH, so the repository's node_modules/.bin could not be located and no conductor was found there or on PATH. This commit was NOT checked by any guardrail gate." >&2
+# PATH, first match wins, in the order 1.0.0 had with two additions (issue
+# 215): this checkout's node_modules/.bin; else, only when the checkout has
+# none, the recorded install's (a fresh worktree); then the PATH the hook was
+# given; then the recorded node's own directory, so a gate or a shim
+# started through "#!/usr/bin/env node" finds a node when PATH has none,
+# without shadowing anything 1.0.0 found first; then, LAST (issue 229), the
+# directory of the conductor command that ran init, where a global install
+# (a custom npm prefix) keeps the gates, so they are found from a shell
+# whose PATH lacks that directory, again without shadowing anything found
+# earlier. A directory that is empty (a node at /) or holds the separator is
+# never added, and an empty PATH gets no separator from a directory added
+# before or after it: either would put a relative or empty entry, the
+# current directory, on PATH. The recorded
+# node still runs by its absolute path below.
+if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
+  PATH="$conductor_root/node_modules/.bin\${PATH:+:$PATH}"
+elif [ -n "$conductor_bin" ] && [ -d "$conductor_bin" ]; then
+  PATH="$conductor_bin\${PATH:+:$PATH}"
+fi
+conductor_node_off_path=0
+if [ -n "$conductor_node" ] && [ -x "$conductor_node" ]; then
+  conductor_node_dir=\${conductor_node%/*}
+  case "$conductor_node_dir" in
+    ''|*:*) conductor_node_off_path=1 ;;
+    *) PATH="\${PATH:+$PATH:}$conductor_node_dir" ;;
+  esac
+fi
+if [ -n "$conductor_command_dir" ] && [ -d "$conductor_command_dir" ]; then
+  case "$conductor_command_dir" in
+    *:*) ;;
+    *) PATH="\${PATH:+$PATH:}$conductor_command_dir" ;;
+  esac
+fi
+export PATH
+
+# Which conductor runs. The checkout's own node_modules/.bin/conductor wins,
+# as in 1.0.0: a repository's pinned devDependency is never overridden by a
+# runtime recorded elsewhere. The recorded pair runs only when the checkout
+# has no conductor of its own; otherwise, and when a recorded path is gone
+# or not executable, conductor is looked up on PATH.
+conductor_recorded=0
+conductor_gone=""
+if [ -n "$conductor_root" ] && [ -x "$conductor_root/node_modules/.bin/conductor" ]; then
+  :
+elif [ -n "$conductor_node" ]; then
+  if [ ! -e "$conductor_node" ]; then
+    conductor_gone="the node recorded at init, $conductor_node, is gone"
+  elif [ ! -x "$conductor_node" ]; then
+    conductor_gone="the node recorded at init, $conductor_node, is not executable"
+  elif [ ! -f "$conductor_entry" ]; then
+    conductor_gone="the conductor recorded at init, $conductor_entry, is gone"
   else
-    echo "conductor: command not found, so this commit was NOT checked by any guardrail gate. Install the umbrella, or run 'conductor init --revert' to remove this hook." >&2
+    conductor_recorded=1
   fi
-  exit 1
+fi
+
+# A hook that cannot run says so on its LAST line, in one sentence: that it
+# could not run, why, and the fix, naming the path or the install that is
+# missing. Last, so a caller that keeps only the tail of the output still
+# has it. It exits 1 and the commit is blocked: never 0, as if clean.
+if [ "$conductor_recorded" -eq 0 ]; then
+  if ! command -v conductor >/dev/null 2>&1; then
+    if [ -n "$conductor_gone" ]; then
+      printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: $conductor_gone, and no conductor is in node_modules/.bin or on this hook's PATH; fix: re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2
+    elif [ "$conductor_no_git" -eq 1 ]; then
+      printf '%s\\n' "conductor: git is not on this hook's PATH, so this commit was NOT checked by any guardrail gate: without git the repository's node_modules/.bin cannot be located, and no conductor is on PATH; fix: put git on that PATH, or re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2
+    else
+      conductor_where="$conductor_root/node_modules/.bin"
+      if [ ! -d "$conductor_where" ]; then
+        conductor_where="$conductor_where (this checkout has no node_modules)"
+      fi
+      printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: no conductor is in $conductor_where or on this hook's PATH; fix: install @vaultcompass/conductor and re-run 'conductor init --hook' from a shell where it runs, so this hook records the node and conductor to use, or run 'conductor init --revert' to remove this hook." >&2
+    fi
+    exit 1
+  fi
+  if [ -n "$conductor_gone" ]; then
+    printf '%s\\n' "conductor: $conductor_gone, so this hook runs the conductor found on PATH instead; re-run 'conductor init --hook' to record the current one." >&2
+  fi
 fi
 
 # --stage commit, not every stage. A pre-commit hook IS the commit stopping
@@ -184,7 +297,11 @@ fi
 # work starts, which is a per-task human step and belongs at a pull request.
 # Running everything here is what makes a team disable the hook.
 conductor_status=0
-conductor run --staged --stage commit || conductor_status=$?
+if [ "$conductor_recorded" -eq 1 ]; then
+  "$conductor_node" "$conductor_entry" run --staged --stage commit || conductor_status=$?
+else
+  conductor run --staged --stage commit || conductor_status=$?
+fi
 
 # One message per exit code, not one message for both. The comment below
 # says collapsing 2 into 1 would report findings never looked for, and a
@@ -205,8 +322,21 @@ elif [ "$conductor_status" -eq 126 ] || [ "$conductor_status" -eq 127 ]; then
   # directory", the usual shape in a shell with a stripped PATH and a global
   # install) and 126 when it cannot be executed. conductor itself never
   # exits with either. No gate was involved, so the line below must not say
-  # one could not run: that sends the reader to look for a gate.
-  echo "conductor: conductor itself could not start (exit status $conductor_status), so NOTHING was checked: no gate ran, and no gate is at fault. The usual cause is that node is not on the PATH of the shell that runs git. Put node on that PATH, or run 'conductor init --revert' to remove this hook." >&2
+  # one could not run: that sends the reader to look for a gate. One
+  # sentence, last, with the fix (issue 215).
+  if [ "$conductor_recorded" -eq 1 ]; then
+    conductor_why="the node recorded at init, $conductor_node, could not start $conductor_entry"
+    conductor_fix="re-run 'conductor init --hook' from a shell where conductor runs, so this hook records a node that does"
+  elif [ "$conductor_node_off_path" -eq 1 ]; then
+    # Re-running init records the same node, whose directory still cannot
+    # go on PATH, so that is not the fix here.
+    conductor_why="the node recorded at init, $conductor_node, is in a directory that cannot go on PATH (it holds a ':' or is the root), and the conductor found needs a node on PATH"
+    conductor_fix="put a node on the PATH of the shell that runs git, or install node at a path with no ':' in its directory and re-run 'conductor init --hook'"
+  else
+    conductor_why="the usual cause is that node is not on the PATH of the shell that runs git"
+    conductor_fix="re-run 'conductor init --hook' from a shell where conductor runs, so this hook records that node and no longer needs PATH, or run 'conductor init --revert' to remove this hook"
+  fi
+  printf '%s\\n' "conductor: conductor itself could not start (exit status $conductor_status), so NOTHING was checked: no gate ran and no gate is at fault; $conductor_why; fix: $conductor_fix." >&2
 elif [ "$conductor_status" -ne 0 ]; then
   # "If there is a report above" rather than "the report above". This branch
   # also catches an umbrella that crashed, and a status with no output at
@@ -221,6 +351,111 @@ fi
 # would report findings never looked for. Every one of them blocks the commit.
 exit "$conductor_status"
 `;
+}
+
+/** The hook with nothing recorded: what a hook in a tracked file always is. */
+const HOOK = renderHook(null);
+
+/**
+ * The digests of hook bodies a released conductor wrote, byte for byte.
+ * The manifest is the usual record of which hook is the umbrella's, but a
+ * git clean removes .guardrails with it, and an unedited hook from a
+ * release must then still read as an older conductor's rather than as
+ * somebody's edit. 1.0.0's body is tests/fixtures/hooks/conductor-1.0.0-pre-commit.sh.
+ */
+const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
+  // 1.0.0
+  'bfedf3019c3b067ed6af3e1d6c6047595676263c3a76f0ae5a0c444b50922916',
+  // 1.1.0, with nothing recorded: tests/fixtures/hooks/conductor-1.1.0-pre-commit.sh.
+  // A 1.1.0 hook that recorded a runtime is compared with its recorded
+  // lines emptied (previousConductorHookSha256).
+  'a4024cf360a9c70aefceb8794aa4fc48afe3d97f52ed6a6f19b5ba8a829c62bf',
+]);
+
+type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir';
+
+const RECORDED_NAMES: readonly RecordedName[] = ['node', 'entry', 'bin', 'command_dir'];
+
+/** One `conductor_<name>=` line: one or more single-quoted words, nothing unquoted. */
+function recordedLine(name: RecordedName): RegExp {
+  return new RegExp(`^conductor_${name}=((?:'[^']*'|\\\\')+)$`, 'm');
+}
+
+// eslint-disable-next-line no-control-regex
+const RECORDED_CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Whether every recorded line present in a hook holds, unquoted, either
+ * nothing or an absolute path with no control character: the only values
+ * recordRuntime records (it resolves every path with realpathSync.native
+ * and refuses control characters), and so the only ones any released
+ * conductor wrote. A relative value, or one spanning lines, is an edit.
+ */
+function recordedValuesPlausible(text: string): boolean {
+  return RECORDED_NAMES.every((name) => {
+    const value = recordedValue(text, name);
+    return (
+      value === undefined ||
+      value === '' ||
+      (path.isAbsolute(value) && !RECORDED_CONTROL_CHARACTER.test(value))
+    );
+  });
+}
+
+/** The value of one `conductor_<name>=` line of a hook, unquoted, or undefined. */
+function recordedValue(text: string, name: RecordedName): string | undefined {
+  const line = recordedLine(name).exec(text);
+  if (line === null) {
+    return undefined;
+  }
+  return (line[1] ?? '').replace(/'([^']*)'|\\'/g, (_whole, quoted: string | undefined) => quoted ?? "'");
+}
+
+/**
+ * The digest of a hook with the value on each of its recorded lines emptied
+ * (issue 229): what a released body that recorded a runtime (1.1.0) reads
+ * as when compared with PREVIOUS_HOOK_SHA256. Only a line that is exactly
+ * `conductor_<name>=` and one or more single-quoted shell words is emptied,
+ * and only when every value is one recordRuntime could have written
+ * (recordedValuesPlausible), else null; every other byte still has to
+ * match a released body.
+ */
+function previousConductorHookSha256(text: string): string | null {
+  if (!recordedValuesPlausible(text)) {
+    return null;
+  }
+  let cleared = text;
+  for (const name of RECORDED_NAMES) {
+    cleared = cleared.replace(recordedLine(name), `conductor_${name}=''`);
+  }
+  return sha256(cleared);
+}
+
+/**
+ * Whether a hook is exactly what this version's renderHook writes for the
+ * values on its own four recorded lines (issues 215 and 229): conductor's
+ * hook, whatever node it recorded. The digest with those lines normalised.
+ */
+function isCurrentConductorHook(text: string): boolean {
+  const node = recordedValue(text, 'node');
+  const entry = recordedValue(text, 'entry');
+  const bin = recordedValue(text, 'bin');
+  const commandDir = recordedValue(text, 'command_dir');
+  if (
+    node === undefined ||
+    entry === undefined ||
+    bin === undefined ||
+    commandDir === undefined ||
+    !recordedValuesPlausible(text)
+  ) {
+    return false;
+  }
+  const runtime =
+    node === '' && entry === '' && bin === '' && commandDir === ''
+      ? null
+      : { node, entry, bin: bin === '' ? null : bin, commandDir: commandDir === '' ? null : commandDir };
+  return renderHook(runtime) === text;
+}
 
 export type ConflictReason =
   | 'not-a-git-repository'
@@ -236,12 +471,59 @@ export type ConflictReason =
   | 'managed-hooks'
   | 'hooks-path-outside-repository'
   /**
+   * --hook from a linked worktree with no core.hooksPath (issue 215). git
+   * runs the main checkout's hooks for every worktree, which is outside
+   * this worktree's root, so the hook is refused with the command to run
+   * from the main checkout instead.
+   */
+  | 'linked-worktree'
+  /**
    * A path recorded in the manifest resolves outside the repository. The
    * manifest is a committed, untrusted file, so revert and apply refuse any
    * path in it that is not contained rather than writing or deleting where it
    * points.
    */
   | 'manifest-path-outside-repository'
+  /**
+   * git tracks the manifest (it is in the index or in HEAD), so it is a file
+   * a commit can say anything in, and revert will not act on it at all.
+   */
+  | 'manifest-tracked'
+  /**
+   * A path recorded in the manifest resolves inside the git directory, the
+   * common git directory or the hooks directory, and is not the hook path
+   * init itself computes. A file there is git's own state or code git runs.
+   */
+  | 'manifest-path-in-git-directory'
+  /**
+   * The manifest's adopted.path is not the hook path init itself computes,
+   * so revert will not write the adopted content there.
+   */
+  | 'manifest-adopted-path-not-hook'
+  /**
+   * The manifest's own path does not resolve to .guardrails/manifest.json
+   * under the repository root, spelled exactly: a case variant on a
+   * case-insensitive file system, or a .guardrails that is a link. git may
+   * track that spelling while the lower-case one reads as untracked.
+   */
+  | 'manifest-not-at-its-path'
+  /**
+   * A kind 'hook' entry in the manifest is not a hook path init computes for
+   * this repository, so it cannot say whether init's hook is gone.
+   */
+  | 'manifest-hook-path-not-hook'
+  /**
+   * A manifest entry that is not a kind 'hook' entry names one of init's own
+   * hook paths. Only a hook entry, under the marker rule, may remove a hook;
+   * a policy entry with the hook's digest would otherwise delete it.
+   */
+  | 'manifest-entry-at-hook-path'
+  /**
+   * Something is at the hook path where revert would restore an adopted
+   * hook. It is never written over; the adopted content stays in the
+   * manifest.
+   */
+  | 'adopted-restore-blocked'
   | 'no-manifest'
   | 'manifest-unreadable'
   | 'changed-since-init'
@@ -269,6 +551,8 @@ export interface InitAction {
 export interface AdoptedHook {
   product: Product;
   content: string;
+  /** Permission bits of the adopted hook, so revert restores them. */
+  mode: number;
 }
 
 export interface InitResult {
@@ -305,6 +589,12 @@ export interface InitResult {
    * one git executes.
    */
   hookManager: HookManager;
+  /**
+   * What the hook at hookPath records as its runtime (issue 215), or why it
+   * records none. Absent when no runtime was offered, or when the hook was
+   * refused before its path was settled.
+   */
+  hookRuntime?: ({ recorded: true } & RecordedRuntime) | { recorded: false; reason: string };
   repoRoot: string;
   adoptedFrom: AdoptedHook | null;
   /** Contents to write, keyed by absolute path. Empty on a dry run's apply. */
@@ -350,6 +640,13 @@ export interface InitOptions {
   hook?: boolean;
   /** Replace a per-gate hook with the umbrella's. Never replaces a foreign one. */
   adopt?: boolean;
+  /**
+   * The node and the conductor entry point running this init (issue 215):
+   * process.execPath and the script it was started with, passed by the CLI
+   * and never read from the repository. Recorded into the hook only where
+   * recordRuntime allows it. Absent, the hook finds conductor on PATH.
+   */
+  runtime?: { node: string; entry: string; command?: string };
   /**
    * Act on a file that has changed since init wrote it: on init, replace a
    * managed hook somebody has edited; on revert, remove one. Never touches a
@@ -410,6 +707,12 @@ interface HooksDir {
    * tells people to do) means git runs .git/hooks and husky has not taken over.
    */
   configured: boolean;
+  /**
+   * True in a linked worktree (`git worktree add`): its git directory is
+   * not the common one, whose hooks are the ones git runs for every
+   * worktree (issue 215).
+   */
+  linked: boolean;
 }
 
 function effectiveHooksDir(cwd: string, root: string): HooksDir {
@@ -421,17 +724,85 @@ function effectiveHooksDir(cwd: string, root: string): HooksDir {
   // somewhere else entirely, so this one resolves against gitDir.
   const defaultDir = path.join(path.resolve(cwd, gitDir ?? '.git'), 'hooks');
 
+  // A LINKED WORKTREE has a git directory of its own under the common one,
+  // and git runs the common directory's hooks, never a hooks directory
+  // under the worktree's own git directory.
+  const commonDir = gitOutput(cwd, ['rev-parse', '--git-common-dir']);
+  const linked =
+    gitDir !== null &&
+    commonDir !== null &&
+    !samePath(path.resolve(cwd, gitDir), path.resolve(cwd, commonDir));
+
   if (hooksPath.length === 0) {
-    return { dir: defaultDir, outside: false, isDefault: true, configured: false };
+    return { dir: defaultDir, outside: false, isDefault: true, configured: false, linked };
   }
 
   // A RELATIVE core.hooksPath resolves against the WORKING-TREE ROOT.
   // Verified by experiment rather than by reading the documentation that
   // was misread the first time this was written in a sibling tool.
   const dir = path.isAbsolute(hooksPath) ? hooksPath : path.join(root, hooksPath);
-  const relative = path.relative(root, dir);
-  const outside = relative.startsWith('..') || path.isAbsolute(relative);
-  return { dir, outside, isDefault: samePath(dir, defaultDir), configured: true };
+  return { dir, outside: !isWithin(root, dir), isDefault: samePath(dir, defaultDir), configured: true, linked };
+}
+
+interface HookLocation {
+  hooks: HooksDir;
+  /** What git executes: pre-commit in the effective hooks directory. */
+  executedHookPath: string;
+  /** husky's directory, recognised from the hooks directory's shape alone. */
+  huskyByShape: string | null;
+  /** Where husky was declared, on a clone whose install has not run yet. */
+  huskyDeclaredIn: string | null;
+  /** husky's directory by either route, or null when this is not husky. */
+  huskyDir: string | null;
+  /** The hook file `init --hook` writes, and the only one revert restores to. */
+  hookPath: string;
+}
+
+/**
+ * Where `init --hook` writes the hook for this repository. The one place
+ * that is decided: planInit writes there, and revertInit refuses any manifest
+ * path inside the git directory other than this one, and restores adopted
+ * content only here (a committed manifest names whatever path a commit put
+ * in it, and a file under .git/hooks is code git runs).
+ *
+ * What git executes is pre-commit in the effective hooks directory. Under
+ * husky that is a generated dispatcher rather than the hook anybody
+ * maintains, so it decides the manager and then stops being the file init
+ * writes.
+ *
+ * The redirect fires on husky's OWN generated directory, recognised by its
+ * shape alone. The tracked hook is then that .husky directory's own
+ * pre-commit, which is what husky's shim runs:
+ * `s=$(dirname "$(dirname "$0")")/$n`. Never a computed parent of an
+ * arbitrary hooks directory, never decided by the content of the file git
+ * executes (on husky 8 that file IS the tracked hook), and never conditional
+ * on husky's shim being present (a clean deletes it, and the repository is
+ * still husky's).
+ *
+ * HUSKY ON A FRESH CLONE. core.hooksPath is set by husky's own install (its
+ * prepare script), so a clone that has not run it yet looks native, and a
+ * hook written to .git/hooks then goes dark the moment the install points git
+ * at .husky/_. The declaration is the signal that exists before the install:
+ * husky in package.json, or a tracked .husky/ directory. husky HAS a tracked
+ * hook file, and that file is what both husky 8 and husky 9 end up running,
+ * so init writes there and says the install still has to run, rather than
+ * refusing. Only where git runs .git/hooks: a hooks directory somebody
+ * configured is their decision, not a fresh clone.
+ */
+function hookLocationFor(cwd: string, root: string): HookLocation {
+  const hooks = effectiveHooksDir(cwd, root);
+  const executedHookPath = path.join(hooks.dir, 'pre-commit');
+  const huskyByShape = huskyDirectoryFor(hooks.dir);
+  let huskyDeclaredIn: string | null = null;
+  let huskyDir = huskyByShape;
+  if (huskyByShape === null && !hooks.configured) {
+    huskyDeclaredIn = declaredHusky(root) ?? (trackedHuskyDirectory(cwd) ? 'a tracked .husky/ directory' : null);
+    if (huskyDeclaredIn !== null) {
+      huskyDir = path.join(root, '.husky');
+    }
+  }
+  const hookPath = huskyDir === null ? executedHookPath : path.join(huskyDir, 'pre-commit');
+  return { hooks, executedHookPath, huskyByShape, huskyDeclaredIn, huskyDir, hookPath };
 }
 
 /**
@@ -450,12 +821,336 @@ function effectiveHooksDir(cwd: string, root: string): HooksDir {
 function samePath(left: string, right: string): boolean {
   const real = (candidate: string): string => {
     try {
-      return realpathSync(candidate);
+      return realpathSync.native(candidate);
     } catch {
       return path.resolve(candidate);
     }
   };
   return real(left) === real(right);
+}
+
+/** A path resolved through any symlinks that exist, as samePath does. */
+function realOrResolved(candidate: string): string {
+  try {
+    return realpathSync.native(candidate);
+  } catch {
+    return path.resolve(candidate);
+  }
+}
+
+/**
+ * Whether `candidate` is `parent` or under it. A real parent segment, not a
+ * string prefix: an entry whose name merely starts with two dots
+ * (`..cache`) is inside, not outside.
+ */
+function isWithin(parent: string, candidate: string): boolean {
+  const relative = path.relative(parent, candidate);
+  return (
+    relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
+/** Owner, group and mode of one directory, as statSync gives them. */
+export interface DirectoryStat {
+  uid: number;
+  gid: number;
+  mode: number;
+}
+
+/**
+ * Whether a command directory (issue 229) may be recorded for the hook to
+ * put on PATH: nobody but root or, on macOS, an admin (who can already
+ * become root) can add a file to it or swap it for another directory.
+ * `chain` is the stat of the directory itself first, then of every
+ * ancestor up to the file system root; an empty chain is refused.
+ *
+ * The directory itself:
+ *  - is owned by the current user or by root;
+ *  - is never world-writable, sticky or not, so /tmp never passes;
+ *  - is group-writable only on darwin, and then only when its group is
+ *    gid 0 (wheel) or gid 80 (admin), whose members can already become
+ *    root. That is the layout Homebrew documents for its bin directory.
+ *    Everywhere else group write is refused, gid 0 on linux included, and
+ *    so is any other group, the user's own gid included, since a
+ *    user-private group cannot be assumed: a group-writable npm prefix made
+ *    under umask 002 on linux is not recorded.
+ *
+ * Every ancestor, because whoever can write an ancestor can rename the
+ * directory below it away and put another in its place, while the recorded
+ * node and entry, which may sit elsewhere, stay intact:
+ *  - is owned by the current user or by root;
+ *  - is writable by others only under the same group rule, or when it has
+ *    the sticky bit, which stops anyone but an entry's owner (or root) from
+ *    renaming or removing that entry: so /tmp is fine as an ancestor.
+ *
+ * Checked once, at init. The hook re-checks nothing but that the recorded
+ * path is still a directory. So under a sticky ancestor such as /tmp, if
+ * the recorded directory is later removed, another user can create that
+ * path again and the hook would use it; a directory whose ancestors the
+ * user owns and nobody else can write does not have this. Do not install
+ * into a shared temporary directory.
+ *
+ * Where there is no uid (Windows) the owner tests are skipped. A directory
+ * there is not expected to be recorded at all: Node (libuv) reports a
+ * directory's mode with write for owner, group and other unless it carries
+ * the read-only attribute, so the drive root, and any ancestor without that
+ * attribute, reads as world-writable without the sticky bit and is refused.
+ * Not verified on Windows.
+ */
+export function commandDirTrusted(
+  chain: readonly DirectoryStat[],
+  who: { uid: number | undefined; platform: NodeJS.Platform }
+): boolean {
+  if (chain.length === 0) {
+    return false;
+  }
+  return chain.every((stat, index) => {
+    if (who.uid !== undefined && stat.uid !== who.uid && stat.uid !== 0) {
+      return false;
+    }
+    if (index > 0 && (stat.mode & 0o1000) !== 0) {
+      return true;
+    }
+    if ((stat.mode & 0o002) !== 0) {
+      return false;
+    }
+    if ((stat.mode & 0o020) !== 0) {
+      return who.platform === 'darwin' && (stat.gid === 0 || stat.gid === 80);
+    }
+    return true;
+  });
+}
+
+/**
+ * Whether `dir` is inside any git working tree (issue 229): 'inside',
+ * 'outside' only when git says it is not a repository, and 'unknown' for
+ * anything else (git missing, a git directory rather than a working tree, a
+ * repository git refuses to read, a broken .git file met on the way up),
+ * which callers treat as inside. git
+ * discovers the repository from `dir` itself: the variables that would
+ * point it elsewhere or stop the search early are removed, and the locale
+ * is C so the "not a git repository" message can be read.
+ */
+function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', GIT_DISCOVERY_ACROSS_FILESYSTEM: '1' };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'LANGUAGE']) {
+    delete env[name];
+  }
+  const probe = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
+    encoding: 'utf8',
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (probe.error !== undefined) {
+    return 'unknown';
+  }
+  if (probe.status === 0) {
+    return probe.stdout.trim() === 'true' ? 'inside' : 'unknown';
+  }
+  // Only git's own "searched every parent and found nothing". A bare "not a
+  // git repository: <gitdir>" is a broken .git file met during the search,
+  // where git stops before any working tree further up, so it says nothing
+  // about being outside one.
+  // The whole of stderr, anchored at both ends: git quotes the gitdir path
+  // in the other message, and a path can contain this very phrase, on a line
+  // of its own too, since a gitdir path can hold a newline. The name at the
+  // end is .git, as the variables that would change it are removed above.
+  return /^fatal: not a git repository \(or any of the parent directories\): \.git\n?$/.test(probe.stderr)
+    ? 'outside'
+    : 'unknown';
+}
+
+/** The stat of `dir` and of each of its ancestors, up to the root. */
+function directoryChain(dir: string): DirectoryStat[] {
+  const chain: DirectoryStat[] = [];
+  for (let current = dir; ; current = path.dirname(current)) {
+    const { uid, gid, mode } = statSync(current);
+    chain.push({ uid, gid, mode });
+    if (path.dirname(current) === current) {
+      return chain;
+    }
+  }
+}
+
+/**
+ * A path resolved through every symbolic link on it, including a hook file
+ * or hooks directory that is itself a link. A part that does not exist yet
+ * is joined onto its resolved parent; a dangling link anywhere is null,
+ * because a write through it would land wherever the link points.
+ */
+function resolveThroughLinks(candidate: string): string | null {
+  try {
+    lstatSync(candidate);
+  } catch {
+    const parent = path.dirname(candidate);
+    if (parent === candidate) {
+      return candidate;
+    }
+    const resolved = resolveThroughLinks(parent);
+    return resolved === null ? null : path.join(resolved, path.basename(candidate));
+  }
+  try {
+    return realpathSync.native(candidate);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the runtime that ran init may be recorded into the hook at
+ * `hookPath`, and what is recorded (issue 215). Three rules:
+ *
+ *  1. ONLY INTO A FILE GIT NEVER TRACKS. The paths are this machine's, so
+ *     the hook file, resolved through every symbolic link on its way (a
+ *     linked hooks directory, a linked hook file), has to sit under the git
+ *     common directory. husky's tracked hook, a core.hooksPath in the
+ *     working tree, or .git/hooks linked into the working tree would carry
+ *     one machine's paths into a file that can be committed, so those
+ *     hooks record nothing.
+ *  2. NOTHING THE REPOSITORY'S OWN FILES COULD DECIDE. The paths come from
+ *     the running process, never from a file in the repository. Each is
+ *     resolved through its links and the RESOLVED path is both the one
+ *     checked and the one recorded, so a tracked symbolic link cannot point
+ *     the hook somewhere else on another branch. A resolved path inside the
+ *     working tree is recorded only under node_modules, the install the hook
+ *     already searches; any other file there a checkout could change.
+ *  3. ONLY A PATH THAT IS THERE, given as an absolute path with no control
+ *     character, quoted as one shell word by renderHook.
+ */
+function recordRuntime(
+  cwd: string,
+  root: string,
+  hookPath: string,
+  runtime: { node: string; entry: string; command?: string }
+): NonNullable<InitResult['hookRuntime']> {
+  const commonDir = gitOutput(cwd, ['rev-parse', '--git-common-dir']);
+  const gitDir = realOrResolved(path.resolve(cwd, commonDir ?? '.git'));
+  const resolvedHook = resolveThroughLinks(hookPath);
+  if (resolvedHook === null || !isWithin(gitDir, resolvedHook)) {
+    return {
+      recorded: false,
+      reason:
+        `${path.relative(root, hookPath).split(path.sep).join('/')} is not a file under the git directory ` +
+        '(it is in the working tree, or reached through a symbolic link that leaves the git directory), ' +
+        'where it could be committed, so no path from this machine is written into it',
+    };
+  }
+  const realRoot = realOrResolved(root);
+  const relHook = path.relative(root, hookPath).split(path.sep).join('/');
+  // Under the git directory is not "never tracked" when that directory is
+  // itself in the working tree under another name (a bare repository used
+  // through GIT_DIR, as dotfiles setups do): git refuses to track a path
+  // only when it has a .git segment.
+  if (isWithin(realRoot, resolvedHook) && !path.relative(realRoot, resolvedHook).split(path.sep).includes('.git')) {
+    return {
+      recorded: false,
+      reason:
+        `${relHook} is under a git directory that sits in the working tree under a name other than .git, ` +
+        'where git can track it, so no path from this machine is written into it',
+    };
+  }
+  // A hard link is invisible to every path check, and the write goes into
+  // the existing file, so its other name, perhaps a tracked file, would get
+  // this machine's paths too.
+  let links = 1;
+  try {
+    links = lstatSync(resolvedHook).nlink;
+  } catch {
+    links = 1;
+  }
+  if (links > 1) {
+    return {
+      recorded: false,
+      reason:
+        `${relHook} is a hard link with ${links} names, and writing it changes every one of them, ` +
+        'which may include a tracked file, so no path from this machine is written into it',
+    };
+  }
+  const allowed = (real: string): boolean =>
+    !isWithin(realRoot, real) || isWithin(path.join(realRoot, 'node_modules'), real);
+  // eslint-disable-next-line no-control-regex
+  const controlCharacter = /[\u0000-\u001f\u007f]/;
+  const resolved: string[] = [];
+  for (const [label, candidate] of [
+    ['node', runtime.node],
+    ['conductor entry point', runtime.entry],
+  ] as const) {
+    let real: string | null = null;
+    if (path.isAbsolute(candidate) && !controlCharacter.test(candidate)) {
+      try {
+        real = realpathSync.native(candidate);
+      } catch {
+        real = null;
+      }
+    }
+    if (real === null || controlCharacter.test(real)) {
+      return { recorded: false, reason: `the ${label} running init is not an absolute path to a file that exists` };
+    }
+    if (!allowed(real)) {
+      return {
+        recorded: false,
+        reason:
+          `the ${label} running init, ${real}, is a file in this working tree outside node_modules, ` +
+          'and a checkout could change what it runs',
+      };
+    }
+    resolved.push(real);
+  }
+  // The install a worktree with no node_modules/.bin of its own falls back
+  // to: by the same rules, or not at all.
+  let bin: string | null = null;
+  try {
+    const real = realpathSync.native(path.join(root, 'node_modules', '.bin'));
+    bin = allowed(real) && !controlCharacter.test(real) ? real : null;
+  } catch {
+    bin = null;
+  }
+  // Issue 229: the directory of the conductor command that ran init, the
+  // bin directory of links an npm-style global install keeps the gates in,
+  // or not at all. Unlike node and entry this is a whole directory the hook
+  // puts on PATH, so the rules are stricter. Recorded only when:
+  //  - that command resolves to the very entry point recorded above, so an
+  //    embedder's own script is never taken for it, and its directory is not
+  //    the entry's own (a command that is the entry file, as a pnpm shim
+  //    runs it, has no separate directory to record; volta's per-package
+  //    bin directory IS recorded, and holds only conductor);
+  //  - the directory, resolved through its links (the resolved path is the
+  //    one checked and recorded), is outside the working tree altogether,
+  //    node_modules included, and is not the recorded bin: the checkout's
+  //    own install is already searched, and conductor_bin is used only when
+  //    a checkout has none, which an unconditional append would bypass;
+  //  - it is outside every git working tree, not only this one (a
+  //    superproject's tracked directory, a sibling checkout): git is asked
+  //    from the directory itself (workTreeAt), and anything but "not a
+  //    repository" records nothing. So a home directory that is itself a
+  //    git working tree records nothing;
+  //  - nobody but root or, on macOS, an admin can add a file to it or swap
+  //    it, judged on it and every ancestor (commandDirTrusted). Any stat
+  //    or git failure records nothing.
+  const entry = resolved[1] as string;
+  let commandDir: string | null = null;
+  const command = runtime.command;
+  if (command !== undefined && path.isAbsolute(command) && !controlCharacter.test(command)) {
+    try {
+      const real = realpathSync.native(path.dirname(command));
+      const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+      commandDir =
+        realpathSync.native(command) === entry &&
+        statSync(real).isDirectory() &&
+        real !== path.dirname(entry) &&
+        !isWithin(realRoot, real) &&
+        real !== bin &&
+        !controlCharacter.test(real) &&
+        commandDirTrusted(directoryChain(real), { uid, platform: process.platform }) &&
+        workTreeAt(real) === 'outside'
+          ? real
+          : null;
+    } catch {
+      commandDir = null;
+    }
+  }
+  return { recorded: true, node: resolved[0] as string, entry, bin, commandDir };
 }
 
 export function planInit(options: InitOptions): InitResult {
@@ -521,15 +1216,23 @@ export function planInit(options: InitOptions): InitResult {
     return finishPlanWithoutHook(options, root, policyPath, base, actions, writes, records);
   }
 
-  const hooks = effectiveHooksDir(options.cwd, root);
+  const location = hookLocationFor(options.cwd, root);
+  const hooks = location.hooks;
+  // A configured hooks directory that is not there (issue 215): git runs no
+  // pre-commit hook from it, conductor's or anybody's, and says nothing.
+  const hooksDirMissing = hooks.configured && !existsSync(hooks.dir);
   if (hooks.outside) {
     conflicts.push({
       path: hooks.dir,
       reason: 'hooks-path-outside-repository',
       guidance:
         `core.hooksPath points at ${hooks.dir}, outside this repository. Writing there would ` +
-        'install this repository hook on every repository on the machine. Set a repository-local ' +
-        'core.hooksPath (git config core.hooksPath .git/hooks) and re-run init.',
+        'install this repository hook on every repository on the machine. ' +
+        (hooksDirMissing
+          ? 'That directory does not exist, so git runs no pre-commit hook in this repository at all ' +
+            'right now, conductor\'s or any other. '
+          : '') +
+        'Set a repository-local core.hooksPath (git config core.hooksPath .git/hooks) and re-run init.',
     });
     return refuseHook(options, root, policyPath, base, actions, writes, records, {
       hookPath: '',
@@ -537,26 +1240,31 @@ export function planInit(options: InitOptions): InitResult {
     });
   }
 
-  // What git executes. Under husky this is a generated dispatcher rather
-  // than the hook anybody maintains, so it decides the manager and then
-  // stops being the file this function is about.
-  const executedHookPath = path.join(hooks.dir, 'pre-commit');
+  if (hooks.linked && !hooks.configured) {
+    const common = realOrResolved(
+      path.resolve(options.cwd, gitOutput(options.cwd, ['rev-parse', '--git-common-dir']) ?? '.git')
+    );
+    const mainCheckout = path.basename(common) === '.git' ? path.dirname(common) : null;
+    conflicts.push({
+      path: 'pre-commit hook',
+      reason: 'linked-worktree',
+      guidance:
+        "This is a linked worktree, and git runs the main checkout's pre-commit hook for every worktree, " +
+        `so run "conductor init --hook" from the main checkout${mainCheckout === null ? '' : ` (${mainCheckout})`} ` +
+        'instead, where it installs the one hook every worktree runs.',
+    });
+    return refuseHook(options, root, policyPath, base, actions, writes, records, {
+      hookPath: '',
+      hookManager: 'native',
+    });
+  }
+
+  // What git executes, and the hook init writes, are both decided in
+  // hookLocationFor; see there for the husky redirect.
+  const { executedHookPath, huskyDeclaredIn } = location;
   const executedHook = readIfExists(executedHookPath);
 
-  // The redirect fires on husky's OWN generated directory, recognised by
-  // its shape alone. The tracked hook is then that .husky directory's own
-  // pre-commit, which is what husky's shim runs:
-  // `s=$(dirname "$(dirname "$0")")/$n`. Never a computed parent of an
-  // arbitrary hooks directory, never decided by the content of the file git
-  // executes (on husky 8 that file IS the tracked hook), and never
-  // conditional on husky's shim being present (a clean deletes it, and the
-  // repository is still husky's).
-  let huskyDir = huskyDirectoryFor(hooks.dir);
-  // Where husky was recognised from when core.hooksPath does not say so yet:
-  // a fresh clone of a husky repository, before its install has run.
-  let huskyDeclaredIn: string | null = null;
-
-  if (huskyDir === null) {
+  if (location.huskyByShape === null) {
     const rel = path.relative(root, executedHookPath).split(path.sep).join('/');
 
     if (executedHook !== undefined) {
@@ -607,29 +1315,31 @@ export function planInit(options: InitOptions): InitResult {
       });
     }
 
-    // HUSKY ON A FRESH CLONE. core.hooksPath is set by husky's own install
-    // (its prepare script), so a clone that has not run it yet looks native,
-    // and a hook written to .git/hooks then goes dark the moment the install
-    // points git at .husky/_. The declaration is the signal that exists
-    // before the install: husky in package.json, or a tracked .husky/
-    // directory. Same rule as simple-git-hooks above, the declaration counts
-    // on its own, but the answer differs: husky HAS a tracked hook file, and
-    // that file is what both husky 8 and husky 9 end up running, so init
-    // writes there and says the install still has to run, rather than
-    // refusing. Only where git runs .git/hooks: a hooks directory somebody
-    // configured is their decision, not a fresh clone.
-    if (!hooks.configured) {
-      huskyDeclaredIn = declaredHusky(root) ?? (trackedHuskyDirectory(options.cwd) ? 'a tracked .husky/ directory' : null);
-      if (huskyDeclaredIn !== null) {
-        huskyDir = path.join(root, '.husky');
-      }
-    }
+    // HUSKY ON A FRESH CLONE is decided in hookLocationFor, which runs
+    // before this and is the one place the hook path is computed.
   }
+  const huskyDir = location.huskyDir;
   const husky = huskyDir !== null;
 
   const hookManager: HookManager = husky ? 'husky' : 'native';
-  const hookPath = huskyDir === null ? executedHookPath : path.join(huskyDir, 'pre-commit');
+  const hookPath = location.hookPath;
   const relHook = path.relative(root, hookPath).split(path.sep).join('/');
+
+  // Issue 215: the runtime this init was run with, recorded into the hook
+  // where recordRuntime allows it. The hook every branch below writes, and
+  // the one an installed hook is compared against, is this one.
+  if (options.runtime !== undefined) {
+    base.hookRuntime = recordRuntime(options.cwd, root, hookPath, options.runtime);
+  }
+  const expectedHook =
+    base.hookRuntime?.recorded === true
+      ? renderHook({
+          node: base.hookRuntime.node,
+          entry: base.hookRuntime.entry,
+          bin: base.hookRuntime.bin,
+          commandDir: base.hookRuntime.commandDir,
+        })
+      : HOOK;
 
   // Under husky this is the TRACKED file, never the dispatcher: reading the
   // dispatcher reported a real gate hook as foreign, which is exactly what
@@ -647,7 +1357,7 @@ export function planInit(options: InitOptions): InitResult {
     // the digest has to decide the rest.
     const installed = sha256(existingHook);
     const recorded = recordedHookSha(root);
-    if (installed === sha256(HOOK)) {
+    if (installed === sha256(expectedHook)) {
       // Nothing to WRITE for the hook. The policy file is still checked
       // below, so a repository whose policy file was deleted can get it
       // back, and the manifest gets the same treatment: a hook that is
@@ -670,22 +1380,38 @@ export function planInit(options: InitOptions): InitResult {
         });
         records.push({ path: hookPath, content: existingHook, kind: 'hook' });
       }
-    } else if (installed === recorded) {
+    } else if (
+      installed === recorded ||
+      isCurrentConductorHook(existingHook) ||
+      PREVIOUS_HOOK_SHA256.has(installed) ||
+      PREVIOUS_HOOK_SHA256.has(previousConductorHookSha256(existingHook) ?? '')
+    ) {
       // On disk it is exactly what the manifest says a previous init wrote,
       // so nobody has touched it since and it is the umbrella's to replace.
+      // Or, with no manifest to ask (a git clean removes .guardrails), it is
+      // byte for byte a hook some conductor wrote: this version's text with
+      // a different recorded node or conductor (issue 215), or a body a
+      // released version shipped.
       actions.push({
         kind: 'write',
         path: relHook,
-        detail: 'update: the installed hook is from an older conductor',
+        detail:
+          installed === recorded
+            ? 'update: the installed hook is from an older conductor, or records a different node or conductor'
+            : isCurrentConductorHook(existingHook)
+              ? 'update: the installed hook is this conductor\'s, recording a different node or conductor'
+              : PREVIOUS_HOOK_SHA256.has(installed)
+                ? 'update: the installed hook is from an older conductor, byte for byte the body a release wrote'
+                : 'update: the installed hook is from an older conductor, the body a release wrote apart from the paths it recorded',
       });
-      writes.push({ path: hookPath, content: HOOK, executable: true, kind: 'hook' });
+      writes.push({ path: hookPath, content: expectedHook, executable: true, kind: 'hook' });
     } else if (options.force) {
       actions.push({
         kind: 'write',
         path: relHook,
         detail: 'replace (--force, the managed hook had been edited)',
       });
-      writes.push({ path: hookPath, content: HOOK, executable: true, kind: 'hook' });
+      writes.push({ path: hookPath, content: expectedHook, executable: true, kind: 'hook' });
     } else {
       // It matches neither this version's hook nor the recorded one, which
       // includes the case where there is no manifest to check against. The
@@ -723,13 +1449,17 @@ export function planInit(options: InitOptions): InitResult {
       });
       return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
     }
-    adoptedFrom = { product: gateProduct, content: existingHook };
+    adoptedFrom = {
+      product: gateProduct,
+      content: existingHook,
+      mode: statSync(hookPath).mode & 0o777,
+    };
     actions.push({
       kind: 'write',
       path: relHook,
       detail: `adopt: replace ${gateProduct}'s own hook (restored by --revert)`,
     });
-    writes.push({ path: hookPath, content: HOOK, executable: true, kind: 'hook' });
+    writes.push({ path: hookPath, content: expectedHook, executable: true, kind: 'hook' });
   } else {
     const created = existingHook === undefined ? 'create' : 'replace an empty file';
     actions.push({
@@ -753,9 +1483,12 @@ export function planInit(options: InitOptions): InitResult {
               ? ''
               : ' (husky is not installed right now: its generated directory is empty or gone, and the next install restores it)'
           }`
+        : hooksDirMissing
+        ? `${created}: core.hooksPath points at ${path.relative(root, hooks.dir).split(path.sep).join('/')}, ` +
+          'which does not exist, so git has run no pre-commit hook in this repository until this hook is written'
         : created,
     });
-    writes.push({ path: hookPath, content: HOOK, executable: true, kind: 'hook' });
+    writes.push({ path: hookPath, content: expectedHook, executable: true, kind: 'hook' });
   }
 
   return finishPlan(options, root, policyPath, base, actions, writes, records, {
@@ -1014,6 +1747,41 @@ function refuseHook(
   };
 }
 
+/**
+ * Whether git tracks the manifest: it is in the index, or in HEAD, under any
+ * spelling of its case (the `:(icase)` pathspec), because a case-insensitive
+ * file system reads `.Guardrails/manifest.json` through the lower-case path.
+ * Fails closed: a git that cannot answer counts as tracked. The one HEAD that
+ * legitimately has nothing in it is an unborn one, a repository with no
+ * commits yet, recognised explicitly: HEAD names a branch and no ref by that
+ * name exists.
+ */
+function manifestTracked(root: string): boolean {
+  const pathspec = `:(icase)${MANIFEST_RELATIVE_PATH}`;
+  const inIndex = gitOutput(root, ['ls-files', '--', pathspec]);
+  if (inIndex === null || inIndex.length > 0) {
+    return true;
+  }
+  if (gitOutput(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) === null) {
+    const branch = gitOutput(root, ['symbolic-ref', '--quiet', 'HEAD']);
+    const unborn =
+      branch !== null &&
+      branch.length > 0 &&
+      gitOutput(root, ['for-each-ref', '--format=%(refname)', branch]) === '';
+    return !unborn;
+  }
+  // ls-tree takes no pathspec magic, so HEAD is compared with the empty tree,
+  // which lists every path HEAD has that matches the case-insensitive spec.
+  const emptyTree = gitOutput(root, ['hash-object', '-t', 'tree', '--stdin']);
+  if (emptyTree === null) {
+    return true;
+  }
+  const inHead = gitOutput(root, [
+    'diff', '--name-only', '--no-renames', '--no-ext-diff', emptyTree, 'HEAD', '--', pathspec,
+  ]);
+  return inHead === null || inHead.length > 0;
+}
+
 /** The conflict for a manifest path that resolves outside the repository. */
 function manifestOutsideConflict(): InitConflict {
   return {
@@ -1065,6 +1833,7 @@ export function applyInit(plan: InitResult, options: InitOptions): InitResult {
             path: plan.hookPath,
             content: plan.adoptedFrom.content,
             product: plan.adoptedFrom.product,
+            mode: plan.adoptedFrom.mode,
           },
   };
 
@@ -1235,6 +2004,56 @@ export function revertInit(options: InitOptions): RevertResult {
     conflicts.push(manifestOutsideConflict());
     return { ok: false, actions, conflicts, dryRun };
   }
+  // After containment, which answers first and more specifically for a
+  // link that points out of the checkout, and before anything else: the
+  // file read must be .guardrails/manifest.json
+  // itself, spelled exactly, under the real root. On a case-insensitive file
+  // system a committed .Guardrails/manifest.json is read through this path
+  // while git reports the lower-case spelling untracked, and a .guardrails
+  // that is a link to a tracked directory does the same; both would walk
+  // around the tracked check below.
+  let manifestPresent = true;
+  try {
+    lstatSync(manifestPath);
+  } catch {
+    manifestPresent = false;
+  }
+  if (manifestPresent) {
+    let atItsPath = false;
+    try {
+      atItsPath =
+        realpathSync.native(manifestPath) ===
+        path.join(realpathSync.native(root), '.guardrails', 'manifest.json');
+    } catch {
+      atItsPath = false;
+    }
+    if (!atItsPath) {
+      conflicts.push({
+        path: MANIFEST_RELATIVE_PATH,
+        reason: 'manifest-not-at-its-path',
+        guidance:
+          `${MANIFEST_RELATIVE_PATH} does not resolve to that exact path in this repository (a ` +
+          'different case, or a link), so it cannot be trusted to say what to delete or restore, ' +
+          'and nothing was written or removed.',
+      });
+      return { ok: false, actions, conflicts, dryRun };
+    }
+  }
+
+  // init writes the manifest and ignores .guardrails/, so a manifest git
+  // tracks came from a commit, and a commit can name any path in it, with any
+  // content to restore there. Nothing in such a file is acted on.
+  if (manifestTracked(root)) {
+    conflicts.push({
+      path: MANIFEST_RELATIVE_PATH,
+      reason: 'manifest-tracked',
+      guidance:
+        `${MANIFEST_RELATIVE_PATH} is committed to this repository, so it cannot be trusted to say ` +
+        'what to delete or restore, and nothing was written or removed.',
+    });
+    return { ok: false, actions, conflicts, dryRun };
+  }
+
   const raw = readIfExists(manifestPath);
   if (raw === undefined) {
     conflicts.push({
@@ -1270,9 +2089,26 @@ export function revertInit(options: InitOptions): RevertResult {
     return { ok: false, actions, conflicts, dryRun };
   }
 
-  const relative = (file: string): string => path.relative(root, file).split(path.sep).join('/');
+  // Through every link that exists before relativising: root is git's real
+  // path, and a recorded path can spell the same place another way (on macOS
+  // the temp directory is /var, a link to /private/var), which would
+  // otherwise print as a climb out of the repository and back in.
+  //
+  // The PARENT only, never the last component: a recorded entry that is
+  // itself a link is reported by its own name, which is what rmSync would
+  // remove, not by where it points.
+  const located = (file: string): string | null => {
+    const resolved = path.resolve(root, file);
+    const parent = resolveThroughLinks(path.dirname(resolved));
+    return parent === null ? null : path.join(parent, path.basename(resolved));
+  };
+  const relative = (file: string): string =>
+    path
+      .relative(root, located(file) ?? path.resolve(root, file))
+      .split(path.sep)
+      .join('/');
 
-  // The manifest is committed input, so every path it names is contained to
+  // The manifest is untrusted input, so every path it names is contained to
   // the repository before anything is written or deleted. A crafted manifest
   // could otherwise make revert delete a file anywhere on disk, or, through
   // adopted.path, write an executable one anywhere, and exit 0. Refused as a
@@ -1281,30 +2117,250 @@ export function revertInit(options: InitOptions): RevertResult {
   const escaping = [
     ...manifest.files.map((file) => file.path),
     ...(manifest.adopted === null ? [] : [manifest.adopted.path]),
-  ].filter((candidate) => !manifestPathInsideRepo(root, candidate));
+  ].flatMap((candidate): { candidate: string; linkOutside: boolean }[] => {
+    if (!manifestPathInsideRepo(root, candidate)) {
+      return [{ candidate, linkOutside: false }];
+    }
+    // manifestPathInsideRepo follows a final link, and rmSync removes the
+    // link itself. A link OUTSIDE the root that points at a file inside it
+    // passed, and revert removed the link. So where the entry itself sits
+    // must be inside the root as well.
+    const at = located(candidate);
+    return at !== null && !isWithin(realOrResolved(root), at)
+      ? [{ candidate, linkOutside: true }]
+      : [];
+  });
   if (escaping.length > 0) {
-    for (const candidate of escaping) {
+    for (const { candidate, linkOutside } of escaping) {
+      const where = linkOutside
+        ? 'sits outside this repository (a link there pointing into it)'
+        : 'resolves outside this repository';
       conflicts.push({
         path: relative(candidate),
         reason: 'manifest-path-outside-repository',
         guidance:
-          `${candidate} is recorded in ${MANIFEST_RELATIVE_PATH} but resolves outside this ` +
-          'repository, so nothing was written or removed. The manifest is a committed file, and ' +
-          'a path in it that points out of the repository is not one revert will act on. Repair ' +
-          'or delete the manifest by hand.',
+          `${candidate} is recorded in ${MANIFEST_RELATIVE_PATH} but ${where}, so nothing was ` +
+          'written or removed. The manifest is not tracked, so anyone who can write in this ' +
+          'checkout can edit it, and a path in it that leads out of the repository is not one ' +
+          'revert will act on. Repair or delete the manifest by hand.',
       });
     }
+    return { ok: false, actions, conflicts, dryRun };
+  }
+
+  // Containment to the root is not enough: the git directory is inside it,
+  // and a file there is git's own state (deleting .git/HEAD breaks the clone)
+  // or a hook git runs on the next commit. The one path under it init ever
+  // writes is its own hook, computed here the same way --hook computes it,
+  // so every other manifest path that resolves into the git directory, the
+  // common git directory or the hooks directory is refused, and adopted
+  // content goes back only to that computed hook path.
+  //
+  // Two computed paths count as init's own hook: the one --hook writes now,
+  // and pre-commit in the effective hooks directory, which is where --hook
+  // wrote before husky was declared since. A core.hooksPath changed since
+  // init is NOT covered: the hook init wrote is then in neither place, and
+  // its entry is refused as manifest-hook-path-not-hook.
+  const location = hookLocationFor(options.cwd, root);
+  const ownHooks = [...new Set([location.hookPath, location.executedHookPath])].flatMap(
+    (hookPath) => {
+      const real = resolveThroughLinks(hookPath);
+      return real === null ? [] : [{ hookPath, real, at: located(hookPath) }];
+    }
+  );
+  const realRoot = realOrResolved(root);
+  const gitDirs = [
+    gitOutput(options.cwd, ['rev-parse', '--git-dir']),
+    gitOutput(options.cwd, ['rev-parse', '--git-common-dir']),
+  ]
+    .filter((dir): dir is string => dir !== null)
+    .map((dir) => path.resolve(options.cwd, dir));
+  // root/.git itself as well: in a linked worktree or a submodule it is a
+  // FILE pointing at the git directory, not the git directory.
+  const guardedDirs = [...gitDirs, path.join(root, '.git')];
+  // A core.hooksPath of "." makes the hooks directory the root itself, and
+  // guarding it would refuse every path in the repository. The git
+  // directories stay guarded either way.
+  if (realOrResolved(location.hooks.dir) !== realRoot) {
+    guardedDirs.push(location.hooks.dir);
+  }
+  const guarded = guardedDirs.flatMap((dir) => {
+    const real = resolveThroughLinks(dir);
+    return real === null ? [path.resolve(dir)] : [path.resolve(dir), real];
+  });
+  const ownHookFor = (candidate: string): string | null => {
+    const real = resolveThroughLinks(path.resolve(root, candidate));
+    return real === null ? null : (ownHooks.find((own) => own.real === real)?.hookPath ?? null);
+  };
+  // Where an entry itself sits, with only its parent resolved. Judging the
+  // resolved target alone let a link under .git/hooks pointing into the
+  // working tree pass as a working-tree file, and rmSync then removed the
+  // LINK. So a non-hook entry is judged by both spellings: it is refused if
+  // either is an own-hook path or inside a guarded directory.
+  const atOwnHook = (candidate: string): boolean => {
+    const at = located(candidate);
+    return ownHookFor(candidate) !== null || (at !== null && ownHooks.some((own) => own.at === at));
+  };
+  // Why a refused hook entry cannot be the hook init wrote under a hooks
+  // directory that has changed since, or null when it could be. Only then is
+  // deleting it by hand offered: init writes a regular file named pre-commit,
+  // never a link, and never into another repository or git directory. A
+  // tracked file is not offered either, even a husky hook init wrote that was
+  // committed since: deleting a tracked file is not this guidance's call. A
+  // missing entry is left as could-be: there is nothing there to delete.
+  const realGitDirs = gitDirs.map(realOrResolved);
+  const notInitsHook = (candidate: string): string | null => {
+    const at = located(candidate);
+    let entry;
+    try {
+      entry = at === null ? undefined : lstatSync(at);
+    } catch {
+      entry = undefined;
+    }
+    if (at === null || entry === undefined) {
+      return null;
+    }
+    if (entry.isSymbolicLink()) {
+      return 'it is a link';
+    }
+    if (!entry.isFile() || path.basename(at) !== 'pre-commit') {
+      return 'init only writes a file named pre-commit';
+    }
+    if (!realGitDirs.some((dir) => isWithin(dir, at))) {
+      for (let dir = path.dirname(at); dir !== realRoot && isWithin(realRoot, dir); dir = path.dirname(dir)) {
+        if (path.basename(dir).toLowerCase() === '.git' || existsSync(path.join(dir, '.git'))) {
+          return 'it is inside another repository or git directory';
+        }
+      }
+    }
+    const listed = gitOutput(realRoot, ['ls-files', '--', `:(literal)${path.relative(realRoot, at)}`]);
+    return listed === null || listed.length > 0 ? 'git tracks it' : null;
+  };
+  for (const file of manifest.files) {
+    // A hook entry by both spellings as well: it must resolve to an own hook
+    // AND sit where that hook sits. Judged by the target alone, another link
+    // in the hooks directory pointing at the hook passed, and revert removed
+    // that link, said it was done, and left the hook in place.
+    const at = located(file.path);
+    const real = resolveThroughLinks(path.resolve(root, file.path));
+    if (
+      file.kind === 'hook' &&
+      at !== null &&
+      ownHooks.some((own) => own.at === at && own.real === real)
+    ) {
+      continue;
+    }
+    if (file.kind !== 'hook' && atOwnHook(file.path)) {
+      conflicts.push({
+        path: relative(path.resolve(root, file.path)),
+        reason: 'manifest-entry-at-hook-path',
+        guidance:
+          `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} as a ${file.kind} file, but it is ` +
+          "the path of init's own hook, so nothing was written or removed. Repair or delete the " +
+          'manifest by hand.',
+      });
+      continue;
+    }
+    if (file.kind === 'hook') {
+      const notInits = notInitsHook(file.path);
+      const keepAdopted =
+        manifest.adopted === null
+          ? ''
+          : `The manifest holds the only copy of ${manifest.adopted.product}'s own hook that ` +
+            'init adopted. ';
+      const copyFirst = 'copy that hook out of adopted.content first, then repair or delete the manifest.';
+      conflicts.push({
+        path: relative(path.resolve(root, file.path)),
+        reason: 'manifest-hook-path-not-hook',
+        guidance:
+          `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} as the hook, but it is not a hook ` +
+          `path init computes for this repository (that is ${relative(location.hookPath)} now), ` +
+          'so nothing was written or removed. ' +
+          (notInits !== null
+            ? `It does not name a hook init could have written (${notInits}), so leave ` +
+              `${file.path} alone. ` +
+              (manifest.adopted === null
+                ? `Repair or delete the manifest by hand (${POLICY_FILE_NAME} is left behind for ` +
+                  'you to remove too).'
+                : `${keepAdopted}So ${copyFirst}`)
+            : 'core.hooksPath, or the husky setup, may have changed since init. ' +
+              (manifest.adopted === null
+                ? 'If so, there are two ways out: set it back to where init wrote the hook and ' +
+                  `re-run --revert, or check that ${file.path} is the hook init wrote and delete it ` +
+                  `and ${MANIFEST_RELATIVE_PATH} by hand (${POLICY_FILE_NAME} is left behind for ` +
+                  'you to remove too). Otherwise repair or delete the manifest by hand.'
+                : 'If so, set it back to where init wrote the hook and re-run --revert, which ' +
+                  `restores that hook. ${keepAdopted}If you cannot, ${copyFirst}`)),
+      });
+      continue;
+    }
+    if (
+      real === null ||
+      at === null ||
+      guarded.some((dir) => isWithin(dir, real) || isWithin(dir, at))
+    ) {
+      conflicts.push({
+        path: relative(path.resolve(root, file.path)),
+        reason: 'manifest-path-in-git-directory',
+        guidance:
+          `${file.path} is recorded in ${MANIFEST_RELATIVE_PATH} but sits or resolves inside the git ` +
+          'directory or the hooks directory, and it is not the hook init writes, so nothing was ' +
+          'written or removed. Repair or delete the manifest by hand.',
+      });
+    }
+  }
+  const restoreTo = manifest.adopted === null ? null : ownHookFor(manifest.adopted.path);
+  if (manifest.adopted !== null && restoreTo === null) {
+    conflicts.push({
+      path: relative(path.resolve(root, manifest.adopted.path)),
+      reason: 'manifest-adopted-path-not-hook',
+      guidance:
+        `adopted.path in ${MANIFEST_RELATIVE_PATH} is ${manifest.adopted.path}, which is not the ` +
+        `hook init writes in this repository (${relative(location.hookPath)}), so nothing was ` +
+        'written or removed. Adopted content is only ever restored to that hook, and the ' +
+        'manifest holds the only copy of it. If core.hooksPath or the husky setup changed since ' +
+        'init, set it back to where init wrote the hook and re-run --revert, which restores it. ' +
+        'If you cannot, copy that hook out of adopted.content first, then repair or delete the ' +
+        'manifest.',
+    });
+  }
+  if (conflicts.length > 0) {
     return { ok: false, actions, conflicts, dryRun };
   }
 
   // Classify first, act second. Deciding as it goes is what let the old
   // version remove the policy file before discovering it could not remove
   // the hook.
-  type State = 'gone' | 'match' | 'changed';
+  //
+  // A recorded hook without the marker init writes into every hook is
+  // 'foreign': not init's, whatever its digest, so a manifest that knows the
+  // digest of somebody's own hook cannot get it deleted, with or without
+  // --force.
+  type State = 'gone' | 'match' | 'changed' | 'foreign' | 'occupied';
+  //
+  // Every recorded path is read, removed and tested against the repository
+  // root, the same root every check above resolved it against, never against
+  // the directory revert happened to be run from.
+  const atRoot = (file: ManifestFile): string => path.resolve(root, file.path);
+  const entryStat = (target: string) => {
+    try {
+      return lstatSync(target);
+    } catch {
+      return undefined;
+    }
+  };
   const planned = manifest.files.map((file) => {
-    const current = readIfExists(file.path);
+    const target = atRoot(file);
+    const entry = file.kind === 'hook' ? entryStat(target) : undefined;
+    const current = entry?.isDirectory() ? undefined : readIfExists(target);
     const state: State =
-      current === undefined ? 'gone' : sha256(current) === file.sha256 ? 'match' : 'changed';
+      current === undefined
+        ? (entry === undefined ? 'gone' : 'occupied')
+        : file.kind === 'hook' && !current.includes(MANAGED_HOOK_MARKER)
+          ? 'foreign'
+          : sha256(current) === file.sha256
+            ? 'match'
+            : 'changed';
     return { file, state };
   });
 
@@ -1313,7 +2369,7 @@ export function revertInit(options: InitOptions): RevertResult {
   );
 
   if (blockedHook !== undefined && !force) {
-    const rel = relative(blockedHook.file.path);
+    const rel = relative(atRoot(blockedHook.file));
     conflicts.push({
       path: rel,
       reason: 'changed-since-init',
@@ -1326,7 +2382,7 @@ export function revertInit(options: InitOptions): RevertResult {
     for (const entry of planned) {
       actions.push({
         kind: 'skip',
-        path: relative(entry.file.path),
+        path: relative(atRoot(entry.file)),
         detail: entry.state === 'changed' ? 'changed since init, left alone' : 'left alone',
       });
     }
@@ -1334,11 +2390,34 @@ export function revertInit(options: InitOptions): RevertResult {
   }
 
   const remaining: ManifestFile[] = [];
+  // What this run removes, so a dry run can tell whether the manifest's
+  // directory would be empty: with core.hooksPath at .guardrails, the hook
+  // shares it with the manifest.
+  const removedPaths = new Set<string>();
 
   for (const { file, state } of planned) {
-    const rel = relative(file.path);
+    const rel = relative(atRoot(file));
     if (state === 'gone') {
       actions.push({ kind: 'skip', path: rel, detail: 'already gone' });
+      continue;
+    }
+    // Something without the marker is at the recorded hook path: another
+    // tool wrote its own hook there since init (lefthook, the pre-commit
+    // framework). It is not ours, so it is left alone, with or without
+    // --force, and nothing is restored over it; the rest of the revert goes
+    // on. The entry is carried forward below while an adopted hook waits
+    // to be restored, so a re-run after the file is moved aside reads it as
+    // gone and restores.
+    if (state === 'foreign') {
+      actions.push({
+        kind: 'skip',
+        path: rel,
+        detail: 'not a hook conductor wrote (no managed marker), left alone',
+      });
+      continue;
+    }
+    if (state === 'occupied') {
+      actions.push({ kind: 'skip', path: rel, detail: 'not a readable hook file, left alone' });
       continue;
     }
     if (state === 'changed' && !force) {
@@ -1352,8 +2431,9 @@ export function revertInit(options: InitOptions): RevertResult {
       continue;
     }
     if (!dryRun) {
-      rmSync(file.path, { force: true });
+      rmSync(atRoot(file), { force: true });
     }
+    removedPaths.add(located(file.path) ?? atRoot(file));
     actions.push({
       kind: 'remove',
       path: rel,
@@ -1385,23 +2465,111 @@ export function revertInit(options: InitOptions): RevertResult {
       // the blocked-hook check far above, so by here a 'changed' state means
       // --force is on.
       dryRun
-        ? entry.state === 'gone' || entry.state === 'match' || force
-        : !existsSync(entry.file.path)
+        ? entry.state === 'gone' || entry.state === 'match' || (entry.state === 'changed' && force)
+        : !existsSync(atRoot(entry.file))
     );
 
+  // And only into an empty place: whatever is at the hook path at this
+  // moment is never written over, with or without --force. A dry run asks
+  // the plan, since it removed nothing: the place is empty if nothing is
+  // there now, or what is there is a recorded entry slated for removal.
   let adopted = manifest.adopted;
-  if (adopted !== null && umbrellaHookGone) {
-    if (!dryRun) {
-      mkdirSync(path.dirname(adopted.path), { recursive: true });
-      writeFileSync(adopted.path, adopted.content, 'utf8');
-      chmodSync(adopted.path, 0o755);
+  const blockingEntry = recordedHooks.find(
+    (entry) => entry.state === 'foreign' || entry.state === 'occupied'
+  );
+  if (adopted !== null && restoreTo !== null && umbrellaHookGone) {
+    const occupied = (): boolean => {
+      if (entryStat(restoreTo) === undefined) {
+        return false;
+      }
+      if (!dryRun) {
+        return true;
+      }
+      // By where the entry sits, not where it resolves: removing a link
+      // elsewhere that points at the restore target frees nothing there.
+      const restoreAt = located(restoreTo);
+      return !planned.some(
+        (entry) =>
+          restoreAt !== null &&
+          located(entry.file.path) === restoreAt &&
+          (entry.state === 'match' || (entry.state === 'changed' && force))
+      );
+    };
+    if (occupied()) {
+      const rel = relative(restoreTo);
+      conflicts.push({
+        path: rel,
+        reason: 'adopted-restore-blocked',
+        guidance:
+          `Something is at ${rel}, so ${adopted.product}'s own hook was not restored over it. Its ` +
+          `content stays in ${MANIFEST_RELATIVE_PATH}; move ${rel} aside and re-run.`,
+      });
+    } else {
+      // To the computed hook path, never to the path the manifest spells:
+      // the check above proved the two resolve to the same file, and this
+      // keeps the write from depending on that check staying where it is.
+      if (!dryRun) {
+        mkdirSync(path.dirname(restoreTo), { recursive: true });
+        // Exclusive create, and the mode set through the descriptor just
+        // opened, so neither step can land on something put at the path
+        // in between. writeFileSync on the descriptor loops over short
+        // writes. A failure after the create removes the file this call
+        // created, so a failed restore leaves no empty executable hook.
+        //
+        // The mode init recorded, so a 0775 hook keeps group write, made
+        // executable as it always was and never world-writable (the manifest
+        // is untrusted input). A manifest from before init recorded a mode,
+        // or one recording something else, restores 0755 as it always did.
+        const recorded = adopted.mode;
+        const mode =
+          typeof recorded === 'number' && Number.isInteger(recorded) && recorded >= 0 && recorded <= 0o777
+            ? (recorded | 0o755) & ~0o002
+            : 0o755;
+        const fd = openSync(restoreTo, 'wx', mode);
+        try {
+          fchmodSync(fd, mode);
+          writeFileSync(fd, adopted.content, 'utf8');
+        } catch (error) {
+          closeSync(fd);
+          unlinkSync(restoreTo);
+          throw error;
+        }
+        closeSync(fd);
+      }
+      removedPaths.delete(located(restoreTo) ?? restoreTo);
+      actions.push({
+        kind: 'restore',
+        path: relative(restoreTo),
+        detail: `restored ${adopted.product}'s own hook`,
+      });
+      adopted = null;
     }
-    actions.push({
-      kind: 'restore',
-      path: relative(adopted.path),
-      detail: `restored ${adopted.product}'s own hook`,
+  } else if (adopted !== null && blockingEntry !== undefined) {
+    const rel = relative(atRoot(blockingEntry.file));
+    const obstruction = blockingEntry.state === 'foreign'
+      ? `${rel} holds a hook conductor did not write`
+      : `Something is at ${rel}`;
+    conflicts.push({
+      path: rel,
+      reason: 'adopted-restore-blocked',
+      guidance:
+        `${obstruction}, so ${adopted.product}'s own hook was not ` +
+        `restored over it. Its content stays in ${MANIFEST_RELATIVE_PATH}; move ${rel} aside and re-run.`,
     });
-    adopted = null;
+  }
+
+  // A restore that did not happen keeps every recorded hook entry with the
+  // adopted content. Without them the kept manifest has no hook to find
+  // gone on a re-run, so moving the blocking file aside and re-running would
+  // restore nothing and say nothing, and the original hook would live only
+  // inside the manifest. An entry already kept (changed, no --force) is not
+  // added twice.
+  if (adopted !== null) {
+    for (const entry of planned) {
+      if (entry.file.kind === 'hook' && !remaining.includes(entry.file)) {
+        remaining.push(entry.file);
+      }
+    }
   }
 
   if (remaining.length === 0 && adopted === null) {
@@ -1411,9 +2579,10 @@ export function revertInit(options: InitOptions): RevertResult {
     actions.push({ kind: 'remove', path: MANIFEST_RELATIVE_PATH, detail: 'removed' });
     const manifestDir = path.dirname(MANIFEST_RELATIVE_PATH);
     const dirWouldBeEmpty = (): boolean =>
-      readdirSync(path.dirname(manifestPath)).every(
-        (entry) => path.join(path.dirname(manifestPath), entry) === manifestPath
-      );
+      readdirSync(path.dirname(manifestPath)).every((entry) => {
+        const inside = path.join(path.dirname(manifestPath), entry);
+        return inside === manifestPath || removedPaths.has(located(inside) ?? inside);
+      });
     if (dryRun) {
       // A dry run cannot rmdir to find out whether the directory would be
       // empty, so it looks: with the manifest gone, is anything else left?
@@ -1531,6 +2700,24 @@ export function renderInitHuman(result: InitResult): string {
   }
   // One line per external gate init enabled from this machine's PATH (N6).
   lines.push(...(result.notes ?? []));
+  // Issue 215: which program the hook runs, so a reader knows whether a
+  // commit still depends on the PATH of the shell that makes it.
+  if (result.hookRuntime?.recorded === true) {
+    lines.push(
+      `The hook runs ${result.hookRuntime.entry} with the node at ${result.hookRuntime.node}, recorded on this ` +
+        'machine, so it does not depend on PATH; re-run "conductor init --hook" after moving either.'
+    );
+    if (result.hookRuntime.commandDir !== null) {
+      lines.push(
+        `A gate not found on PATH is looked for last in ${result.hookRuntime.commandDir}, the directory of the ` +
+          'conductor command that ran this init.'
+      );
+    }
+  } else if (result.hookRuntime?.recorded === false) {
+    lines.push(
+      `The hook finds conductor through node_modules/.bin and PATH, because the runtime was not recorded: ${result.hookRuntime.reason}.`
+    );
+  }
   if (result.hookRequested) {
     // Two different answers, and saying only the second one is wrong about
     // the hook this command just wrote. The pre-commit hook runs `conductor

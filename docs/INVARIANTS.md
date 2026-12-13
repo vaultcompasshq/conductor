@@ -679,7 +679,9 @@ A guardrail that switches itself off when the tool is missing is a
 guardrail an attacker turns off by making the tool missing. The hook says
 two different things depending on whether git was available to locate
 `node_modules/.bin`, because "git is not on this hook's PATH" and
-"conductor is not installed" send a reader to two different fixes.
+"conductor is not installed" send a reader to two different fixes, and a
+third when the runtime init recorded is gone, naming that path (issue 215).
+Each is one sentence, the hook's last line, ending in the fix.
 
 The coverage here is uneven and worth stating precisely, because the two
 halves are pinned differently. That the commit is REFUSED is pinned by
@@ -3248,6 +3250,9 @@ statuses: conductor itself could not start, nothing was checked, no gate is
 at fault, put node on the PATH of the shell that runs git or run
 `conductor init --revert`. The status is still passed through and the
 commit is still blocked. Every other non-zero status keeps the exit 2 line.
+Since issue 215 that line is one sentence, still last, and its fix is to
+re-run `conductor init --hook` from a shell where conductor runs, so the
+hook records that node (below), or `conductor init --revert`.
 The "command not found" branch above it is unchanged: it fires when no
 `conductor` is on PATH at all. Pinned by tests/init.test.ts ("says conductor itself could not start on exit %d, and never that a gate could not run",
 "keeps the gate-could-not-run line for exit 2 and for any other non-zero status",
@@ -3257,6 +3262,77 @@ A hook an older init wrote keeps running as it was written, with the old
 line; re-running `conductor init --hook` replaces it when it is byte for
 byte what the manifest recorded, and `--revert` removes it either way (the
 digest ladder under "Re-running init over a hook conductor itself wrote").
+
+THE HOOK CAN RUN THE RUNTIME INIT RECORDED, WHERE IT MAY RECORD ONE (issue
+215). The CLI hands planInit the node running it and the CLI module itself
+(`process.execPath` and the realpath of the module's own file, never
+`process.argv[1]`, src/cli.ts#buildProgram), never anything read from the
+repository. `recordRuntime` (src/init.ts#recordRuntime) resolves the hook
+file, the node, the entry and the install's `node_modules/.bin` through
+every symbolic link (src/init.ts#resolveThroughLinks), and the resolved
+path is the one checked and the one recorded. It records only when the
+resolved hook file is under the git common directory, which git never
+tracks, and only a resolved path outside the working tree or inside its
+`node_modules`, given as an absolute path with no control character; a
+husky tracked hook, a working-tree `core.hooksPath`, or a `.git/hooks` or
+hook file linked into the working tree records nothing and says why. So does
+a hook under a git directory that sits in the working tree under a name
+other than `.git` (a bare repository used through `GIT_DIR`), since git
+refuses to track a path only when it has a `.git` segment, and a hook file
+with more than one hard link, since the write reaches every name. Every
+path used for these decisions is canonicalised with `realpathSync.native`,
+which returns the file system's own case, so a case-variant spelling on a
+case-insensitive file system cannot read as outside the working tree.
+Containment is a real parent segment, never a string prefix
+(src/init.ts#isWithin), so a `..name` entry is inside. `renderHook`
+(src/init.ts#renderHook) writes each path as one single-quoted shell word.
+
+What the hook runs, first match wins: the checkout's own
+`node_modules/.bin/conductor`, as in 1.0.0; the recorded pair when both
+exist; `conductor` on `PATH`. `PATH` is the checkout's `node_modules/.bin`
+(or the recorded install's when the checkout has none), then the `PATH` the
+hook was given, then the recorded node's directory, never added when it is
+empty or holds a `:`, then last the directory of the conductor command that
+ran init (issue 229), only when it is a directory and holds no `:`; an
+empty `PATH` gets no leading separator. That directory is recorded by
+src/init.ts#recordRuntime only when the command resolves to the recorded
+entry and is in another directory, is outside every git working tree
+(asked of git from the directory itself; anything but "not a git
+repository" records nothing) and is not the recorded `bin`, and when it and
+every ancestor are owned by the current user or root, it is never
+world-writable, an ancestor is writable by others only with the sticky bit,
+and group write is accepted only on darwin for gid 0 or gid 80
+(src/init.ts#commandDirTrusted), so a repository's tracked content does not
+choose what is in it, and neither does another local user as far as owner
+and mode bits say. Access control lists are not read: a directory its owner
+or root has opened to another account through one still passes. Appended last, it shadows
+nothing of the same name found earlier; a gate with two candidate names
+(intent-guard, intent-guard-check) is looked up name by name across all of
+`PATH`, so its first name here wins over its second name found earlier. A recorded node that is gone or not executable,
+or a recorded entry that is gone, is named on stderr and the hook falls
+back to `PATH`; with nothing there either it exits 1 with one last line
+naming that path and the fix. `init --hook` from a linked worktree with no
+`core.hooksPath` is refused as `linked-worktree` (src/init.ts#planInit),
+because git runs the common directory's hooks, which lie outside that
+worktree; one with a `core.hooksPath` inside it is written to as usual. The hook an installed one is compared against, for "already
+installed", is the one this run would write. An installed hook that is
+this version's text for the values on its own four recorded lines
+(src/init.ts#isCurrentConductorHook), or byte for byte a released body
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's and 1.1.0's) once the values on
+its recorded lines are emptied (src/init.ts#previousConductorHookSha256),
+is updated even with no manifest, so a moved node after a `git clean` is not an edit. Pinned by
+tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
+tests/init.test.ts (describe block "the last line of a hook that could not find conductor (issue 215)"),
+tests/init.test.ts (describe block "re-init over the hook body 1.0.0 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.1.0 actually shipped"),
+tests/init.test.ts (describe block "init --hook from a linked worktree")
+and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
+
+A `core.hooksPath` naming a directory that does not exist is said out loud
+by init: in the hooks-path-outside-repository guidance, and in the write
+detail for one inside the repository, which init then creates. Pinned by
+tests/init.test.ts ("says an outside hooks directory does not exist, so git runs no pre-commit hook here at all")
+and tests/init.test.ts ("says a configured hooks directory inside the repository did not exist until init created it").
 
 No message mentions a bypass flag, in any branch. Every gate already
 has a recorded, reviewable, scoped escape: an allow entry, an ignore path,
@@ -3732,7 +3808,7 @@ tests/init.test.ts ("cleans up on a second revert with --force").
 
 ## The manifest is untrusted input: every path it names is contained to the repository
 
-`.guardrails/manifest.json` is committed to the repository, so a person
+`.guardrails/manifest.json` can be committed to the repository, so a person
 who can land a commit can put any path in it. It is untrusted input, and
 both revert and apply treat it that way: every `files[].path` and the
 `adopted.path` is contained to the repository before anything is written
@@ -3784,12 +3860,135 @@ with no symlink anywhere, tests/init.test.ts ("still reverts an ordinary in-repo
 non-symlink escape tests red, and reverting the component scan to the
 `existsSync` ancestor walk turns the symlink tests red.
 
+CONTAINMENT TO THE ROOT IS NOT ENOUGH, because the git directory is inside
+the root. A manifest naming `.git/HEAD` with its known digest made revert
+delete it without `--force`, and one with a hook entry that does not exist
+and `adopted.path` at a `.git/hooks` name made revert write that content as
+an executable hook, which git then ran on the next commit. So revert
+(src/init.ts#revertInit) checks more before acting on anything, and refuses
+the whole operation on any of these:
+
+- The manifest it reads must resolve, through `realpathSync.native`, to
+  exactly `.guardrails/manifest.json` under the real root
+  (`manifest-not-at-its-path`). On a case-insensitive file system a
+  committed `.Guardrails/manifest.json` is otherwise read through the
+  lower-case path, and a `.guardrails` link to a tracked directory likewise.
+- A manifest git tracks, in the index or in HEAD under a case-insensitive
+  pathspec, is refused as `manifest-tracked` (src/init.ts#manifestTracked):
+  init ignores `.guardrails/`, so a tracked one came from a commit. A git
+  that cannot answer counts as tracked; the one HEAD with nothing in it is
+  an unborn branch, recognised explicitly.
+- A `kind: hook` entry, and `adopted.path`, must resolve to one of the two
+  paths init computes for its own hook (src/init.ts#hookLocationFor, the
+  function that decides where `--hook` writes, honouring `core.hooksPath`
+  and husky): the hook path `--hook` writes now, or `pre-commit` in the
+  hooks directory git runs, which is where `--hook` wrote before husky was
+  declared (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`).
+  A hook entry is judged by both spellings: it must resolve to an own hook
+  AND sit where that own hook sits, its parent resolved. Judged by the
+  target alone, another link in the hooks directory pointing at the hook
+  passed, and revert removed that link and left the hook installed. Pinned
+  by tests/init.test.ts ("refuses a hook entry that is another link in the hooks directory to the own hook, and removes nothing")
+  and, for a hooks-directory pre-commit that is itself a link init wrote
+  through, tests/init.test.ts ("still reverts an adopted hook whose hooks-directory pre-commit is a link init wrote through").
+  The refusal's guidance offers deleting the recorded file by hand only
+  when it could be a hook init wrote under a hooks path changed since: a
+  regular, untracked file named `pre-commit`, not a link and not inside
+  another repository or git directory. Otherwise it says the entry does
+  not name such a hook, to leave the file alone, and to repair or delete
+  the manifest. Pinned by tests/init.test.ts ("refuses a hook entry that is another link in the hooks directory to the own hook, and removes nothing"),
+  tests/init.test.ts ("refuses a hook entry naming a tracked githooks/pre-commit that carries the marker, even with --force")
+  and tests/init.test.ts ("refuses a hook entry naming a nested repository's .git/hooks/pre-commit that carries the marker, even with --force"),
+  which assert the guidance never tells the user to delete the named file. With an adopted hook recorded, both refusals lead
+  with setting the hooks path back and re-running, and say to copy the
+  hook out of `adopted.content` before any mention of deleting the
+  manifest, pinned by tests/init.test.ts ("leads both adopted-hook refusals with setting the hooks path back, and never says delete the manifest before adopted.content").
+- An entry that is not a `kind: hook` entry and resolves to one of those
+  two own-hook paths is refused as `manifest-entry-at-hook-path`: only a
+  hook entry, under the marker rule below, may remove a hook. This matters
+  where the hooks directory is not guarded, as with husky 9's
+  `.husky/pre-commit` or a `core.hooksPath` of `.`.
+- Any other entry that sits or resolves inside the git directory, the
+  common git directory, the hooks directory (unless that is the root
+  itself, from a `core.hooksPath` of `.`) or a root `.git` file is refused
+  as `manifest-path-in-git-directory`. Both spellings are judged: the
+  resolved target, and the entry's own location with only its parent
+  resolved. Judging the target alone let a link in `.git/hooks` that points
+  at a working-tree script pass as a working-tree file, and revert then
+  removed the link. Non-hook entries are tested against the own-hook paths
+  the same two ways. Reported paths name an entry by where it sits, with its parent directory
+  resolved.
+
+Then two rules while acting. A recorded hook is removed only when it
+carries the marker init writes into every hook. One without it is a hook
+another tool wrote there since (lefthook, the pre-commit framework): it is
+left alone and reported as a skip, with or without `--force`, nothing is
+restored over it, and the rest of the revert goes on, so knowing the digest
+of somebody's own hook is not enough to delete it and a user whose hook was
+replaced is not stranded. And adopted content is written only to the
+computed hook path, never to the path the manifest spells, and only when
+nothing is at that path at that moment; otherwise revert reports
+`adopted-restore-blocked` and keeps the manifest with the adopted content
+AND every recorded `kind: hook` entry, which is what lets a re-run, once the
+blocking file or directory is moved aside, find the hook gone and restore.
+The directory case is pinned by tests/init.test.ts ("reports a directory blocking adopted hook restoration in dry-run and real revert, then restores on retry").
+The restored hook gets the permission bits init recorded in `adopted.mode`,
+made executable and never world-writable, so a 0775 hook made under umask
+0002 keeps group write; a manifest with no `adopted.mode`, written before
+init recorded it, restores 0755 as before. Pinned by tests/init.test.ts ("restores an adopted hook with the mode it had, group write included")
+and tests/init.test.ts ("restores an adopted hook as 0755 from a manifest that records no mode").
+Without the entries the kept manifest had no hook to find gone, and the re-run restored
+nothing and said nothing. Pinned by
+tests/init.test.ts ("keeps the hook entry, and restores the adopted hook once the blocking file is moved aside")
+and tests/init.test.ts ("reports blocked again and changes nothing on a re-run before the file is moved"). Recorded paths are resolved against the
+repository root, not the directory revert was run from.
+
+NOT CLOSED: an UNTRACKED forged manifest, one placed in `.guardrails/` by
+something other than a commit, can still have its adopted content written
+as the executable hook when the own-hook path is empty, as it is in a fresh
+`.git/hooks` or in `.husky/_` after a clean. Its hook entry names the own
+hook path, which reads as gone, and its `adopted.path` names the same path.
+Every check above passes, because such a manifest is indistinguishable from
+the one a real `init --hook --adopt` leaves after the hook was deleted by
+hand. The same holds when the installed conductor hook is there: an
+untracked forged manifest that records it with its matching digest has it
+removed and the adopted content restored in its place, which is exactly
+what a legitimate `--adopt` revert does. Whoever can write the untracked
+manifest can already write the hook itself. Closing it would need an
+authenticated manifest, one revert can tell init wrote; nothing here does
+that. The commit route, the one a clone
+delivers, is closed by the tracked and exact-path checks.
+
+Pinned by
+tests/init.test.ts ("refuses a committed manifest outright, and writes no hook"),
+tests/init.test.ts ("refuses a manifest that is only in HEAD, untracked in the index"),
+tests/init.test.ts ("refuses an untracked manifest whose adopted.path is another hook in .git/hooks"),
+tests/init.test.ts ("refuses a files entry at .git/HEAD whose digest matches, and HEAD survives"),
+tests/init.test.ts ("refuses a hook entry at a missing path outside the git directory, and writes nothing"),
+tests/init.test.ts ("never deletes or overwrites a hook without the managed marker, even when its digest is recorded"),
+tests/init.test.ts ("refuses a files entry at the .git file of a linked worktree, and the file survives"),
+tests/init.test.ts ("refuses a policy entry at the hook path when core.hooksPath is the root, and removes nothing"),
+tests/init.test.ts ("refuses a policy entry at the husky tracked hook, and removes nothing"),
+tests/init.test.ts ("leaves a hook another tool wrote over the one init wrote, and reverts the rest"),
+and, for legitimate reverts that must keep working,
+tests/init.test.ts ("still removes the recorded hook after husky is declared in package.json since init"),
+tests/init.test.ts ("still reverts with core.hooksPath set to the repository root") and
+tests/init.test.ts ("still adopts a gate hook with --hook and restores it on revert").
+The case-variant manifest is pinned by a test that runs only where the
+temporary file system folds case and is skipped, saying so in its title,
+where it does not.
+
 THE MANIFEST'S OWN PATH IS CONTAINED TOO, on init and on revert, before
 anything is written: a symlinked `.guardrails` directory or `manifest.json`
 pointing out of the checkout is the `manifest-path-outside-repository`
 conflict, and the manifest is written without following a link at its own
-path (`applyInit`, `revertInit` and `writeManifestFile` in src/init.ts). A
-link that stays inside the repository still works. Pinned by
+path (`applyInit`, `revertInit` and `writeManifestFile` in src/init.ts). On
+init a link that stays inside the repository still works; revert refuses
+it as `manifest-not-at-its-path`, since what it reads is then not
+`.guardrails/manifest.json` itself (pinned by a test in tests/init.test.ts
+that is skipped, saying so in its title, where symbolic links cannot be
+made). A link pointing out of the checkout gets the containment answer on
+revert too, which runs first. Pinned by
 tests/init.test.ts ("refuses a symlinked manifest file, writes nothing, and
 leaves the target alone"), tests/init.test.ts ("refuses a symlinked
 .guardrails directory, and creates nothing behind it") and
@@ -6474,6 +6673,65 @@ notification for a gate that could not run" and "says so in the SARIF log with t
 words of the verdict, as a notification and never a result" in
 tests/intent-run.test.ts.
 
+A DEP-GUARD OR VAULT-GUARD RUN THAT SCANNED NOTHING is in `gateCheckedNothing`
+too, through `GateOutcome.nothingScanned`. Before, `run --staged` with nothing
+staged printed the one-line clean summary and the token `pass`, the same as a
+run that scanned a staged change. `nothingScanned`
+(src/gate-runner.ts#nothingScanned) is called on the clean branch of `runGate`
+only, after the findings and the exit code are fixed, and returns a reason
+from a closed set of two (src/gate-runner.ts#NothingScannedReason) with a
+`conductor/nothing-scanned` diagnostic (src/rule-ids.ts#NOTHING_SCANNED), or
+null. It states two facts and no more. `staged-set-empty`: the run was
+`--staged`, the gate was handed `--staged`, and git reports no staged change
+(src/gate-runner.ts#stagedSetEmpty, which is null when git cannot say, and
+null is reported as nothing at all). `zero-files-reported`: vault-guard's
+own output says it scanned 0 files, staged or not. vault-guard's count
+outranks the index, so a count above 0 is never called nothing; dep-guard
+gives no count, so it is marked only on an empty staged set, and only when
+its output carries no `run.deny`. dep-guard judges its deny list against
+every declared dependency on every run, an empty staged set included, and
+prints `run.deny` only when a non-empty list applied, so with a list in
+force the gate checked something and is never called nothing. A gate that
+blocked or reported a finding is never marked, and the blocked reading is the
+product profile's, handed in, not an exit code compared here. Only those two
+products: the intent gate and the two external tools have their own
+checked-nothing states, above. The report then says it on every surface
+from that one field: the gate's section prints the diagnostic; the head
+block ends with a fixed line per reason with the number of gates
+(src/output-text.ts#nothingScannedLines, placed by
+src/output-text.ts#renderText, see the head block below); the gate line
+ends `, checked nothing`;
+the verdict sentence names the gate; the job log line says `ok, nothing
+scanned`; and the SARIF log carries the diagnostic as a notification with the
+reason in its details, never as a result. The token is `nothing-checked`
+when every gate that ran checked nothing and `pass` otherwise, by the shared
+predicate. No exit code changes, no finding is added, and the diagnostic's
+class is `diagnostic`, which never counts toward the exit code. Whether
+anything is staged is asked with `--ignore-submodules=none`, so a staged
+submodule bump counts whatever a committed `.gitmodules` says, and of the
+index git is pointed at, `GIT_INDEX_FILE` included. On a run where every
+gate that ran was handed an empty staged set and nothing else is to be
+said, a report without `--verbose` is one line
+(src/output-text.ts#nothingStagedOnly); `--verbose` and the `--text-report`
+copy (`fullWhenNothingStaged`) are the full report, and the token is
+`nothing-checked` either way. Pinned by "marks both gates on a --staged
+run with nothing staged, and leaves the exit code at 0", "marks neither
+gate when something is staged and vault-guard scanned it", "never calls a
+run nothing when vault-guard's own count is above 0, even with nothing
+staged", "never calls dep-guard nothing when its deny list applied, even
+with nothing staged", "never marks a gate that blocked or found something,
+whatever is staged", "says nothing when git cannot say what is staged",
+"exits 0 either way: the note is words only", "prints the full report
+under --verbose, and says why on the last line of the head block", "keeps
+the token pass when another gate did scan something, and names the one
+that did not", "carries the note in the SARIF log as a notification with
+its reason, never as a result", "registers the note as a diagnostic, and
+the run exits as if it were not there", "counts a staged submodule bump,
+even when a committed .gitmodules says ignore = all", "reads the index the
+commit is made from, a temporary one included, as git commit -a hands a
+hook" and "gives the full report with the nothing-checked token under
+--verbose and in --text-report" in tests/nothing-scanned.test.ts.
+
 A DIRECTLY SPAWNED INTENT GATE THAT CHECKED NOTHING IS REPORTED LIKE THE
 PULL-REQUEST SKIP (issue 103). intent-guard 1.10.4 keeps JSON status `ok`
 with require-frozen off and no contract and adds a top-level `skipReason`.
@@ -6602,9 +6860,11 @@ which rule each line is under is written here.
 THE HEAD BLOCK IS READ BY POSITION. Every full text report starts with the
 version line, the verdict-token line, the run-level fixed lines, one line
 per gate, then the named findings, then, on a run that read its rules from a
-trust base, one pointer line, contiguous and in that order
-(src/output-text.ts#headerLines, and src/output-text.ts#renderText for the
-pointer line). The gates step
+trust base, one pointer line, then, on a blocked run, one next-step line per
+gate that blocked, then at most two nothing-scanned lines, contiguous and in
+that order (src/output-text.ts#headerLines, and
+src/output-text.ts#renderText for the pointer line, the next-step lines and
+the nothing-scanned lines). The gates step
 (action.yml#runs.steps.gates) and the comment poster
 (scripts/lib/pr-comment.mjs#headBlock) each read from line 3 for as long as
 the whole of each line matches a shape they hold, and stop at the first line
@@ -6679,8 +6939,9 @@ audit ran it. The exit code, the verdict token, the head block, SARIF and
 the job-log lines were not affected. Two things changed, and either alone
 closes the case the audit ran:
 
-- conductor says where the lines are. The last line of the head block on a
-  run that read rules from a trust base is
+- conductor says where the lines are. The line of the head block directly
+  under the named findings, on a run that read rules from a trust base
+  (only the next-step lines and the nothing-scanned lines come under it), is
   `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`
   (`0 proposed` with no range when there are none;
   src/output-text.ts#controlChangesPointer). It is a closed shape, fixed
@@ -6691,8 +6952,9 @@ closes the case the audit ran:
   why the line names the verdict and not the preview: every line above the
   preview is then the same with a preview and without one.
 - the gates step reads those lines and no others. It accepts the pointer
-  line only as the line that ends the head block (after the per-gate lines
-  and the findings block, in the closed shape whole, a number of at most
+  line only as the line after the per-gate lines and the findings block
+  (followed by nothing but the next-step lines and the nothing-scanned
+  lines, in the closed shape whole, a number of at most
   seven digits with no leading zero), reads at most one, and uses it only
   when it is consistent: the count line below the head block, the proposed
   lines below the count line and as many as it says, the verdict line below
@@ -6751,8 +7013,8 @@ pointer, on a run handed a trust base, the summary has one line saying the
 control changes could not be read, and no preview line (the report and the
 comment still carry them). On a pull request the validate step refuses a
 `conductor-version` below the `TAG_CONDUCTOR_*` constants in action.yml.
-As of v1.0.0 those constants and the input's default are 1.0.0, the first
-conductor that writes the pointer, so a pull-request run can no longer
+As of v1.0.0 those constants and the input's default were 1.0.0, the first
+conductor that writes the pointer (they have only risen since), so a pull-request run can no longer
 pair the Action with a conductor older than the pointer, and only an
 explicit trust-base input off a pull request can. Between the fix and
 v1.0.0 those constants were still 0.19.2, which writes no pointer, so a
@@ -6793,7 +7055,25 @@ with numbers: the present-on-base line, the four intent-spec lines
 count, and since issue 101 the proposal line
 (src/output-text.ts#proposalLine), the no-policy line
 (src/output-text.ts#NO_POLICY_LINE) and the policy-removed line
-(src/output-text.ts#POLICY_REMOVED_LINE). They name no ref, branch or file. The slot is above the per-gate
+(src/output-text.ts#POLICY_REMOVED_LINE). They name no ref, branch or file.
+The two nothing-scanned lines (src/output-text.ts#nothingScannedLines) are
+the same kind of fixed sentence with a number but are NOT in the slot: they
+are the last lines of the head block, after the named findings, after
+the pointer line when there is one and after the next-step lines of a
+blocked run, directly above the `conductor run:`
+count line, and each reader takes them only there and only with that count
+line directly under them. The reason is the Action at 1.1.0 and earlier,
+which a workflow can pin while installing a newer conductor: its two
+readers stop at the first head-block line they do not know, so a new line
+in the slot cost them the gate rows and the findings, and one above the
+pointer cost the step summary the control changes. Last, they stop where
+they always stopped. Pinned by "keeps every gate row, finding and control
+change in both readers, %s", "would have lost the gate rows and findings
+with the line where this pull request first put it", "copies an exact
+nothing-scanned sentence nowhere when it is not where conductor puts it" and
+"copies the nothing-scanned line and the gate lines of a report conductor
+rendered" in tests/nothing-scanned.test.ts, which runs the two v1.1.0
+readers kept unchanged in tests/fixtures/action-v1.1.0/. The slot is above the per-gate
 lines and closes at the first of them. A later run-level line is added in
 three places and nowhere else: `runLevelLines`, `run_level_shape` in the
 gates step, and `RUN_LEVEL_LINE` in scripts/lib/pr-comment.mjs. Pinned by
@@ -6855,6 +7135,110 @@ bash)", which fails on macOS if that shell stops showing the weakness and
 the two tests above stop proving anything. Mutation-checked: removing the
 locale line turns both red.
 
+THE NEXT-STEP LINES: WHAT A BLOCKED RUN SAYS TO DO. Before these a blocked
+run listed its findings and stopped. On a run whose composed exit code is 1
+the head block now ends with one line per gate that blocked
+(src/output-text.ts#nextStepLines):
+`next-step: <role> (<product>) blocked. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
+"The same command", not "re-run with": the blocked run may have had
+`--staged`, `--trust-base` or `--base`. The address is one constant
+(src/output-text.ts#NEXT_STEP_DOCS): an explicit anchor,
+`record-reviewed-findings`, above section 6 of docs/adopter-runbook.md,
+which says gate by gate where a reviewed finding is recorded, links each
+gate's own documentation, and is the page that says those files are read
+from the base branch on a pull request. The anchor is not the heading's
+own, so renumbering or rewording the section does not break the address
+released copies keep printing; a comment above it says so.
+
+- WORDS ONLY. The lines are computed in `renderText` after the exit code,
+  the findings and the verdict sentence are fixed, and read the first two
+  and nothing else. The gates they name are exactly the ones the verdict
+  sentence counts as having blocked: enforced, and counted by the same
+  function the token uses. So an advisory run that would have blocked has
+  them (its composed exit code is still 1), and a clean run, a run that
+  could not run and an unenforced gate have none. Pinned by
+  tests/next-step.test.ts ("prints one line per gate that blocked, and the run still exits 1",
+  "names only the gate that blocked when the other was clean",
+  "prints them on an advisory run that would have blocked, whose composed exit code is still 1",
+  "prints none on a clean run",
+  "prints none on a run that could not run, even when another gate blocked" and
+  "prints none for a gate that is not enforced, which blocked nothing").
+- THEY POINT AT WHAT EXISTS. The two flags are flags `run` has and the
+  address is an anchor, once, directly above that section of a file in
+  this repository:
+  tests/next-step.test.ts ("names only flags that run has",
+  "links an explicit anchor in the adopter runbook, above the section on recording reviewed findings" and
+  "has a row in that section for every product a line can name").
+- THEY ARE THE LAST LINES OF THE HEAD BLOCK BUT FOR THE NOTHING-SCANNED
+  LINES, under the pointer line, and the pointer's line numbers count them
+  (tests/next-step.test.ts "keeps the pointer line directly under the named findings, still pointing at the right lines").
+  Last on purpose: a gates step older than these lines reads one line under
+  the named findings, the pointer line or nothing, and stops, so it has read
+  everything it knows before it meets a line it does not; and the comment
+  poster passes over them (the closed shape whole, at most five) without
+  copying them, so the comment leads with what it led with before and
+  carries the lines in the full report
+  (tests/next-step.test.ts "leads with the same lines as before and carries the next-step lines in the full report").
+  A blocked run can also carry nothing-scanned lines, when another gate
+  ran clean on nothing: those come under the next-step lines, directly
+  above the count line, where both readers believe them, and both readers
+  still read the next-step lines above them and, in the gates step, end the
+  next-step scan at the first nothing-scanned line
+  (tests/nothing-scanned.test.ts "prints the nothing-scanned line under the next-step line, and both readers take both").
+  The v1.1.0 readers kept in tests/fixtures/action-v1.1.0/ stop at the
+  first next-step line, so they keep every gate row and finding there
+  too.
+  Checked by hand on 2026-12-12 against the action.yml and
+  scripts/lib/pr-comment.mjs of the v1.1.0 tag: a report with these lines,
+  with and without a pointer line, gives the same step summary as the
+  report without them, and a comment with the same lead whose collapsed
+  full report (the report itself) carries the lines. No test pins the
+  released files. In a report long enough to be cut to fit a comment the
+  lines take room in that full report, so the cut comes earlier and can
+  drop the closing verdict sentence from a comment that kept it before; the
+  lead, the verdict token included, is unchanged.
+- THE GATES STEP READS ONE ONLY WHEN IT CAN BE NOTHING ELSE
+  (action.yml#runs.steps.gates): the whole line is the closed shape, with
+  the same role in both places and the one address; the token on line 2 is
+  `blocked (N)` or `advisory-blocked (N)`; it sits under the pointer line
+  or, with none, directly under the named findings or the per-gate lines
+  (anywhere higher in the head block it ends the scan and is not read, and
+  under a nothing-scanned line it ends the scan too); the
+  per-gate line above for that role and product says it ran, enforced, and
+  blocked, in one of the two ways the renderer counts a gate as blocked:
+  more than 0 blocking, below a findings count line that names blocking
+  findings, or a non-zero exit with 0 blocking (a gate that blocked by its
+  exit status alone; the line alone cannot tell that from a non-zero exit
+  the renderer does not count, so the step checks that the gate line does
+  not contradict the renderer, which prints the line only for a gate it
+  counted); at most one per role, so at most five. A line of the shape that
+  fails these is not written and the scan goes on to the next line, so one
+  gate's line cannot hide another's; the shape is closed, so passing over
+  it reads nothing a pull request wrote. The step does not copy the line: a
+  workflow cannot add flags to the command the Action ran. It writes its
+  own line from the role and product the shape matched and fixed words,
+  naming the SARIF log, and on a pull_request or pull_request_target event
+  (the only events the comment steps run on) the pull request comment, as
+  where the full report is, with the same address. Every character of it is conductor's own, so it goes out as
+  text, where the address is a link, and never into a code fence. Pinned by
+  tests/next-step.test.ts
+  ("writes a next-step line for each one in a report conductor rendered, as text under the findings",
+  "writes one for a gate that blocked by its exit status alone, and for every gate after it",
+  "does not stop at a line it does not write: the next one is still read",
+  "points at the comment only on a pull request event, at the SARIF log on every event, and names no flag an Action user cannot add",
+  "writes them on an advisory run too, and the step exits 0 as it did",
+  "writes one for a hand-written line of the closed shape, and nothing when there is none",
+  "writes nothing for a line that is not the closed shape whole",
+  "reads them only at the end of the head block",
+  "writes none on a run whose token does not say it blocked",
+  "writes none for a gate the lines above do not list as having run, enforced, and blocked",
+  "writes at most one per role, and so at most five" and
+  "reads the pointer line first and the next-step lines under it, never the other way round").
+  The pointer line is still read at one place only, the first line under the
+  named findings, and only one: the test named "reads the pointer line only
+  as the last line of the head block, and only one" above predates these
+  lines and still holds for what it checks.
+
 THE SCAN IS BOUNDED: no further than line 100 of the report, never past a
 line over 600 characters, at most 25 finding lines. tests/action.test.ts and
 scripts/tests/pr-comment.test.mjs each carry "reads no further than line 100
@@ -6866,10 +7250,12 @@ could-not-run, and that line prints no exit code.
 
 THE THREE SPELLINGS OF THE SHAPES AGREE. The renderer is TypeScript, the
 gates step is bash and the poster is JavaScript with no build step, so the
-shapes are written three times. (The pointer line is written twice: the
-poster does not read it, so its head block ends at that line, and the
-audit-shape tests above feed the renderer's own pointer line through the
-gates step.) What the renderer prints is fed through the
+shapes are written three times. (The pointer line and the next-step lines
+are not copied by the poster, which matches them only to pass over them to
+the nothing-scanned lines; the audit-shape tests above feed the renderer's
+own pointer line through the gates step, and tests/next-step.test.ts feeds
+the renderer's own next-step lines through the gates step and the
+poster.) What the renderer prints is fed through the
 other two: tests/action.test.ts ("accepts every head block line the text
 report renders, for every kind of line", "accepts the findings lines the
 text report renders, cut and uncut and with none blocking") and

@@ -38,6 +38,21 @@ that named a bypass flag, which is the thing that changed; the test that
 reads it asserts it is NOT what init writes today, so the fixture cannot
 quietly drift into being the current body and pass for the wrong reason.
 
+`conductor-1.0.0-pre-commit.sh` is the same kind of file: conductor's own
+hook body as 1.0.0 shipped it, extracted byte for byte from the 1.0.0
+source. Its digest is the one `PREVIOUS_HOOK_SHA256` in src/init.ts holds,
+so that with the manifest gone (a git clean removes `.guardrails/`) an
+unedited 1.0.0 hook is updated rather than refused as edited; the test that
+reads it checks the digest, so the constant and the file cannot drift
+apart.
+
+`conductor-1.1.0-pre-commit.sh` is 1.1.0's hook body with nothing recorded,
+`renderHook(null)` as the 1.1.0 source has it, byte for byte. A 1.1.0 hook
+that recorded a node and a conductor differs from it only on its three
+`conductor_node=`, `conductor_entry=` and `conductor_bin=` lines, so init
+compares an installed hook with those lines emptied against the digest in
+`PREVIOUS_HOOK_SHA256`; every other byte still has to match.
+
 ## lefthook 2.1.12 and 1.7.18
 
     pnpm add -D lefthook@<version>

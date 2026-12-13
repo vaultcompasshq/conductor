@@ -22,14 +22,69 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   does not follow a teammate's clone, or a fresh clone of your own; each
   needs its own `conductor init --hook`. `--revert` still removes a hook a
   previous `--hook` run left behind, whether or not this invocation passes
-  `--hook` itself.
+  `--hook` itself. A hook under `.git/hooks` records the node and the
+  conductor that ran `conductor init --hook` and runs those when the
+  checkout has no `node_modules/.bin/conductor` of its own, so starting
+  conductor does not depend on the PATH of the shell making the commit (see
+  [The hook](design-notes.md#the-hook)). The gates are still found in
+  `node_modules/.bin`, on that PATH, beside the recorded node, or, last, in
+  the directory of the conductor command that ran init (a global bin
+  directory such as a custom npm prefix's), and one found in none of them is
+  `binary-missing`, which blocks the commit when that gate is enforced; re-run `conductor init --hook` after moving either. Run it from the main checkout: from a linked
+  worktree with no `core.hooksPath` the hook is refused
+  (`linked-worktree`), since every worktree runs the main checkout's hook.
+  A `core.hooksPath` inside that worktree is written to as usual, since git
+  resolves a relative one against each worktree's own root. A `core.hooksPath` pointing at a directory
+  that does not exist is named in what init prints, since git runs no hook
+  from it.
 - `--dry-run` prints every file it would write or change and writes nothing.
   With `--hook` it also prints a hook it would refuse, so
   `conductor init --hook --dry-run` is the preview of `conductor init --hook`.
 - `--revert` removes exactly what a previous init wrote, and nothing else.
   A file changed since init is reported and left alone. The one exception is
   the `.guardrails/` line init appends to `.gitignore`: `--revert` does not
-  remove it.
+  remove it. Nor does it remove a hooks directory init created to hold the
+  hook (a `core.hooksPath` directory that did not exist yet): once the hook
+  is removed that directory is left behind, empty, unless it is
+  `.guardrails` itself, which revert removes once nothing else is in it,
+  as it does whenever the manifest goes. The manifest is the record of what to remove, so `--revert`
+  refuses, changing nothing and exiting 2 (a `--dry-run` reports the same
+  refusal), when the manifest is not exactly `.guardrails/manifest.json`
+  under the repository root (a case variant or a link,
+  `manifest-not-at-its-path`); when git tracks it under any case
+  (`manifest-tracked`: a committed manifest says whatever a commit put in
+  it); when it names a path inside the git directory, the common git
+  directory, the hooks directory or a `.git` file, judged both by where the
+  entry sits and by where it resolves, so a link there pointing into the
+  working tree is refused too (`manifest-path-in-git-directory`);
+  when a hook entry or the adopted hook is at a path that is not one of the
+  two init computes for its own hook, the one `--hook` writes now and
+  `pre-commit` in the hooks directory git runs
+  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`; if
+  `core.hooksPath` or the husky setup has changed since init, set it back
+  to where init wrote the hook and re-run; with no adopted hook recorded you
+  can instead check that the recorded file is the hook init wrote and delete
+  it and the manifest by hand, then remove `.guardrails.yaml` too, which that
+  leaves behind, but that is offered only when the recorded file could be a
+  hook init wrote: a regular, untracked file named `pre-commit`, not a link
+  and not inside another repository or git directory; for any other file
+  the guidance says to leave it alone and repair or delete the manifest;
+  with an adopted hook recorded, the manifest holds the only copy of the
+  adopted hook, so copy it out of `adopted.content` before you repair or
+  delete the manifest); and
+  when any other entry names one of those two hook paths
+  (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
+  the marker init writes into every hook (another tool's, written since) is
+  left alone and reported, with or without `--force`, and the rest of the
+  revert goes on. An adopted hook is restored only to the computed path and
+  only when nothing is there, with the permission bits init recorded for it
+  (made executable, never world-writable; 0755 from a manifest written
+  before init recorded them): otherwise it is reported
+  (`adopted-restore-blocked`), the rest of the revert still happens, and
+  the manifest is kept with the adopted content and the recorded hook entry,
+  so moving the blocking entry (including a directory) aside and running
+  `--revert` again restores the adopted hook. A re-run before that reports the same conflict and
+  changes nothing.
 - `--adopt` replaces one gate's own pre-commit hook with the umbrella hook.
   Without it, init reports the collision and stops rather than stacking a
   second invocation of a gate that is already hooked. A hook the umbrella
@@ -48,6 +103,38 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   directory, resolved to its git top level the same way the current
   directory already is, so a script can point init at a repository without a
   `cd` compound.
+- `--json` prints the result as one line of JSON on stdout instead of the
+  human text, for a script. It applies to `--revert` as well. The exit code is
+  the same as without it: 0 when the result is ok, 2 when it is not, and on a
+  failed run the JSON is still written to stdout rather than the text to
+  stderr. With `--hook`, when a hook is written or planned, the result
+  carries `hookRuntime`: `recorded: true` with the `node`, `entry`, `bin`
+  and `commandDir` the hook records (`bin` is null unless conductor is
+  installed in a `node_modules`; `commandDir` is the directory of the
+  conductor command that ran init, null unless that command is a link to the
+  recorded entry from another directory outside every git working tree
+  that nobody but root or, on macOS, an admin can write or swap; see
+  [The hook](design-notes.md#the-hook)), or `recorded: false` with
+  a `reason`. A refused hook
+  carries no `hookRuntime`.
+
+Examples, the same ones `conductor init --help` prints:
+
+```
+# Print every file init would write or change, and write nothing.
+conductor init --dry-run
+
+# Write the policy file, the manifest and one pre-commit hook running the
+# commit-stage gates.
+conductor init --hook
+
+# Write the policy file and the manifest, and print the result as one line
+# of JSON for a script.
+conductor init --json
+
+# Remove exactly what a previous init wrote.
+conductor init --revert
+```
 
 The rest of this section, on hook managers already wired into the
 repository, applies only when `--hook` is given: none of it is consulted,
@@ -57,9 +144,10 @@ and none of it can block the policy file from being written, on a plain
 A refused hook refuses only the hook. When `--hook` is given and init will
 not write the hook (a `core.hooksPath` that points outside the repository, a
 hook it does not recognise, another gate's own hook without `--adopt`, a hook
-manager's generated hook, or a managed hook somebody has edited), it still
-writes the policy file and the manifest, exactly as a run without `--hook`
-would, prints what it wrote and then what it refused and why, and exits 2:
+manager's generated hook, a managed hook somebody has edited, or a linked
+worktree), it still writes the policy file (when there is none yet) and the
+manifest, exactly as a run without `--hook` would, prints what it wrote and
+then what it refused and why, and exits 2:
 the hook the command was asked for is not there. Once the refusal is dealt
 with, `conductor init --hook` again adds only the hook. The refusals that
 are not about the hook write nothing: a directory that is not a git
@@ -177,6 +265,28 @@ proceeds normally without mentioning them.
   that does not exist, is not a directory, or is not inside a git repository
   is a usage error naming the path and exits 2 rather than falling back to
   the current directory.
+
+Examples, the same ones `conductor run --help` prints:
+
+```
+# Run every enabled gate and print one text report.
+conductor run
+
+# What the pre-commit hook runs: the index against HEAD, commit-stage
+# gates only.
+conductor run --staged --stage commit
+
+# A pull-request run: rules from the base ref, and the intent gate measured
+# against what the branch changed since it. Needs a clone that has the ref.
+conductor run --base refs/remotes/origin/main --trust-base refs/remotes/origin/main
+
+# Write a SARIF log to a file, for a CI step that uploads it.
+conductor run --format sarif --output conductor.sarif
+
+# Report blocking findings without failing the run: exit 1 becomes exit 0.
+# A gate that could not run still exits 2.
+conductor run --advisory
+```
 
 ### Exit codes
 
@@ -345,6 +455,27 @@ osv-scanner exits 127 on it, a false could-not-run that fails closed. Any other 
 (127 is its error code) is could-not-run. A gitleaks older than 8.19 or an
 osv-scanner older than 2.0 is could-not-run, naming the floor.
 
+The vulnerabilities gate raises five more notes of the same kind, none of
+which ever reaches the exit code.
+`conductor/requirements-direct-only` is one note per requirements file handed
+over, saying that only the requirements as written are scanned and no
+transitive package is (on a pull request it adds that the file is newly pinned,
+or that it is scanned under the base's pin). `conductor/requirements-not-pinned`
+is raised when a requirements file has an unpinned line on the head but is
+still scanned, because its copy on the base is pinned or could not be read; it
+names the lines and says they are read as written. `conductor/option-overridden`
+is raised when the policy file sets `options.no-resolve` and a requirements
+file is among those handed over: the option is not passed, because those
+files are always scanned with `--no-resolve`.
+`conductor/lockfile-no-longer-scanned` is raised on a pull request, once per
+lockfile the base tracks and the head does not (deleted, moved, or renamed to
+a name the matcher does not take); it says the file is no longer scanned and
+that the removal is visible in the diff. `conductor/base-comparison-unavailable`
+is raised when a lockfile's findings could not be compared with its copy on the
+base (the temporary directory is inside the repository, or the base copy is
+unpinned or unreadable): it names the files and the reason, and every finding
+there counts as introduced.
+
 When an osv-scanner advisory blocks and lists a fix, the text report adds,
 once under that gate's findings, how to clear it: raise the package in your
 own manifest; or, when another package brings it in, upgrade that package or
@@ -361,6 +492,45 @@ conductor reads no lockfile to find out, so the lines give both routes and
 name the command that shows which applies (`npm explain`, `pnpm why`,
 `yarn why`). They are words only: no count, SARIF field or exit code reads
 them.
+
+A run that scanned nothing says so. When dep-guard or vault-guard exits
+clean with no finding and examined nothing, the gate carries a
+`conductor/nothing-scanned` note that says why, in one of two ways. On
+`run --staged` with nothing staged (git reports no staged change), each of
+the two gates was handed an empty staged set:
+`nothing is staged, so dep-guard --staged had nothing to scan`. And whenever
+vault-guard's own output says it scanned 0 files, staged or not:
+`vault-guard reported 0 files scanned, so nothing was scanned`. vault-guard's
+own count outranks the index, so a count above 0 is never called nothing.
+dep-guard with a deny list is never called nothing either: it judges the
+list against every declared dependency on every run, an empty staged set
+included, and its output says a list applied (`run.deny`).
+The note is in the gate's section of the text report; the head block ends
+with a fixed line (`nothing-scanned: nothing is staged, so N gate(s) run on
+the staged set had nothing to scan`, or `nothing-scanned: N gate(s) reported
+0 files scanned`), after the gate lines, the named findings and the
+`control-changes:` pointer line when there is one, which the Action copies to
+the job summary; the gate's line there ends `, checked nothing`; the closing
+verdict sentence names the gate; the job log line says `ok, nothing
+scanned`; and the SARIF log carries the note as a notification with `reason`
+`staged-set-empty` or `zero-files-reported`. Such a run never prints the
+one-line clean summary. When every gate that ran was handed an empty staged
+set and there is nothing else to say (no finding, no other note, no skipped
+or left-out gate), a run without `--verbose`, such as the hook's, prints one
+line instead:
+`conductor: nothing staged, so nothing was scanned. N gate(s) ran: ... Exit
+0. Re-run with --verbose for the full report.` On that run `--verbose`, and
+the `--text-report` copy with or without it, give the full report with the
+token `nothing-checked`. Every other such run prints the full report, whose
+token is `nothing-checked` only when every gate that ran checked nothing and
+`pass` when another gate did check something. The note
+itself never reaches the exit code and no finding is added or changed: a
+run whose only gates scanned nothing exits 0, and a sibling gate that blocks
+still makes the run exit 1. It is not raised for a gate that blocked or
+found something, for the other three gates, or when git cannot say what is
+staged. "Staged" is what git reports against the index the commit is made
+from (`GIT_INDEX_FILE` when set, as `git commit -a` sets it), with
+submodule changes always counted, whatever `.gitmodules` says.
 
 `run --advisory` maps exit 1 to exit 0. It never touches exit 2: a gate that
 could not run is a different failure from a blocking finding, and advisory
@@ -391,7 +561,30 @@ ends with one more line,
 `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`,
 which says where in this report the control-change count line, the
 `proposed` lines and the closing verdict sentence are; the Action reads
-those lines by number for the job summary instead of looking for them. The
+those lines by number for the job summary instead of looking for them. On
+a blocked run (exit 1, or exit 1 that `--advisory` turned into 0) the head
+block then ends with one line per gate that blocked,
+`next-step: <role> (<product>) blocked. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
+"The same command" because the blocked run may have had `--staged`,
+`--trust-base` or `--base`, and a run without them is a different run. The
+address is an anchor that does not change with the section's number, above
+section 6 of the
+[adopter runbook](adopter-runbook.md#record-reviewed-findings),
+which says for each gate where a reviewed finding is recorded and links
+that gate's own documentation. The Action writes a line per gate to the job
+summary under the named findings, with the same gate and address but
+pointing at the SARIF log (and, on a pull request event, the pull request
+comment) for the full report, since a workflow cannot add flags to the
+command the Action ran.
+They are words only: a gate that is not
+enforced, and a run that could not run, have none.
+Last of all, after the pointer line and the next-step lines when there are
+any, come the `nothing-scanned:` lines when a gate ran clean and scanned
+nothing (above); a blocked run can carry both, when one gate blocked and
+another checked nothing. They are last so that an Action of 1.1.0 or
+earlier, which stops reading the head block at the first line it does not
+know, still copies every gate row, finding and control change; the Action
+copies them only there, directly above the count line. The
 `conductor run:` count line follows the head block.
 
 Every line of the text report is one line: a control character, a line
@@ -413,10 +606,12 @@ path or a package name as a `\uXXXX` escape. SARIF keeps the characters.
 - `nothing-checked`: exit 0, but nothing was checked. Either no gate ran at
   all (none is enabled, or every enabled one was deferred to a later stage,
   had nothing to judge, or was skipped), or every gate that ran examined
-  nothing: the vulnerabilities gate with no lockfile it reads, or the intent
+  nothing: the vulnerabilities gate with no lockfile it reads, the intent
   gate with no contract to check against or an empty change set, which it
-  ran on without judging any path. The second case was `pass` in
-  0.8.x, and the empty change set was `pass` through 0.17.x. The exit status is unchanged, since nothing failed, but this is not
+  ran on without judging any path, or dep-guard (with no deny list) or
+  vault-guard on an empty staged set, or vault-guard with 0 files scanned
+  (`conductor/nothing-scanned`). The second case was `pass` in
+  0.8.x, the empty change set was `pass` through 0.17.x, and the nothing-scanned case was `pass` through 1.1.0. The exit status is unchanged, since nothing failed, but this is not
   a pass: nothing was verified. In the Action the `verdict` output carries
   this token, so a workflow can tell it apart from `pass`.
 - `advisory-blocked (N)`: the run would have exited 1, and `--advisory` made

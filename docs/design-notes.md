@@ -199,6 +199,104 @@ on `PATH` still blocks the commit. The hook also survives being run under
 blocked commit is printed there too rather than being cut off by the
 shell.
 
+**The hook can run the node and the conductor that installed it** (issue
+215). `conductor init --hook` writes the absolute path of the node running
+it and of the conductor CLI module itself into the hook. An agent shell that
+loaded no version manager has no `node` on `PATH`, a stale node can come
+first, and a fresh `git worktree` has no `node_modules`; none of them
+changes what the hook runs.
+
+What runs, first match wins: the checkout's own
+`node_modules/.bin/conductor`, as in 1.0.0, because a repository's pinned
+devDependency must not be overridden by a runtime recorded elsewhere; else
+the recorded pair, when both paths are still there; else `conductor` on
+`PATH`. `PATH` itself is, in order: the checkout's `node_modules/.bin`, or
+the recorded install's when the checkout has none (so conductor finds its
+gates in a fresh worktree); the `PATH` the hook was given; the recorded
+node's own directory, so a gate or shim started through
+`#!/usr/bin/env node` finds a node when `PATH` has none, without shadowing
+anything 1.0.0 found first; and last (issue 229) the directory of the
+conductor command that ran init, resolved through its links, so gates a
+global install under its own prefix put beside conductor are found from a
+shell whose `PATH` lacks that directory, again without shadowing anything
+of the same name found earlier. A gate with two candidate names
+(`intent-guard`, then `intent-guard-check`) is looked up name by name across
+all of `PATH`, so its first name in this directory wins over its second name
+found earlier. That directory is recorded only when the command resolves
+to the recorded entry point and sits in another directory; when it is
+outside every git working tree, not only this repository (its
+`node_modules`, a superproject, a sibling checkout): git is asked from the
+directory itself, and anything but "not a git repository" records nothing,
+so a home directory that is itself a git working tree records nothing; when
+it is not the recorded install's `node_modules/.bin`; and when nobody but
+root or, on macOS, an admin (who can already become root) can add a file to
+it or swap it for another (src/init.ts commandDirTrusted). The directory and
+every ancestor up to the root are owned by the current user or root. The
+directory is never world-writable, with no exception for a sticky directory
+such as `/tmp`. An ancestor may be writable by others only with the sticky
+bit, which stops anyone but an entry's owner or root renaming it away, so
+`/tmp` is fine above it. Group write, on the directory or an ancestor
+without the sticky bit, is accepted only on darwin and only for gid 0 or gid
+80 (admin), as Homebrew documents its bin directory (from that
+documentation, not tested on a real prefix); everywhere else it is refused,
+gid 0 on Linux and the user's own gid included, since a user-private group
+cannot be assumed: a umask-002 npm prefix on Linux is not recorded.
+Ancestors matter because the link's directory and the entry are
+independent: whoever can write an ancestor can swap the recorded directory
+while the recorded node and entry stay intact. Any stat or git failure
+records nothing; so does a broken `.git` file met on the way up, where git
+stops before any working tree above it. The owner and mode rule is checked
+once, at init: the hook itself only checks that the recorded path is a
+directory and re-checks nothing. So under a sticky directory such as
+`/tmp`, if the recorded directory is later removed, another user can create
+that path again and the hook would use it; a directory whose ancestors the
+user owns and nobody else can write does not have this. Do not install
+conductor into a shared temporary directory. On Windows, where there is no
+uid, the owner tests are skipped, and a directory is not expected to be
+recorded at all: Node reports a directory's mode with write for everyone
+unless it has the read-only attribute, so the drive root and any such
+ancestor read as world-writable without the sticky bit (reasoned from how
+Node reports the mode there, not verified on Windows). A directory
+that is empty or holds a `:` is never added, and nothing is appended to an
+empty `PATH` with a leading separator, which would put the current
+directory on it; the recorded node still runs by its absolute path.
+
+Worktrees share the main checkout's hooks, so run `conductor init --hook`
+from the main checkout. From a linked worktree with no `core.hooksPath`
+init refuses the hook and says so in one sentence: that worktree's own git
+directory is not where git looks for hooks, and the shared hooks directory
+is outside the worktree. With a `core.hooksPath` inside the worktree it
+writes there as usual, recording nothing, since that file is in the
+working tree.
+
+An edit confined to the three `conductor_*` lines, kept in the single-quoted
+form the hook writes, still reads as conductor's own hook, and re-running
+`conductor init --hook` replaces it without asking; any other edit is
+refused as changed-since-init.
+
+The paths belong to one machine, so they are recorded only into a hook file
+that, resolved through every symbolic link on its way, sits under the git
+common directory, which git never tracks. husky's tracked hook, a
+`core.hooksPath` in the working tree, or a `.git/hooks` or hook file linked
+into the working tree, records nothing and finds conductor through
+`node_modules/.bin` and `PATH` as before; init says so. The paths come from
+the running process, never from a file in the repository. Each is resolved
+through its symbolic links, and the resolved path is both the one checked
+and the one written, so a tracked link cannot redirect the hook on another
+branch. A resolved path inside the working tree is recorded only under
+`node_modules`, the install the hook already searched, because a checkout
+could change any other file there. Each path is written as one
+single-quoted shell word. When a recorded path is gone or not executable
+the hook says which and falls back to `PATH`; when nothing is found there
+either it blocks the commit and exits 1.
+
+**A hook that could not run says so on its last line, in one sentence**:
+that the commit was not checked, why, and the fix, naming the path it
+looked in or the recorded path that is gone. Last, so a caller that keeps
+only the tail of the output still sees it. Exit statuses are unchanged: 1
+when no conductor was found, 126 and 127 passed through when it was found
+and could not start.
+
 ## Hook managers
 
 Two of the three gates write a marker comment into the hook they install,
@@ -212,7 +310,10 @@ reports before running `--adopt` on a hook you did not write.
 A relative `core.hooksPath` is resolved against the working-tree root,
 which is where git actually looks. An absolute one pointing outside the
 repository is refused rather than written to, since that directory serves
-every repository on the machine.
+every repository on the machine. When the directory `core.hooksPath` names
+does not exist, git runs no pre-commit hook at all, and init says so: in
+the refusal for one outside the repository, and beside the write for one
+inside it, which init creates.
 
 **Where git looks is not always the file to write.** husky 9 points
 `core.hooksPath` at `.husky/_`, a generated and gitignored directory it

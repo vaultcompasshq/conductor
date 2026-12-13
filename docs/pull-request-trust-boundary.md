@@ -343,7 +343,10 @@ and nothing in this section, or in that one, substitutes for it.
 **It fails closed.** A `--trust-base` that does not resolve is not a reason to
 fall back to the pull request's own file, because that fallback is the hole:
 the run exits 2 and the report **leads with the refusal**, naming the ref and
-the remedy, whether or not it can name any gate. That last part matters: with
+the remedy, whether or not it can name any gate. In the SARIF log the refusal
+is a `conductor/trust-base-refused` notification at level `error` on the
+umbrella's run, its `details` carrying the ref and the reason, and the run's
+`executionSuccessful` is false. That last part matters: with
 no base ref there is no base policy, so the only list of gates available is
 the head's, and a head that switches every gate off leaves it empty. So is a
 base ref that resolves to the head commit, or to a different commit carrying
@@ -522,7 +525,10 @@ Instead, on a `pull_request` event, the Action judges the run against the
 commit the merge ref was built from, its first parent, moving
 `refs/conductor/trust-base` there and printing a notice naming both commits.
 The text report, and so the pull request comment, and the SARIF log say the
-same, so a rules commit that is not the branch tip comes with its reason.
+same, so a rules commit that is not the branch tip comes with its reason: the
+sentence begins "The base branch moved past the merge ref this run is on", and
+in the SARIF log it is a `conductor/base-moved` notification whose `details`
+carry the rules ref and the tip it moved past.
 Every one of these has to hold, or the run stays could-not-run, exit 2, as it
 was before:
 

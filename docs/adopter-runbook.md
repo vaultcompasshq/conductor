@@ -26,12 +26,47 @@ Already running gitleaks, osv-scanner or vault-guard on their own? Keep
 them running and read
 [If you already run some of these](#if-you-already-run-some-of-these) first.
 
-A pre-commit hook that fails before it scans anything, with `conductor:
-command not found, so this commit was NOT checked by any guardrail gate.`
-or with `conductor: a gate could not run, so NOTHING was checked` under the
-shell's own error: the shell that ran git has no conductor or no `node` on
-its `PATH` (an agent shell that loads no version manager). Put both on that
-`PATH`, or remove the hook with `conductor init --revert`; it is optional.
+A pre-commit hook that fails before it scans anything ends with one line
+starting `conductor: command not found, so this commit was NOT checked by any
+guardrail gate:` or `conductor: conductor itself could not start`, followed by
+the path it looked in and the fix. A hook written under `.git/hooks` by
+conductor 1.1.0 or later runs the node and conductor that ran
+`conductor init --hook`, so conductor starts whatever the PATH of an agent
+shell that loads no version manager. The gates must still be where it looks:
+in `node_modules/.bin`, on that shell's PATH, beside the recorded node (as
+npm's default global install and nvm put them), or, in a hook written by a
+release 1.2.0 or later, last in the directory of the conductor command that ran
+init. That directory is recorded only when conductor was started through a
+link in a bin directory of links (npm-style global installs: a custom npm
+prefix, Homebrew's node), only when it is outside every git working tree
+(this repository, a superproject, any other checkout; a home directory that
+is itself a git working tree records nothing), and only when nobody but root
+or, on macOS, an admin (who can already become root) can add a file to it
+or swap it: it and every directory above it are owned by you or root, it is
+never world-writable, a directory above it is world-writable only with the
+sticky bit (as `/tmp` is), and group write is accepted only on macOS for
+group wheel (gid 0) or admin (gid 80). That covers Homebrew's bin directory
+as Homebrew documents its layout (owner you, group admin, group-writable);
+this is from that documentation, not tested on a real Homebrew prefix. Any
+other group-writable directory is not recorded, for example an npm prefix
+made under umask 002 on Linux. pnpm and volta global installs are still not found, as seen
+on real installs on Linux (pnpm 9.15.9 and 10.28.0, volta 2.0.2): a pnpm
+shim starts node with the entry file itself as `argv[1]`, so there is no
+separate directory to record, and volta gives each package its own bin
+directory, so the one recorded holds only conductor and not the gates. An enforced gate in a directory that is not recorded and not on
+that shell's PATH is reported `binary-missing` and the commit is blocked
+with exit 2 (an unenforced one is reported and does not block); put that
+directory on the shell's PATH or make the gates devDependencies. These
+conditions are checked once, when `conductor init --hook` runs; the hook
+only checks that the directory is still there. Do not install conductor
+under a shared temporary directory such as `/tmp`: if the recorded
+directory is later removed, another user could create it again and the
+hook would use it. On Windows the directory is not expected to be recorded
+(not verified there). A hook
+written earlier, or one whose recorded
+node has since moved, needs `conductor init --hook` re-run from a shell where
+conductor runs. Or remove the hook with `conductor init --revert`; it is
+optional.
 
 ## 1. Write the policy file
 
@@ -53,12 +88,19 @@ writes `.guardrails.yaml` and `.guardrails/manifest.json`. Commit
 Everything in this runbook works without the hook, and the CI check is the
 one that holds for every clone. `conductor init --hook` adds a hook to this
 clone that runs `conductor run --staged --stage commit`. Skip it for now if
-a hook manager owns the pre-commit hook, if `core.hooksPath` points outside
-the repository (a global hooks directory), or if agents commit from fresh
-worktrees: the hook looks for conductor in the worktree's own
-`node_modules/.bin` and then on `PATH`, and nowhere else. A hook that finds
-its own runtime is
-[issue 215](https://github.com/vaultcompasshq/conductor/issues/215).
+a hook manager owns the pre-commit hook, or if `core.hooksPath` points
+outside the repository (a global hooks directory). Run it from the main
+checkout, not a linked worktree: every worktree runs the main checkout's
+hook. A hook under `.git/hooks` records the node and conductor that ran
+`conductor init --hook`, and, when conductor is installed in a
+`node_modules`, that install's `node_modules/.bin`, and, under the rules
+above, the directory of the conductor command outside the repository, so
+agents committing from fresh worktrees with no `node_modules` go through it
+too when the gates are there, beside the recorded node, on their PATH, or in
+that recorded command directory; a
+checkout's own `node_modules/.bin/conductor` still wins when there is one. A
+hook in a tracked file (husky's) records nothing and looks in the checkout's
+own `node_modules/.bin` and then on `PATH`.
 
 When a pre-commit hook that init did not write is already there, `conductor
 init --hook` still writes the policy file and the manifest. It refuses only
@@ -150,7 +192,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       - id: conductor
         timeout-minutes: 30
-        uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+        uses: vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0
         with:
           stage: ${{ github.event_name == 'push' && 'push' || 'ci' }}
           advisory: true
@@ -205,7 +247,7 @@ things follow.
 ### What a run costs
 
 What adopters measured on 2026-12-07, in their own repositories, on the
-v0.19 action:
+v0.19 action, and not remeasured on 1.0:
 
 - **The advisory CI job:** 24 to 38 seconds per pull request on one
   repository (ten pull requests), 30 to 60 seconds on another.
@@ -294,6 +336,16 @@ on a finding exits 0.
 | `unenforced-findings (N)` | 0 | A gate with `enforce: false` had blocking findings or could not run. |
 | `blocked (N)` | 1 | Without `advisory: true`: N blocking findings on enforced gates. |
 | `could-not-run` | 2 | An enforced gate could not run. `advisory` never hides this. |
+
+**What a red result looks like while you are advisory.** A finding on an
+enforced gate gives `advisory-blocked (N)`. The conductor step exits 0, so
+the job and its check are green. The step summary, the pull request comment
+(with `pr-comment: true`) and the `verdict` output all carry the
+`advisory-blocked (N)` token and the findings, so the finding is in the
+comment and the summary and not in the check colour. The SARIF upload is
+separate: it is the only thing that adds code-scanning alerts. A gate that
+could not run is not softened: the token is `could-not-run`, the step exits
+2 and the check is red, with or without `advisory`.
 
 The gate lines read `gate <role> (<product> <version>): ran, exit N, M
 blocking`, or `did not run (<reason>)`, or `skipped (<why>)`, or `disabled
@@ -399,6 +451,12 @@ says: `history-shallow`, `gate-program-refused`, `version-skew`,
 `version-unverified`, `trust-base-unverified`, and a gate that could not be
 prepared.
 
+<!-- Released conductor versions link this section by the anchor below, in
+the next-step line of a blocked run (NEXT_STEP_DOCS in src/output-text.ts),
+and keep printing it for as long as they are installed. Keep the anchor
+with this section whatever its number or heading becomes. -->
+<a id="record-reviewed-findings"></a>
+
 ## 6. Record reviewed findings, in each gate's own file
 
 conductor has no baseline or ignore file of its own, writes none of the
@@ -433,6 +491,19 @@ What each one costs, briefly:
   baseline is itself red, for the reason above.
 - **A key that was ever live must be rotated.** Recording it does not make
   it safe, and deleting the file does not remove it from history.
+
+**Do not commit a fixture shaped like a real key or a signed token.** Use a
+value that is obviously fake in shape, not only in content: too short, with
+a plainly fake prefix, or assembled at run time, so no scanner takes it for
+a credential. A secret-shaped fixture on any branch can fail every pull
+request in the repository, not only its own, when a scan reads that branch.
+Whose scan it is matters. conductor's secrets-history gate reads the pull
+request's own range on a pull request, and all of history only on a run with
+no base (the scheduled run); vault-guard scans the whole head tree, so a
+fixture already on main is found by every pull request until it is changed
+or baselined. A separate gitleaks or secret-scan workflow of your own that
+checks every branch is not conductor's, and it fails every pull request
+while any branch still holds the value.
 
 For vulnerabilities there is also a policy key, not a record of anything:
 `present-on-base: report` on the vulnerabilities gate reports advisories
@@ -520,6 +591,8 @@ Afterwards:
   not cover it. If you use a merge queue, keep the `pull_request` run
   required as well.
 - Moving the action pin later is one line; see [Upgrading](upgrading.md).
+- If a release causes trouble, [Going back to a 0.x release](upgrading.md#going-back-to-a-0x-release)
+  says what to move back and what not to.
 
 If a run blocks you and the reason does not say how to move forward, that is
 a bug: open an issue.

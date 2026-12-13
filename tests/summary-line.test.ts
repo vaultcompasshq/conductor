@@ -266,15 +266,17 @@ describe('the head block of the text report', () => {
 
   it('puts one line per gate directly under the verdict token, before any gate text', () => {
     const lines = renderText(blocked, { version: '9.9.9' }).split('\n');
-    expect(lines.slice(0, 7)).toEqual([
+    expect(lines.slice(0, 6)).toEqual([
       'conductor 9.9.9',
       'verdict-token: blocked (1)',
       'gate dependencies (dep-guard 0.20.0): ran, exit 0, 0 blocking',
       'gate secrets (vault-guard 1.13.3): ran, exit 1, 1 blocking',
       'findings: 1 (1 blocking):',
       'finding: BLOCKING vault-guard vault-guard/aws-key src/a.ts:3: an AWS access key',
-      'conductor run: 2 gate(s), 1 finding(s)',
     ]);
+    // The blocked gate's next-step line closes the head block; the count line follows it.
+    expect(lines[6]).toMatch(/^next-step: secrets \(vault-guard\) blocked\. /);
+    expect(lines[7]).toBe('conductor run: 2 gate(s), 1 finding(s)');
   });
 
   it('puts the run-level fixed lines above the per-gate lines', () => {
@@ -537,12 +539,13 @@ describe('the named findings (issue 144)', () => {
   it('is in the head block, after the per-gate lines, and the job log says the same', () => {
     const run = result([secrets([finding()])], 1);
     const named = renderText(run, { version: '9.9.9' }).split('\n');
-    expect(named.slice(2, 6)).toEqual([
+    expect(named.slice(2, 5)).toEqual([
       'gate secrets (vault-guard 1.13.3): ran, exit 1, 1 blocking',
       'findings: 1 (1 blocking):',
       'finding: BLOCKING vault-guard vault-guard/aws-key src/a.ts:3: an AWS access key',
-      'conductor run: 1 gate(s), 1 finding(s)',
     ]);
+    expect(named[5]).toMatch(/^next-step: secrets \(vault-guard\) blocked\. /);
+    expect(named[6]).toBe('conductor run: 1 gate(s), 1 finding(s)');
 
     expect(findingLogLines(run)).toEqual([
       'conductor: findings: 1 (1 blocking):',

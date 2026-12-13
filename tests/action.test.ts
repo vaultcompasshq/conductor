@@ -30,6 +30,7 @@ import {
   controlChangesPointer,
   findingSummaryLines,
   gateSummaryLines,
+  nextStepLines,
   renderText,
 } from '../src/output-text.js';
 import { type RunResult, refusedTrustBase } from '../src/run.js';
@@ -72,6 +73,19 @@ const script = steps.map((step) => step.run ?? '').join('\n');
 // the gates are RUN with belongs to gatesScript, or it passes on a line in
 // another step that happens to look similar.
 const gatesScript = steps.find((step) => step.id === 'gates')?.run ?? '';
+/**
+ * The line the gates step writes to the job summary for a report's next-step
+ * line: the same gate and address, but where the full report is instead of
+ * CLI flags, which a workflow cannot add to the command the Action ran. These
+ * runs set no GITHUB_EVENT_NAME, so not a pull request event: the line names
+ * the SARIF log and no comment (tests/next-step.test.ts covers the events).
+ */
+function summaryNextStep(line: string): string {
+  return line.replace(
+    / Full report: add --gate [a-z-]+ --verbose to the same command\. /,
+    ' Full report: the SARIF log this action wrote. '
+  );
+}
 const validateScript = steps.find((step) => step.id === 'validate')?.run ?? '';
 const installScript = steps.find((step) => step.id === 'install')?.run ?? '';
 
@@ -2102,7 +2116,7 @@ describe('action.yml installs the gates without trusting them first', () => {
     // skips it and still exits 0.
     expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.15.0');
     expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.11.0');
-    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.0.0');
+    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.2.0');
     expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.22.1');
   });
 
@@ -2135,7 +2149,7 @@ describe('action.yml installs the gates outside the tree', () => {
     for (const input of VERSION_INPUTS) {
       expect(String(action.inputs?.[input]?.default ?? '')).toMatch(/^\d+\.\d+\.\d+$/);
     }
-    expect(action.inputs?.['conductor-version']?.default).toBe('1.0.0');
+    expect(action.inputs?.['conductor-version']?.default).toBe('1.2.0');
     expect(action.inputs?.['dep-guard-version']?.default).toBe('0.22.1');
     expect(action.inputs?.['vault-guard-version']?.default).toBe('1.15.0');
     expect(action.inputs?.['intent-guard-version']?.default).toBe('1.11.0');
@@ -2182,7 +2196,7 @@ describe('action.yml installs the gates outside the tree', () => {
       'install',
       '-g',
       '--ignore-scripts',
-      '@vaultcompass/conductor@1.0.0',
+      '@vaultcompass/conductor@1.2.0',
       '@vaultcompass/dep-guard@0.22.1',
       '@vaultcompass/vault-guard@1.15.0',
       '@vaultcompass/intent-guard@1.11.0',
@@ -2604,7 +2618,7 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // pin_not_backward's third arm: pin_major == tag_major, pin_minor ==
     // tag_minor, and pin_patch below tag_patch. Every case above this one
     // drives the major or minor comparison. As of this tag the TAG constants
-    // are 1.0.0 (conductor), 0.22.1 (dep-guard), 1.15.0 (vault-guard) and
+    // are 1.2.0 (conductor), 0.22.1 (dep-guard), 1.15.0 (vault-guard) and
     // 1.11.0 (intent-guard). Only an input whose shipped patch is above 0 has a
     // lower patch to refuse on the UNMODIFIED step, and as of this tag only
     // dep-guard does (0.22.0, a real published version), while conductor,
@@ -2687,9 +2701,9 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       ['DEP_GUARD_VERSION', '0.100.0'],
       ['VAULT_GUARD_VERSION', '1.15.0'],
       ['VAULT_GUARD_VERSION', '1.16.0'],
-      ['CONDUCTOR_VERSION', '1.0.0'],
-      ['CONDUCTOR_VERSION', '1.0.1'],
-      ['CONDUCTOR_VERSION', '1.1.0'],
+      ['CONDUCTOR_VERSION', '1.2.0'],
+      ['CONDUCTOR_VERSION', '1.2.1'],
+      ['CONDUCTOR_VERSION', '1.3.0'],
       ['CONDUCTOR_VERSION', '2.0.0'],
     ];
     for (const [variable, value] of forward) {
@@ -2717,6 +2731,8 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     const previous: Array<[(typeof VERSION_INPUTS)[number], string]> = [
       ['conductor-version', '0.19.2'],
       ['conductor-version', '0.20.0'],
+      ['conductor-version', '1.0.0'],
+      ['conductor-version', '1.1.0'],
       ['dep-guard-version', '0.21.0'],
       ['dep-guard-version', '0.22.0'],
       ['vault-guard-version', '1.13.6'],
@@ -3469,7 +3485,13 @@ describe('action.yml: the verdict token from the gates step', () => {
       const run = runGatesForVerdict({ body, exit: blocking > 0 ? 1 : 0 });
       const token = (body.split('\n')[1] ?? '').replace('verdict-token: ', '');
       expect(token).toMatch(blocking > 0 ? /^blocked \(/ : /^pass$/);
-      expect(run.summary).toBe(`conductor verdict: ${token}\n\n${gatesBlock(gateSummaryLines(report))}${fence(expected)}`);
+      // A blocked run's next-step line follows the findings, as text; a run that passed has none.
+      const nextSteps = nextStepLines(report).map(summaryNextStep);
+      expect(nextSteps).toHaveLength(blocking > 0 ? 1 : 0);
+      expect(run.summary).toBe(
+        `conductor verdict: ${token}\n\n${gatesBlock(gateSummaryLines(report))}${fence(expected)}` +
+          nextSteps.map((line) => `${line}\n\n`).join('')
+      );
     }
   });
 
@@ -3723,7 +3745,9 @@ describe('action.yml: the verdict token from the gates step', () => {
     ]);
     expect(lines[9]).toBe('findings: 1 (1 blocking):');
     expect(lines[10]).toMatch(/^finding: BLOCKING vault-guard [\x20-\x7e]+$/);
-    expect(lines.slice(11)).toEqual(['```', '', '']);
+    // Under the fence, the blocked gate's next-step line: conductor's own words, nothing from the finding.
+    expect(lines.slice(11)).toEqual(['```', '', ...nextStepLines(report).map(summaryNextStep), '', '']);
+    expect(nextStepLines(report)).toHaveLength(1);
     expect(lines[10]).not.toMatch(/[`<>]/);
     expect(run.summary).not.toContain('::error::');
     expect(run.summary).not.toContain('##[');

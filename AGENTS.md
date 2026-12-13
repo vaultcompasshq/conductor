@@ -15,7 +15,9 @@ toward the exit code, and diagnostics that never do:
 `conductor/blocking-count-mismatch` and
 `conductor/blocking-threshold-unknown`, plus the `conductor/` notes on what the
 vulnerabilities gate was handed and how it was run, such as
-`conductor/lockfiles-empty`. It never writes into a gate's own config.
+`conductor/lockfiles-empty`, and the `conductor/nothing-scanned` note on a
+dep-guard or vault-guard run that examined nothing. It never writes into a
+gate's own config.
 
 Pull-request mode does not change that. On a run with `--trust-base` the
 umbrella reads its OWN policy file from the base ref and passes the same ref
@@ -25,6 +27,13 @@ what each one said was proposed. If this repository disappeared, all three gates
 would still install, configure, and run exactly as they do today, each on
 its own. Keep every change consistent with that: nothing here should make a
 gate depend on the umbrella to function.
+
+The rule is about `conductor run` and the gates. Assessing a repository as
+a whole (grading it against a rubric, reading facts about its reviews and
+checks) is separate work under the Conductor name. It reads the gates'
+reports and the repository, it never changes what `conductor run` reports
+or exits with, and no gate depends on it. This repository ships no command
+for it.
 
 ## Running the gates locally
 

@@ -20,7 +20,11 @@ export interface ManifestFile {
 export interface Manifest {
   version: 1;
   files: ManifestFile[];
-  adopted: { path: string; content: string; product: Product } | null;
+  /**
+   * mode, the adopted hook's permission bits, is optional: manifests written
+   * before init recorded it have none, and revert then restores 0755.
+   */
+  adopted: { path: string; content: string; product: Product; mode?: number } | null;
 }
 
 export function sha256(content: string): string {

@@ -31,6 +31,8 @@ export const BLOCKING_COUNT_MISMATCH = 'conductor/blocking-count-mismatch';
 export const BLOCKING_THRESHOLD_UNKNOWN = 'conductor/blocking-threshold-unknown';
 export const NOTHING_TO_SCAN = 'conductor/nothing-to-scan';
 export const LOCKFILES_EMPTY = 'conductor/lockfiles-empty';
+// A dep-guard or vault-guard run that exited clean and examined nothing.
+export const NOTHING_SCANNED = 'conductor/nothing-scanned';
 export const LOCKFILE_NO_LONGER_SCANNED = 'conductor/lockfile-no-longer-scanned';
 export const MANIFESTS_NOT_HANDED = 'conductor/manifests-not-handed';
 export const OPTION_OVERRIDDEN = 'conductor/option-overridden';
@@ -78,6 +80,7 @@ export const RULE_IDS: ReadonlyArray<{ id: string; class: RuleIdClass }> = [
   { id: BLOCKING_THRESHOLD_UNKNOWN, class: 'diagnostic' },
   { id: NOTHING_TO_SCAN, class: 'diagnostic' },
   { id: LOCKFILES_EMPTY, class: 'diagnostic' },
+  { id: NOTHING_SCANNED, class: 'diagnostic' },
   { id: LOCKFILE_NO_LONGER_SCANNED, class: 'diagnostic' },
   { id: MANIFESTS_NOT_HANDED, class: 'diagnostic' },
   { id: OPTION_OVERRIDDEN, class: 'diagnostic' },

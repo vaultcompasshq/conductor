@@ -51,9 +51,9 @@ with a warning saying so. Install them first if you want them in the
 policy, or enable them by hand later.
 
 If init refuses the hook (a `core.hooksPath` that points outside the
-repository, or a hook another tool owns), it still writes `.guardrails.yaml`,
-says what it wrote and what it refused, and exits 2; the dry run shows the
-same refusal first.
+repository, or a hook another tool owns), it still writes `.guardrails.yaml`
+when there is none yet, says what it wrote and what it refused, and exits 2;
+the dry run shows the same refusal first.
 
 The hook runs the commit stage on each commit: the gates whose `stage` is
 `commit`, which in the policy init writes are the dependency and secrets
@@ -97,7 +97,7 @@ jobs:
           echo "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108  $bin/osv-scanner" | sha256sum -c -
           chmod +x "$bin/osv-scanner"
           echo "$bin" >> "$GITHUB_PATH"
-      - uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+      - uses: vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0
         with:
           stage: ${{ github.event_name == 'push' && 'push' || 'ci' }}
       - uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
@@ -308,13 +308,14 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 1.0.0
+   conductor 1.2.0
    verdict-token: blocked (1)
    gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
    gate secrets (vault-guard 1.15.0): ran, exit 1, 1 blocking
    gate intent (intent-guard): skipped (deferred to stage ci)
    findings: 1 (1 blocking):
    finding: BLOCKING vault-guard vault-guard/anthropic jest.config.mjs:14: Possible secret of type 'anthropic'
+   next-step: secrets (vault-guard) blocked. Full report: add --gate secrets --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
    conductor run: 2 gate(s), 1 finding(s)
 
    dependencies  dep-guard 0.22.1  exit 0  153ms  via dep-guard on path
@@ -334,7 +335,10 @@ required.
 
    The lines under the verdict token are the report's head: one line per
    gate (ran, did not run, skipped or disabled), then how many findings
-   there are and the first ten that block, by name. The sections under them
+   there are and the first ten that block, by name, then, on a run that
+   blocked, one `next-step:` line per gate that blocked: the two flags that,
+   added to the same command, show that gate's full report, and where the
+   documentation says a reviewed finding is recorded. The sections under them
    carry the detail, and every finding that does not block.
 
    The `mode`, `corpusBuiltAt`, `lockfileFormat`, `online`, `lookups` and
@@ -507,6 +511,7 @@ it.
 - The pull-request trust boundary: see [docs/pull-request-trust-boundary.md](docs/pull-request-trust-boundary.md).
 - Intent at a pull request: see [docs/intent-at-a-pull-request.md](docs/intent-at-a-pull-request.md).
 - Upgrading and the defaults per action tag: see [docs/upgrading.md](docs/upgrading.md).
+- What a version number promises: see [docs/release/stability-policy.md](docs/release/stability-policy.md).
 - What each gate does not catch, and what failing closed costs: see [docs/limits.md](docs/limits.md).
 - The Action recipes and inputs are the section [The Action](#the-action) below.
 
@@ -590,9 +595,19 @@ provenance even though all four packages publish it.
 > install succeeds and this step then fails with `EMISSINGSIGNATUREKEY`. A
 > sigstore outage has the same effect. The audit is retried once after a short
 > pause before the step fails, to absorb a one-off registry hiccup. It fails
-> closed on purpose, so that is a red gate rather than a skipped check; pin to
-> `45d2ecc2213244408495c22d0b8da1dc0f1ed288` (v0.4.0), which does not verify,
-> if it blocks you.
+> closed on purpose, so that is a red gate rather than a skipped check, and no
+> input turns it off. The fix is on the runner: let npm reach a registry that
+> serves `/-/npm/v1/keys` (npmjs does) for this job, or have the mirror proxy
+> that path. Pinning the Action to a release before 0.4.1, which
+> predates the audit, is not a workaround either: it removes the verification
+> instead of satisfying it, and that release also predates every later audit
+> fix.
+
+The `working-directory` input (default `.`) is the repository root when the
+checkout is not at the workspace root, for instance a `path:` given to
+`actions/checkout`. The run and the pull request comment steps run there, and
+the `output` path is relative to it; the `sarif` output reports the log's path
+relative to the workspace, which is where your upload step runs.
 
 `--base` is passed only when the `base-ref` input names one; left empty, the
 umbrella reads `GITHUB_BASE_REF` itself and treats an empty value as "not a
@@ -641,8 +656,8 @@ request being judged, and the version-pin protection described above
 "protects nothing" against a tree that controls its own judge (the
 validate step's own comment in `action.yml` says so in those words). A tag
 moves when someone pushes it. Name this action by owner and the full commit
-SHA instead. The recipes in this README name v0.19.2 that way, as
-`vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2`.
+SHA instead. The recipes in this README name v1.2.0 that way, as
+`vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0`.
 
 ```yaml
 name: guardrails
@@ -664,7 +679,7 @@ jobs:
         with:
           node-version: '22.23.4'
       - id: conductor
-        uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+        uses: vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0
         with:
           output: conductor.sarif
       - uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
@@ -774,7 +789,7 @@ jobs:
       # installs those itself, globally. Leave conductor-version unset so the
       # umbrella is the default in the pinned action.yml.
       - id: conductor
-        uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+        uses: vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0
         with:
           output: conductor.sarif
           # The gate versions are left out on purpose: the defaults travel
@@ -1006,7 +1021,7 @@ jobs:
         # seconds) plus 300 seconds for the preview, rounded up. A step
         # timeout below that can kill a full gitleaks scan and leave no verdict.
         timeout-minutes: 30
-        uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+        uses: vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0
         with:
           pr-comment: true
           advisory: true
@@ -1159,7 +1174,7 @@ step and add `pull-requests: write` to the job's `permissions`:
       # the pull request runs before the action in this job: no install, build
       # or test step here; those belong in a separate job. ...
       - id: conductor
-        uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+        uses: vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0
         with:
           output: conductor.sarif
           pr-comment: true
@@ -1259,6 +1274,19 @@ line only when the whole line is built from conductor's own words and
 numbers, and a finding line (whose path, package name and message come from
 the scanned repository) only inside a code block, after conductor has
 escaped and shortened each field.
+Under the findings a blocked run then has one `next-step:` line per gate
+that blocked: which gate, where the full report is (the SARIF log, and on
+a `pull_request` or `pull_request_target` event the pull request comment
+when `pr-comment` is `true`; the report's own line names the CLI flags,
+which a workflow cannot add to the Action's command), and a link to the
+part of the
+[adopter runbook](docs/adopter-runbook.md#record-reviewed-findings)
+that says where a reviewed finding is recorded for each gate. The Action
+writes that line itself, and only for a `next-step:` line of the report's
+closed shape, on a run whose token says it blocked, for a gate whose own
+line says it ran, enforced, and blocked (more than 0 blocking, under a
+findings line that names blocking findings, or a non-zero exit with 0
+blocking), and once per gate.
 
 **The sticky match only ever adopts conductor's own comment.** On
 `pull_request_target` this step runs with a write token even though the
@@ -1286,12 +1314,12 @@ per pull request.
 
 ```yaml
       - id: conductor-package-a
-        uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+        uses: vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0
         with:
           pr-comment: true
           pr-comment-marker: 'package-a'
       - id: conductor-package-b
-        uses: vaultcompasshq/conductor@4dc12804fd6fdab797da63755fc3abfadfe8f885 # v0.19.2
+        uses: vaultcompasshq/conductor@abc649b0e034c15f10911eb7761ce082f5f611fe # v1.2.0
         with:
           pr-comment: true
           pr-comment-marker: 'package-b'
@@ -1413,7 +1441,8 @@ and `conductor/gate-failed`, which count toward the exit code, and diagnostics
 that never do: `conductor/blocking-count-mismatch` and
 `conductor/blocking-threshold-unknown`, plus the `conductor/` notes on what the
 vulnerabilities gate was handed and how it was run, such as
-`conductor/lockfiles-empty`.
+`conductor/lockfiles-empty`, and the `conductor/nothing-scanned` note on a
+dep-guard or vault-guard run that examined nothing.
 
 Also out: intent at the cohesion level, which is what a merge or a
 promotion would want; and anything that
