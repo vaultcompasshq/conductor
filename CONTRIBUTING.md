@@ -43,9 +43,13 @@ turned off:
 
     GIT_CONFIG_GLOBAL=/dev/null pnpm test
 
-Checked with a stand-in global configuration whose `core.hooksPath` hook
-refuses every commit: `tests/nothing-scanned.test.ts` failed 33 of its 35
-tests under it and passed all 35 with `GIT_CONFIG_GLOBAL=/dev/null`. This
+Checked with a stand-in global configuration (a file named by
+`GIT_CONFIG_GLOBAL`) whose `core.hooksPath` hook refuses every commit:
+`tests/nothing-scanned.test.ts`, run alone with one worker on macOS, failed
+33 of its 35 tests under it on each of two runs, and passed all 35 with
+`GIT_CONFIG_GLOBAL=/dev/null`. How many fail depends on the hook and on
+which suites you run; the fact is that a refusing global hook fails the
+commit-making tests. This
 changes only what the test run reads; your own global configuration is
 left as it is. Do not reach for `--no-verify` on your own commits instead:
 a hook failure is a finding.
@@ -191,7 +195,10 @@ check every hit, in the same pull request:
   default is the version that judges an adopter's pull requests. A release
   that bumps `package.json` and leaves this behind publishes a version
   nothing runs.
-- `README.md`, the CI example's four `*-version` lines.
+- `README.md`, the `conductor-version` default in the "Inputs and outputs
+  at a glance" table, and the gate defaults in that table when they move.
+  The CI recipes carry no `*-version` lines any more: they leave those
+  inputs unset on purpose, so the defaults travel with the tag.
 - `action.yml`, the `TAG_CONDUCTOR_MAJOR`, `TAG_CONDUCTOR_MINOR` and
   `TAG_CONDUCTOR_PATCH` constants in the pull-request version-pin step. The
   backward-pin rule measures a `conductor-version` input against these, not
