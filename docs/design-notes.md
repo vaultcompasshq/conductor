@@ -248,9 +248,10 @@ and `getent passwd` lists exactly one account with that primary gid, the
 user's own, with the user's name and uid, so any other line with that
 primary gid refuses, whatever its name, a second line for the same uid
 included. getent is run only on Linux, only when every entry refused
-without a private group is refused for group write alone (an owner or a
-world-writable entry stands whatever the group, and a sticky ancestor
-passes whatever its group), from `/usr/bin/getent` or `/bin/getent`, with
+without a private group is refused for group write alone, and each by a
+group whose gid is the user's primary gid and not 0, the only gid a proof
+could admit (an owner or a world-writable entry stands whatever the group,
+and a sticky ancestor passes whatever its group), from `/usr/bin/getent` or `/bin/getent`, with
 no shell, `LC_ALL=C` as its whole environment, a time limit and an output
 limit; any error, non-zero exit, time-out, carriage return or line that
 does not parse proves nothing, and group write is then refused as before

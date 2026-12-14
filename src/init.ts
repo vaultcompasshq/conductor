@@ -966,16 +966,42 @@ function groupAdmitsNobodyElse(gid: number, who: CommandDirViewer): boolean {
 
 /**
  * Whether proving a private group could change the verdict on `chain`
- * (issue 247): only on linux, and only when every entry refused without one
- * is refused for group write alone. Owner and world write refusals stand
+ * (issue 247): only on linux, only when every entry refused without one is
+ * refused for group write alone, and only when every one of those entries
+ * has `candidateGid` as its group, the user's primary gid, not 0, which is
+ * the only gid a proof could admit. Owner and world write refusals stand
  * whatever the group, and a sticky ancestor passes whatever its group.
  */
-export function privateGroupCouldHelp(chain: readonly DirectoryStat[], who: CommandDirViewer): boolean {
-  if (who.platform !== 'linux') {
+export function privateGroupCouldHelp(
+  chain: readonly DirectoryStat[],
+  who: CommandDirViewer,
+  candidateGid: number | undefined
+): boolean {
+  if (who.platform !== 'linux' || candidateGid === undefined || candidateGid === 0) {
     return false;
   }
   const refused = untrustedEntries(chain, { uid: who.uid, platform: who.platform });
-  return refused.length > 0 && refused.every((entry) => entry.cause === 'group');
+  return (
+    refused.length > 0 &&
+    refused.every((entry) => entry.cause === 'group' && (chain[entry.index] as DirectoryStat).gid === candidateGid)
+  );
+}
+
+/**
+ * The primary gid of the user database entry for `uid`, on linux only;
+ * undefined elsewhere, when there is no uid, or when the entry cannot be
+ * read or names another uid.
+ */
+function primaryGid(uid: number | undefined): number | undefined {
+  if (process.platform !== 'linux' || uid === undefined) {
+    return undefined;
+  }
+  try {
+    const user = os.userInfo();
+    return user.uid === uid ? user.gid : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -1368,7 +1394,8 @@ function recordRuntime(
   //    a group proved private (issue 247), can add a file to it or swap it,
   //    judged on it and every ancestor (commandDirTrusted). The private
   //    group is looked up only on linux, and only when every refusal without
-  //    it is for group write alone (privateGroupCouldHelp). Any stat or git
+  //    it is for group write alone, by the user's primary gid
+  //    (privateGroupCouldHelp). Any stat or git
   //    failure records nothing.
   // When that last rule refused the directory only because it or an
   // ancestor is writable by a group or by others (commandDirRefusal), and
@@ -1395,7 +1422,7 @@ function recordRuntime(
       ) {
         const chain = directoryChain(real);
         const plain: CommandDirViewer = { uid, platform: process.platform };
-        const who: CommandDirViewer = privateGroupCouldHelp(chain, plain)
+        const who: CommandDirViewer = privateGroupCouldHelp(chain, plain, primaryGid(uid))
           ? { ...plain, privateGid: privateGroupGid(uid) }
           : plain;
         if (commandDirTrusted(chain, who)) {

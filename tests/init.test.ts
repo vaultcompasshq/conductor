@@ -2822,8 +2822,12 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
         const probe = spawnSync(command, args, { encoding: 'utf8' });
         return probe.status === 0 ? probe.stdout : null;
       };
-      const gid = Number((out('id', ['-g']) ?? '').trim());
+      const gidText = (out('id', ['-g']) ?? '').trim();
       const name = (out('id', ['-un']) ?? '').trim();
+      // A failed id must fail the test, not quietly read as "not private".
+      expect({ gidText, valid: /^[1-9]\d*$/.test(gidText) }).toEqual({ gidText, valid: true });
+      expect({ name, valid: name !== '' && !/[\s:]/.test(name) }).toEqual({ name, valid: true });
+      const gid = Number(gidText);
       const rows = (text: string | null): string[][] =>
         (text ?? '').split('\n').filter((line) => line !== '').map((line) => line.split(':'));
       const byGid = rows(out('getent', ['group', String(gid)]));
@@ -2844,6 +2848,11 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
 
       const result = init(repo, { runtime: install });
 
+      // Which branch this run asserts, in the CI log: runner values only.
+      process.stderr.write(
+        `issue 247 linux check: primary gid ${gid} (group ${own[0] ?? '(none)'}, user ${name}) is ` +
+          `${privateGroup ? 'private, so the directory is expected recorded' : 'not proved private, so the directory is expected refused'}\n`
+      );
       if (privateGroup) {
         expect(result.hookRuntime).toMatchObject({ recorded: true, commandDir: dir });
         expect(result.hookRuntime).not.toHaveProperty('commandDirRefused');
@@ -3660,7 +3669,7 @@ describe('commandDirTrusted, the owner and mode rule for a recorded command dire
     const chain = [mineGroupWritable, { uid: 1002, gid: privateGid, mode: 0o40755 }, root755];
     expect(commandDirTrusted(chain, { uid: me, platform: 'linux', privateGid })).toBe(false);
     expect(commandDirRefusal('/opt/a/bin', chain, { uid: me, platform: 'linux' })).toBeNull();
-    expect(privateGroupCouldHelp(chain, { uid: me, platform: 'linux' })).toBe(false);
+    expect(privateGroupCouldHelp(chain, { uid: me, platform: 'linux' }, privateGid)).toBe(false);
   });
 });
 
@@ -3814,8 +3823,17 @@ describe('commandDirRefusal and privateGroupCouldHelp, on stats', () => {
     ['an ancestor owned by another user', [{ uid: me, gid: me, mode: 0o40775 }, { uid: 1002, gid: 20, mode: 0o40755 }, root755], 'linux', false],
     ['only a sticky group-writable ancestor', [mine755, { uid: 0, gid: 0, mode: 0o41775 }, root755], 'linux', false],
     ['a group-writable directory on darwin', [{ uid: me, gid: me, mode: 0o40775 }, root755], 'darwin', false],
+    ['a group-writable directory whose gid is not the primary gid', [{ uid: me, gid: 1001, mode: 0o40775 }, root755], 'linux', false],
+    ['one group-writable entry with the primary gid and one without', [{ uid: me, gid: me, mode: 0o40775 }, { uid: me, gid: 1001, mode: 0o40775 }, root755], 'linux', false],
+    ['a group-writable directory with gid 0', [{ uid: me, gid: 0, mode: 0o40775 }, root755], 'linux', false],
   ] as const)('asks getent only when it could change the verdict: %s', (_label, chain, platform, expected) => {
-    expect(privateGroupCouldHelp(chain, { uid: me, platform })).toBe(expected);
+    expect(privateGroupCouldHelp(chain, { uid: me, platform }, me)).toBe(expected);
+  });
+
+  it('asks getent for nothing without a primary gid, or with primary gid 0 (issue 247)', () => {
+    const chain = [{ uid: me, gid: me, mode: 0o40775 }, root755];
+    expect(privateGroupCouldHelp(chain, linux, undefined)).toBe(false);
+    expect(privateGroupCouldHelp([{ uid: 0, gid: 0, mode: 0o40775 }, root755], { uid: 0, platform: 'linux' }, 0)).toBe(false);
   });
 });
 
