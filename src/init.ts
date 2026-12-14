@@ -812,11 +812,12 @@ export interface InitOptions {
   force?: boolean;
 }
 
-function gitOutput(cwd: string, args: string[]): string | null {
+function gitOutput(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env): string | null {
   try {
     return execFileSync('git', args, {
       cwd,
       encoding: 'utf8',
+      env,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
@@ -831,13 +832,13 @@ function gitOutput(cwd: string, args: string[]): string | null {
  * subdirectory and gets a worktree or a submodule right, where `.git` is a
  * file rather than a directory.
  */
-function repoRootOf(cwd: string): string | null {
-  return gitOutput(cwd, ['rev-parse', '--show-toplevel']);
+function repoRootOf(cwd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return gitOutput(cwd, ['rev-parse', '--show-toplevel'], env);
 }
 
 /** Whether git tracks anything under .husky/ at the repository root. */
-function trackedHuskyDirectory(cwd: string): boolean {
-  const listed = gitOutput(cwd, ['ls-files', '--full-name', '--', ':/.husky']);
+function trackedHuskyDirectory(cwd: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const listed = gitOutput(cwd, ['ls-files', '--full-name', '--', ':/.husky'], env);
   return listed !== null && listed.length > 0;
 }
 
@@ -872,9 +873,9 @@ interface HooksDir {
   linked: boolean;
 }
 
-function effectiveHooksDir(cwd: string, root: string): HooksDir {
-  const gitDir = gitOutput(cwd, ['rev-parse', '--git-dir']);
-  const hooksPath = gitOutput(cwd, ['config', '--get', 'core.hooksPath']) ?? '';
+function effectiveHooksDir(cwd: string, root: string, env: NodeJS.ProcessEnv = process.env): HooksDir {
+  const gitDir = gitOutput(cwd, ['rev-parse', '--git-dir'], env);
+  const hooksPath = gitOutput(cwd, ['config', '--get', 'core.hooksPath'], env) ?? '';
 
   // With no core.hooksPath, hooks live in the git DIRECTORY, which is not
   // the working-tree root: for a linked worktree or a submodule it is
@@ -884,7 +885,7 @@ function effectiveHooksDir(cwd: string, root: string): HooksDir {
   // A LINKED WORKTREE has a git directory of its own under the common one,
   // and git runs the common directory's hooks, never a hooks directory
   // under the worktree's own git directory.
-  const commonDir = gitOutput(cwd, ['rev-parse', '--git-common-dir']);
+  const commonDir = gitOutput(cwd, ['rev-parse', '--git-common-dir'], env);
   const linked =
     gitDir !== null &&
     commonDir !== null &&
@@ -946,14 +947,14 @@ interface HookLocation {
  * refusing. Only where git runs .git/hooks: a hooks directory somebody
  * configured is their decision, not a fresh clone.
  */
-function hookLocationFor(cwd: string, root: string): HookLocation {
-  const hooks = effectiveHooksDir(cwd, root);
+function hookLocationFor(cwd: string, root: string, env: NodeJS.ProcessEnv = process.env): HookLocation {
+  const hooks = effectiveHooksDir(cwd, root, env);
   const executedHookPath = path.join(hooks.dir, 'pre-commit');
   const huskyByShape = huskyDirectoryFor(hooks.dir);
   let huskyDeclaredIn: string | null = null;
   let huskyDir = huskyByShape;
   if (huskyByShape === null && !hooks.configured) {
-    huskyDeclaredIn = declaredHusky(root) ?? (trackedHuskyDirectory(cwd) ? 'a tracked .husky/ directory' : null);
+    huskyDeclaredIn = declaredHusky(root) ?? (trackedHuskyDirectory(cwd, env) ? 'a tracked .husky/ directory' : null);
     if (huskyDeclaredIn !== null) {
       huskyDir = path.join(root, '.husky');
     }
@@ -2191,29 +2192,31 @@ function refuseHook(
  * commits yet, recognised explicitly: HEAD names a branch and no ref by that
  * name exists.
  */
-function manifestTracked(root: string): boolean {
+function manifestTracked(root: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const pathspec = `:(icase)${MANIFEST_RELATIVE_PATH}`;
-  const inIndex = gitOutput(root, ['ls-files', '--', pathspec]);
+  const inIndex = gitOutput(root, ['ls-files', '--', pathspec], env);
   if (inIndex === null || inIndex.length > 0) {
     return true;
   }
-  if (gitOutput(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) === null) {
-    const branch = gitOutput(root, ['symbolic-ref', '--quiet', 'HEAD']);
+  if (gitOutput(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], env) === null) {
+    const branch = gitOutput(root, ['symbolic-ref', '--quiet', 'HEAD'], env);
     const unborn =
       branch !== null &&
       branch.length > 0 &&
-      gitOutput(root, ['for-each-ref', '--format=%(refname)', branch]) === '';
+      gitOutput(root, ['for-each-ref', '--format=%(refname)', branch], env) === '';
     return !unborn;
   }
   // ls-tree takes no pathspec magic, so HEAD is compared with the empty tree,
   // which lists every path HEAD has that matches the case-insensitive spec.
-  const emptyTree = gitOutput(root, ['hash-object', '-t', 'tree', '--stdin']);
+  const emptyTree = gitOutput(root, ['hash-object', '-t', 'tree', '--stdin'], env);
   if (emptyTree === null) {
     return true;
   }
-  const inHead = gitOutput(root, [
-    'diff', '--name-only', '--no-renames', '--no-ext-diff', emptyTree, 'HEAD', '--', pathspec,
-  ]);
+  const inHead = gitOutput(
+    root,
+    ['diff', '--name-only', '--no-renames', '--no-ext-diff', emptyTree, 'HEAD', '--', pathspec],
+    env
+  );
   return inHead === null || inHead.length > 0;
 }
 
@@ -2384,6 +2387,141 @@ export interface RevertResult {
 }
 
 /**
+ * The environment for every git call revert makes (issue 236): git finds
+ * the repository from the directory revert runs in, as workTreeAt does,
+ * and never from GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR. With GIT_DIR set
+ * to a nested repository's git directory, the hook in that repository read
+ * as init's own, and a forged manifest in the outer one got it removed.
+ * GIT_CONFIG_COUNT and its keys are kept: the command a refusal below
+ * prints sets core.hooksPath for one run that way.
+ */
+function revertGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) {
+    delete env[name];
+  }
+  return env;
+}
+
+/**
+ * Whether git says `key` is not set anywhere it reads: exit 1 with nothing
+ * printed. Set, or any other answer, is false.
+ */
+function gitConfigUnset(cwd: string, key: string, env: NodeJS.ProcessEnv): boolean {
+  const probe = spawnSync('git', ['config', '--get-all', key], {
+    cwd,
+    encoding: 'utf8',
+    env,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  return probe.error === undefined && probe.status === 1 && probe.stdout === '';
+}
+
+/**
+ * Whether the core.hooksPath value git uses (the last one it reads) comes
+ * from the repository's own config file, or from a global config file
+ * itself (issue 236): not from a file either of them includes, a worktree
+ * config file, the system file, the command line or the environment, any of
+ * which can make the value differ from one checkout or one run to another.
+ * A relative origin is git's, relative to the top of the working tree.
+ */
+function hooksPathFromOwnConfig(cwd: string, root: string, commonDir: string, env: NodeJS.ProcessEnv): boolean {
+  const fields = (
+    gitOutput(cwd, ['config', '-z', '--show-scope', '--show-origin', '--get-all', 'core.hooksPath'], env) ?? ''
+  ).split('\0');
+  // scope, origin and value for each entry, then the empty field after the last NUL.
+  if (fields.length < 4 || (fields.length - 1) % 3 !== 0) {
+    return false;
+  }
+  const scope = fields[fields.length - 4];
+  const origin = fields[fields.length - 3] ?? '';
+  if (!origin.startsWith('file:')) {
+    return false;
+  }
+  const file = realOrResolved(path.resolve(root, origin.slice('file:'.length)));
+  if (scope === 'local') {
+    return file === realOrResolved(path.join(commonDir, 'config'));
+  }
+  if (scope !== 'global') {
+    return false;
+  }
+  const direct = (
+    gitOutput(cwd, ['config', '-z', '--global', '--no-includes', '--show-origin', '--get-all', 'core.hooksPath'], env) ??
+    ''
+  ).split('\0');
+  for (let index = 0; index + 1 < direct.length; index += 2) {
+    const own = direct[index] ?? '';
+    if (own.startsWith('file:') && realOrResolved(path.resolve(root, own.slice('file:'.length))) === file) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Why a parsed manifest does not have the shape init writes, or null when
+ * it does: an object whose `files` is a list and whose `adopted` is null or
+ * an object. Anything else is malformed and nothing in it is acted on; a
+ * missing `adopted` used to crash revert (issue 236).
+ */
+function manifestShapeProblem(manifest: unknown): string | null {
+  if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
+    return 'it is not a JSON object';
+  }
+  const record = manifest as Record<string, unknown>;
+  if (!Array.isArray(record.files)) {
+    return 'its files is not a list';
+  }
+  if (!('adopted' in record)) {
+    return 'it has no adopted field (null when init adopted no hook)';
+  }
+  const adopted = record.adopted;
+  if (adopted !== null && (typeof adopted !== 'object' || Array.isArray(adopted))) {
+    return 'its adopted field is neither null nor an object';
+  }
+  return null;
+}
+
+/**
+ * The ways out of a refused hook entry that could be the hook init wrote
+ * before core.hooksPath changed, with no adopted hook (issue 236). The
+ * route through core.hooksPath sets it for ONE run through the environment
+ * and never writes git config: a command that sets it, reverts, and sets
+ * it back leaves it pointing at the former directory when the restore
+ * fails or is interrupted, writes a local key the user never had when the
+ * value came from an include or the global file, and has git run that
+ * directory's hooks meanwhile for anything else polling the repository.
+ * The command is printed only when the value is plain (formerHooksPath),
+ * labelled as POSIX sh; otherwise the same route is described in prose.
+ */
+function hookEntryWaysOut(entry: string, former: { value: string; printable: boolean } | null): string {
+  const byHand =
+    `check that ${entry} is the hook init wrote and delete it and ${MANIFEST_RELATIVE_PATH} by hand ` +
+    `(${POLICY_FILE_NAME} is left behind for you to remove too)`;
+  if (former === null) {
+    return `If so, ${byHand}. Otherwise repair or delete the manifest by hand.`;
+  }
+  if (!former.printable) {
+    return (
+      `If so, and ${entry} is the hook init wrote, run --revert once with core.hooksPath set to the ` +
+      'directory it is in, through the environment (GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=core.hooksPath ' +
+      'and GIT_CONFIG_VALUE_0 set to that directory, git 2.31 or later), which changes no git config; ' +
+      `that directory's name is not printed as a command here. Or ${byHand}. Otherwise repair or ` +
+      'delete the manifest by hand.'
+    );
+  }
+  const command =
+    `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=${shellWord(former.value)} ` +
+    'conductor init --revert';
+  return (
+    `If so, and ${entry} is the hook init wrote, this command (POSIX sh, git 2.31 or later) runs ` +
+    `--revert once with core.hooksPath set to ${former.value} and changes no git config: ${command} ` +
+    `(add --dry-run first to see what it would remove). Or ${byHand}. Otherwise repair or delete ` +
+    'the manifest by hand.'
+  );
+}
+
+/**
  * Removes exactly what init wrote, and nothing else.
  *
  * A file whose contents no longer match what the manifest recorded is left
@@ -2420,8 +2558,9 @@ export function revertInit(options: InitOptions): RevertResult {
   // for it, so the flag whose help promised it would write nothing performed a
   // real destructive revert.
   const dryRun = Boolean(options.dryRun);
+  const env = revertGitEnv();
 
-  const root = repoRootOf(options.cwd);
+  const root = repoRootOf(options.cwd, env);
   if (root === null) {
     conflicts.push({
       path: '.git',
@@ -2478,7 +2617,7 @@ export function revertInit(options: InitOptions): RevertResult {
   // init writes the manifest and ignores .guardrails/, so a manifest git
   // tracks came from a commit, and a commit can name any path in it, with any
   // content to restore there. Nothing in such a file is acted on.
-  if (manifestTracked(root)) {
+  if (manifestTracked(root, env)) {
     conflicts.push({
       path: MANIFEST_RELATIVE_PATH,
       reason: 'manifest-tracked',
@@ -2520,6 +2659,20 @@ export function revertInit(options: InitOptions): RevertResult {
         'the hook that --adopt replaced, so recover that content from it before deleting ' +
         'anything. Only then delete it and remove the hook and the policy file yourself, and ' +
         're-run init.',
+    });
+    return { ok: false, actions, conflicts, dryRun };
+  }
+  const malformed = manifestShapeProblem(manifest);
+  if (malformed !== null) {
+    conflicts.push({
+      path: MANIFEST_RELATIVE_PATH,
+      reason: 'manifest-unreadable',
+      guidance:
+        `${MANIFEST_RELATIVE_PATH} parses, but ${malformed}, so it is not a record init wrote and ` +
+        'nothing in it was acted on: nothing was removed and nothing was guessed. Repair the file by ' +
+        'hand if you know what belongs in it. If init ran with --adopt, this file may hold the only ' +
+        'copy of the hook that --adopt replaced, so recover that content from it before deleting ' +
+        'anything.',
     });
     return { ok: false, actions, conflicts, dryRun };
   }
@@ -2594,9 +2747,11 @@ export function revertInit(options: InitOptions): RevertResult {
   // Two computed paths count as init's own hook: the one --hook writes now,
   // and pre-commit in the effective hooks directory, which is where --hook
   // wrote before husky was declared since. A core.hooksPath changed since
-  // init is NOT covered: the hook init wrote is then in neither place, and
-  // its entry is refused as manifest-hook-path-not-hook.
-  const location = hookLocationFor(options.cwd, root);
+  // init is covered only for git's default hooks directory, to delete and
+  // never to restore to (formerDefaultHook below, issue 236); a hook entry
+  // anywhere else is refused as manifest-hook-path-not-hook, with a command
+  // for one run with the former hooks path where one can be printed.
+  const location = hookLocationFor(options.cwd, root, env);
   const ownHooks = [...new Set([location.hookPath, location.executedHookPath])].flatMap(
     (hookPath) => {
       const real = resolveThroughLinks(hookPath);
@@ -2604,12 +2759,17 @@ export function revertInit(options: InitOptions): RevertResult {
     }
   );
   const realRoot = realOrResolved(root);
-  const gitDirs = [
-    gitOutput(options.cwd, ['rev-parse', '--git-dir']),
-    gitOutput(options.cwd, ['rev-parse', '--git-common-dir']),
-  ]
+  // Both relative to the directory revert runs in when git gives them
+  // relative, as --git-common-dir does from a subdirectory.
+  const gitDirRaw = gitOutput(options.cwd, ['rev-parse', '--git-dir'], env);
+  const commonDirRaw = gitOutput(options.cwd, ['rev-parse', '--git-common-dir'], env);
+  const gitDirs = [gitDirRaw, commonDirRaw]
     .filter((dir): dir is string => dir !== null)
     .map((dir) => path.resolve(options.cwd, dir));
+  const commonDir = commonDirRaw === null ? null : path.resolve(options.cwd, commonDirRaw);
+  // git's default hooks directory, the one a repository with no
+  // core.hooksPath runs: hooks in the common git directory.
+  const defaultHooksDir = commonDir === null ? null : path.join(commonDir, 'hooks');
   // root/.git itself as well: in a linked worktree or a submodule it is a
   // FILE pointing at the git directory, not the git directory.
   const guardedDirs = [...gitDirs, path.join(root, '.git')];
@@ -2668,9 +2828,101 @@ export function revertInit(options: InitOptions): RevertResult {
         }
       }
     }
-    const listed = gitOutput(realRoot, ['ls-files', '--', `:(literal)${path.relative(realRoot, at)}`]);
+    const listed = gitOutput(realRoot, ['ls-files', '--', `:(literal)${path.relative(realRoot, at)}`], env);
     return listed === null || listed.length > 0 ? 'git tracks it' : null;
   };
+  // ISSUE 236, ACCEPTANCE D. pre-commit in git's default hooks directory is
+  // the hook init wrote before core.hooksPath was set (husky 9 setting
+  // .husky/_ is the common case). It counts as init's own hook a third way,
+  // for DELETION ONLY, and only when every one of these holds; otherwise
+  // the entry is refused as before:
+  //  - core.hooksPath is set now and is not that directory;
+  //  - no hook was adopted (adopted is null), since adopted content is never
+  //    restored there: the manifest is untracked and forgeable, and writing
+  //    its content into a hooks directory git may run is the restore that
+  //    PR 232 closed;
+  //  - this is not a linked worktree and extensions.worktreeConfig is not
+  //    set, and the core.hooksPath git uses comes from the repository's own
+  //    config file or a global config file itself (hooksPathFromOwnConfig).
+  //    With per-worktree or conditional config, or a value from an include,
+  //    the default hooks directory can be the live hook of another
+  //    checkout, and a forged manifest got it deleted;
+  //  - the entry sits and resolves there (both spellings), is a regular
+  //    file or nothing at all, and what it resolves to is not tracked (a
+  //    .git/hooks linked to a tracked directory) or, outside the working
+  //    tree, is in the common git directory.
+  // The marker and digest rules below still decide whether it is removed.
+  const formerDefaultHook = ((): { real: string; at: string } | null => {
+    if (
+      manifest.adopted !== null ||
+      !location.hooks.configured ||
+      location.hooks.isDefault ||
+      location.hooks.linked ||
+      gitDirRaw === null ||
+      commonDir === null ||
+      defaultHooksDir === null ||
+      !samePath(path.resolve(options.cwd, gitDirRaw), commonDir) ||
+      !gitConfigUnset(options.cwd, 'extensions.worktreeConfig', env) ||
+      !hooksPathFromOwnConfig(options.cwd, root, commonDir, env)
+    ) {
+      return null;
+    }
+    const hookPath = path.join(defaultHooksDir, 'pre-commit');
+    const real = resolveThroughLinks(hookPath);
+    const at = located(hookPath);
+    if (real === null || at === null) {
+      return null;
+    }
+    let entry;
+    try {
+      entry = lstatSync(at);
+    } catch {
+      entry = undefined;
+    }
+    if (entry !== undefined && !entry.isFile()) {
+      return null;
+    }
+    if (isWithin(realRoot, real)) {
+      const listed = gitOutput(realRoot, ['ls-files', '--', `:(literal)${path.relative(realRoot, real)}`], env);
+      if (listed === null || listed.length > 0) {
+        return null;
+      }
+    } else if (!isWithin(realOrResolved(commonDir), real)) {
+      return null;
+    }
+    return { real, at };
+  })();
+  // The core.hooksPath value for one run of revert that would find a
+  // refused hook entry where init wrote it (issue 236): its directory,
+  // when that is git's default hooks directory (as an absolute path) or a
+  // directory in the working tree outside every git directory (relative to
+  // the root, as core.hooksPath reads it). `printable` only when the value
+  // is plain enough to print as a command for any POSIX sh: letters,
+  // digits, `_`, `.`, `/` and `-`, not starting with `-`. Null when the
+  // entry is in neither place, so no route through core.hooksPath is
+  // offered. Asked only of an entry notInitsHook passed.
+  const formerHooksPath = (candidate: string): { value: string; printable: boolean } | null => {
+    const at = located(candidate);
+    if (at === null) {
+      return null;
+    }
+    const dir = path.dirname(at);
+    let value: string;
+    if (defaultHooksDir !== null && realOrResolved(dir) === realOrResolved(defaultHooksDir)) {
+      value = realOrResolved(defaultHooksDir);
+    } else if (isWithin(realRoot, dir) && !realGitDirs.some((gitDir) => isWithin(gitDir, dir))) {
+      value = path.relative(realRoot, dir).split(path.sep).join('/') || '.';
+    } else {
+      return null;
+    }
+    return { value, printable: /^[A-Za-z0-9_./-]+$/.test(value) && !value.startsWith('-') };
+  };
+  const oneRunRoute =
+    'through the environment (GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=core.hooksPath and GIT_CONFIG_VALUE_0 ' +
+    'set to that directory, git 2.31 or later), which changes no git config';
+  const readAdoptedFirst = (): string =>
+    `read adopted.content in ${MANIFEST_RELATIVE_PATH} first: a revert writes it into the hooks ` +
+    'directory as an executable hook, and anyone who can write in this checkout can change the manifest. ';
   for (const file of manifest.files) {
     // A hook entry by both spellings as well: it must resolve to an own hook
     // AND sit where that hook sits. Judged by the target alone, another link
@@ -2681,7 +2933,8 @@ export function revertInit(options: InitOptions): RevertResult {
     if (
       file.kind === 'hook' &&
       at !== null &&
-      ownHooks.some((own) => own.at === at && own.real === real)
+      (ownHooks.some((own) => own.at === at && own.real === real) ||
+        (formerDefaultHook !== null && formerDefaultHook.at === at && formerDefaultHook.real === real))
     ) {
       continue;
     }
@@ -2720,12 +2973,10 @@ export function revertInit(options: InitOptions): RevertResult {
                 : `${keepAdopted}So ${copyFirst}`)
             : 'core.hooksPath, or the husky setup, may have changed since init. ' +
               (manifest.adopted === null
-                ? 'If so, there are two ways out: set it back to where init wrote the hook and ' +
-                  `re-run --revert, or check that ${file.path} is the hook init wrote and delete it ` +
-                  `and ${MANIFEST_RELATIVE_PATH} by hand (${POLICY_FILE_NAME} is left behind for ` +
-                  'you to remove too). Otherwise repair or delete the manifest by hand.'
-                : 'If so, set it back to where init wrote the hook and re-run --revert, which ' +
-                  `restores that hook. ${keepAdopted}If you cannot, ${copyFirst}`)),
+                ? hookEntryWaysOut(file.path, formerHooksPath(file.path))
+                : `If so, ${readAdoptedFirst()}Then run --revert once with core.hooksPath set to ` +
+                  `where init wrote the hook, ${oneRunRoute}; that restores the adopted hook. ` +
+                  `${keepAdopted}If you cannot, ${copyFirst}`)),
       });
       continue;
     }
@@ -2754,9 +3005,9 @@ export function revertInit(options: InitOptions): RevertResult {
         `hook init writes in this repository (${relative(location.hookPath)}), so nothing was ` +
         'written or removed. Adopted content is only ever restored to that hook, and the ' +
         'manifest holds the only copy of it. If core.hooksPath or the husky setup changed since ' +
-        'init, set it back to where init wrote the hook and re-run --revert, which restores it. ' +
-        'If you cannot, copy that hook out of adopted.content first, then repair or delete the ' +
-        'manifest.',
+        `init, ${readAdoptedFirst()}Then run --revert once with core.hooksPath set to where init ` +
+        `wrote the hook, ${oneRunRoute}; that restores it. If you cannot, copy that hook out of ` +
+        'adopted.content first, then repair or delete the manifest.',
     });
   }
   if (conflicts.length > 0) {

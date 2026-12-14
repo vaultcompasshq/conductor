@@ -4729,12 +4729,16 @@ describe('a manifest cannot reach into the git directory', () => {
     expect(guidance).not.toContain('check that');
     expect(guidance).not.toContain('delete it');
     expect(guidance).toContain('Repair or delete the manifest');
+    // And never a command that would run the revert against it.
+    expect(guidance).not.toContain('GIT_CONFIG');
+    expect(guidance).not.toContain('git config core.hooksPath');
   }
 
-  // Issue 236 is not fixed: a hook entry left behind by a core.hooksPath
-  // changed since init is refused, and the guidance says how to get out. A
-  // manifest is forgeable by anyone who can write the checkout, so a marked
-  // pre-commit file elsewhere in the working tree is never taken for init's.
+  // Issue 236: a hook entry left behind in a working-tree hooks directory
+  // by a core.hooksPath changed since init is still refused, and the
+  // guidance prints the command that reverts it for one run. A manifest is
+  // forgeable by anyone who can write the checkout, so a marked pre-commit
+  // file elsewhere in the working tree is never taken for init's.
   it('refuses a hook entry at the former core.hooksPath even with --force, and the guidance names core.hooksPath (issue 236)', () => {
     const repo = gitRepo();
     const oldHook = path.join(repo, 'hooks-a', 'pre-commit');
@@ -4751,7 +4755,14 @@ describe('a manifest cannot reach into the git directory', () => {
     const guidance = result.conflicts[0]?.guidance ?? '';
     expect(guidance).toContain('core.hooksPath');
     expect(guidance).toContain('hooks-b/pre-commit');
-    expect(guidance).toContain('set it back to where init wrote the hook and re-run --revert');
+    // The exact command, for one run, through the environment: nothing
+    // that writes core.hooksPath into git config.
+    expect(guidance).toContain(
+      "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0='hooks-a' conductor init --revert"
+    );
+    expect(guidance).toContain('POSIX sh');
+    expect(guidance).toContain('git 2.31 or later');
+    expect(guidance).not.toMatch(/git config core\.hooksPath|--unset/);
     expect(guidance).toContain(`delete it and ${MANIFEST_RELATIVE_PATH} by hand`);
     expect(guidance).toContain(`${POLICY_FILE_NAME} is left behind`);
     expect(result.actions).toEqual([]);
@@ -4783,14 +4794,14 @@ describe('a manifest cannot reach into the git directory', () => {
     expect(guidance).toContain('only copy');
     expect(result.conflicts[1]?.guidance).toContain('only copy');
     expect(result.actions).toEqual([]);
-    expect(guidance).toContain('set it back to where init wrote the hook and re-run --revert');
+    expect(guidance).toMatch(/read adopted\.content in .* first/);
     const kept = JSON.parse(readFileSync(path.join(repo, MANIFEST_RELATIVE_PATH), 'utf8')) as {
       adopted: { content: string } | null;
     };
     expect(kept.adopted?.content).toBe(original);
   });
 
-  it('leads both adopted-hook refusals with setting the hooks path back, and never says delete the manifest before adopted.content', () => {
+  it('leads both adopted-hook refusals with reading adopted.content, then the one-run hooks path, and never says delete the manifest before adopted.content', () => {
     const repo = gitRepo();
     const oldHook = path.join(repo, 'hooks-a', 'pre-commit');
     execFileSync('git', ['config', 'core.hooksPath', 'hooks-a'], { cwd: repo });
@@ -4807,9 +4818,11 @@ describe('a manifest cannot reach into the git directory', () => {
     ]);
     for (const { guidance } of result.conflicts) {
       expect(guidance).toContain('only copy');
-      const safe = guidance.indexOf('set it back to where init wrote the hook and re-run --revert');
-      expect(safe).toBeGreaterThanOrEqual(0);
-      expect(safe).toBeLessThan(guidance.indexOf('adopted.content'));
+      const read = guidance.search(/read adopted\.content in .* first/);
+      const route = guidance.indexOf('GIT_CONFIG_COUNT');
+      expect(read).toBeGreaterThanOrEqual(0);
+      expect(route).toBeGreaterThan(read);
+      expect(guidance).not.toContain("GIT_CONFIG_VALUE_0='");
       for (const sentence of guidance.split(/(?<=\.)\s+/)) {
         const del = sentence.indexOf('delete the manifest');
         if (del >= 0) {
@@ -5944,5 +5957,379 @@ describe('re-init over the hook body 1.2.0 actually shipped', () => {
     ['a command after a recorded value', V120_RECORDED.replace("'/opt/probe/g/bin'", "'/opt/probe/g/bin'; touch pwned")],
   ])('still refuses a 1.2.0 hook somebody edited with %s, with no manifest', (_label, text) => {
     expect(init(hookWith(text)).conflicts[0]?.reason).toBe('changed-since-init');
+  });
+});
+
+/**
+ * Issue 236: a revert after core.hooksPath changed since init. The hook
+ * init wrote in git's default hooks directory is removed (delete only)
+ * under the conditions in docs/INVARIANTS.md; anywhere else the refusal
+ * prints a command that sets core.hooksPath for one run through the
+ * environment, and never one that writes git config.
+ */
+describe('revert after core.hooksPath changed since init (issue 236)', () => {
+  const digest = (content: string): string => createHash('sha256').update(content).digest('hex');
+  const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'cli.js');
+  const COMMAND = /GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core\.hooksPath GIT_CONFIG_VALUE_0='[^']*' conductor init --revert/;
+
+  function writeManifest(repo: string, manifest: unknown): void {
+    mkdirSync(path.join(repo, '.guardrails'), { recursive: true });
+    writeFileSync(path.join(repo, MANIFEST_RELATIVE_PATH), `${JSON.stringify(manifest, null, 2)}\n`);
+  }
+
+  function withEnv<T>(values: Record<string, string>, run: () => T): T {
+    const saved = Object.keys(values).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, values);
+    try {
+      return run();
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    }
+  }
+
+  /** init with no core.hooksPath, so the hook is in .git/hooks; then a hooks path is set. */
+  function defaultHookThenHooksPath(value = 'hooks-b'): { repo: string; hookPath: string } {
+    const repo = gitRepo();
+    expect(init(repo).ok).toBe(true);
+    const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+    expect(readFileSync(hookPath, 'utf8')).toContain(MANAGED_HOOK_MARKER);
+    execFileSync('git', ['config', 'core.hooksPath', value], { cwd: repo });
+    return { repo, hookPath };
+  }
+
+  function expectNothingRemoved(repo: string, hookPath: string, hook: string): void {
+    expect(readFileSync(hookPath, 'utf8')).toBe(hook);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(true);
+  }
+
+  it.each([
+    ['a hooks directory in the working tree', 'hooks-b', false],
+    ["husky 9's generated directory", '.husky/_', true],
+  ])('removes the hook init wrote in .git/hooks after core.hooksPath was set to %s, dry run and real run alike', (_label, value, husky) => {
+    const repo = gitRepo();
+    expect(init(repo).ok).toBe(true);
+    const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+    if (husky) {
+      writeHuskyGenerated(repo);
+    }
+    execFileSync('git', ['config', 'core.hooksPath', value], { cwd: repo });
+
+    const dry = revertInit({ cwd: repo, pathValue: '', dryRun: true });
+    expect(existsSync(hookPath)).toBe(true);
+    const result = revertInit({ cwd: repo, pathValue: '' });
+
+    expect(result.conflicts).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(dry.ok).toBe(true);
+    expect(dry.actions).toEqual(result.actions);
+    expect(result.actions).toContainEqual({ kind: 'remove', path: '.git/hooks/pre-commit', detail: 'removed' });
+    expect(existsSync(hookPath)).toBe(false);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(false);
+    expect(execFileSync('git', ['config', '--get', 'core.hooksPath'], { cwd: repo, encoding: 'utf8' }).trim()).toBe(value);
+  });
+
+  it('removes it when revert runs from a subdirectory, where git gives the common directory relative to it', () => {
+    const { repo, hookPath } = defaultHookThenHooksPath();
+    const sub = path.join(repo, 'sub', 'deeper');
+    mkdirSync(sub, { recursive: true });
+
+    const result = revertInit({ cwd: sub, pathValue: '' });
+
+    expect(result.conflicts).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(existsSync(hookPath)).toBe(false);
+  });
+
+  it('refuses a hook somebody edited without --force, and removes it with --force', () => {
+    const { repo, hookPath } = defaultHookThenHooksPath();
+    writeFileSync(hookPath, `${readFileSync(hookPath, 'utf8')}echo edited\n`);
+
+    const refused = revertInit({ cwd: repo, pathValue: '' });
+    expect(refused.ok).toBe(false);
+    expect(refused.conflicts.map((c) => c.reason)).toEqual(['changed-since-init']);
+    expect(existsSync(hookPath)).toBe(true);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
+
+    const forced = revertInit({ cwd: repo, pathValue: '', force: true });
+    expect(forced.ok).toBe(true);
+    expect(existsSync(hookPath)).toBe(false);
+  });
+
+  it('leaves a file without the managed marker in .git/hooks alone, whatever its digest', () => {
+    const { repo, hookPath } = defaultHookThenHooksPath();
+    const mine = '#!/bin/sh\necho my own hook\n';
+    writeFileSync(hookPath, mine);
+    const manifestPath = path.join(repo, MANIFEST_RELATIVE_PATH);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.files = manifest.files.map((file: { kind: string; sha256: string }) =>
+      file.kind === 'hook' ? { ...file, sha256: digest(mine) } : file
+    );
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
+
+    expect(readFileSync(hookPath, 'utf8')).toBe(mine);
+    expect(result.actions).toContainEqual({
+      kind: 'skip',
+      path: '.git/hooks/pre-commit',
+      detail: 'not a hook conductor wrote (no managed marker), left alone',
+    });
+  });
+
+  it('refuses with an adopted hook recorded, removes nothing, and prints no command, only prose that says to read adopted.content first', () => {
+    const repo = gitRepo();
+    const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+    mkdirSync(path.dirname(hookPath), { recursive: true });
+    writeFileSync(hookPath, `#!/bin/sh\n# ${DEP_GUARD_HOOK_MARKER}\ndep-guard scan --staged\n`);
+    expect(init(repo, { adopt: true }).ok).toBe(true);
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: repo });
+    const hook = readFileSync(hookPath, 'utf8');
+
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual([
+      'manifest-hook-path-not-hook',
+      'manifest-adopted-path-not-hook',
+    ]);
+    expect(result.actions).toEqual([]);
+    expectNothingRemoved(repo, hookPath, hook);
+    for (const { guidance } of result.conflicts) {
+      expect(guidance).not.toMatch(COMMAND);
+      expect(guidance).not.toContain("GIT_CONFIG_VALUE_0='");
+      expect(guidance).toMatch(/read adopted\.content in .* first/);
+      expect(guidance.indexOf('adopted.content')).toBeLessThan(guidance.indexOf('GIT_CONFIG_COUNT'));
+    }
+  });
+
+  it('refuses when .git/hooks is a link to a tracked directory, and the tracked hook survives', () => {
+    const repo = gitRepo();
+    const tracked = path.join(repo, 'githooks', 'pre-commit');
+    const content = `#!/bin/sh\n# ${MANAGED_HOOK_MARKER}\necho team hook\n`;
+    mkdirSync(path.dirname(tracked));
+    writeFileSync(tracked, content);
+    execFileSync('git', ['add', 'githooks/pre-commit'], { cwd: repo });
+    execFileSync('git', ['commit', '--quiet', '-m', 'team hook'], { cwd: repo });
+    rmSync(path.join(repo, '.git', 'hooks'), { recursive: true, force: true });
+    symlinkSync(path.join('..', 'githooks'), path.join(repo, '.git', 'hooks'));
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: repo });
+    writeManifest(repo, {
+      version: 1,
+      files: [{ path: '.git/hooks/pre-commit', sha256: digest(content), kind: 'hook' }],
+      adopted: null,
+    });
+
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expect(readFileSync(tracked, 'utf8')).toBe(content);
+  });
+
+  it('refuses from a linked worktree whose common directory sits inside it, and the hook there survives', () => {
+    // The only layout where the common hooks directory is inside a linked
+    // worktree's root, so that containment passes and the linked-worktree
+    // rule is what refuses: the main checkout's git directory moved into
+    // the linked worktree, both .git files pointed at it.
+    const parent = realpathSync(tempDir());
+    const main = path.join(parent, 'main');
+    const linked = path.join(parent, 'linked');
+    execFileSync('git', ['init', '--quiet', '-b', 'main', main]);
+    execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '--quiet', '--allow-empty', '-m', 'base'], { cwd: main });
+    execFileSync('git', ['worktree', 'add', '--quiet', linked], { cwd: main });
+    const store = path.join(linked, 'store');
+    renameSync(path.join(main, '.git'), store);
+    writeFileSync(path.join(main, '.git'), `gitdir: ${store}\n`);
+    writeFileSync(path.join(linked, '.git'), `gitdir: ${path.join(store, 'worktrees', 'linked')}\n`);
+    expect(execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: linked, encoding: 'utf8' }).trim()).toBe(store);
+    // The main checkout's live hook, conductor's own. init cannot write it
+    // from the main checkout in this layout (it is outside that root), so
+    // it is written as init would write it.
+    const hookPath = path.join(store, 'hooks', 'pre-commit');
+    mkdirSync(path.dirname(hookPath), { recursive: true });
+    const hook = renderHook(null);
+    writeFileSync(hookPath, hook);
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: main });
+    writeManifest(linked, {
+      version: 1,
+      files: [{ path: 'store/hooks/pre-commit', sha256: digest(hook), kind: 'hook' }],
+      adopted: null,
+    });
+
+    const result = revertInit({ cwd: linked, pathValue: '', force: true });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expect(result.actions).toEqual([]);
+    expect(readFileSync(hookPath, 'utf8')).toBe(hook);
+  });
+
+  it('refuses when extensions.worktreeConfig is set, even with core.hooksPath in the repository config', () => {
+    const { repo, hookPath } = defaultHookThenHooksPath();
+    execFileSync('git', ['config', 'extensions.worktreeConfig', 'true'], { cwd: repo });
+    const hook = readFileSync(hookPath, 'utf8');
+
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expectNothingRemoved(repo, hookPath, hook);
+    // Prints the one-run command naming git's default hooks directory by its absolute path.
+    const absolute = realpathSync(path.join(repo, '.git', 'hooks'));
+    expect(result.conflicts[0]?.guidance).toContain(
+      `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0='${absolute}' conductor init --revert`
+    );
+  });
+
+  it('refuses when core.hooksPath comes from a file the repository config includes', () => {
+    const repo = gitRepo();
+    expect(init(repo).ok).toBe(true);
+    const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+    const hook = readFileSync(hookPath, 'utf8');
+    writeFileSync(path.join(repo, 'included.cfg'), '[core]\n\thooksPath = hooks-b\n');
+    execFileSync('git', ['config', 'include.path', '../included.cfg'], { cwd: repo });
+    expect(execFileSync('git', ['config', '--get', 'core.hooksPath'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('hooks-b');
+
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expectNothingRemoved(repo, hookPath, hook);
+  });
+
+  it('refuses when core.hooksPath comes from the environment rather than a config file', () => {
+    const repo = gitRepo();
+    expect(init(repo).ok).toBe(true);
+    const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+    const hook = readFileSync(hookPath, 'utf8');
+
+    const result = withEnv(
+      { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: 'hooks-b' },
+      () => revertInit({ cwd: repo, pathValue: '', force: true })
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    expectNothingRemoved(repo, hookPath, hook);
+  });
+
+  it("does not follow GIT_DIR: a forged manifest naming a nested repository's hook is refused, and the hook survives", () => {
+    const repo = gitRepo();
+    const sub = path.join(repo, 'sub');
+    mkdirSync(sub);
+    execFileSync('git', ['init', '--quiet', '-b', 'main'], { cwd: sub });
+    const nested = path.join(sub, '.git', 'hooks', 'pre-commit');
+    const content = `#!/bin/sh\n# ${MANAGED_HOOK_MARKER}\necho nested hook\n`;
+    mkdirSync(path.dirname(nested), { recursive: true });
+    writeFileSync(nested, content);
+    writeManifest(repo, {
+      version: 1,
+      files: [{ path: 'sub/.git/hooks/pre-commit', sha256: digest(content), kind: 'hook' }],
+      adopted: null,
+    });
+
+    for (const dryRun of [true, false]) {
+      const result = withEnv({ GIT_DIR: path.join(sub, '.git') }, () =>
+        revertInit({ cwd: repo, pathValue: '', force: true, dryRun })
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+      expect(result.actions).toEqual([]);
+    }
+    expect(readFileSync(nested, 'utf8')).toBe(content);
+  });
+
+  it.each([
+    ['no adopted key at all', undefined],
+    ['a string', 'x'],
+    ['a number', 1],
+    ['an array', []],
+  ])('refuses a manifest whose adopted is %s as malformed, and removes nothing', (_label, adopted) => {
+    const { repo, hookPath } = defaultHookThenHooksPath();
+    execFileSync('git', ['config', '--unset', 'core.hooksPath'], { cwd: repo });
+    const hook = readFileSync(hookPath, 'utf8');
+    const manifestPath = path.join(repo, MANIFEST_RELATIVE_PATH);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    if (adopted === undefined) {
+      delete manifest.adopted;
+    } else {
+      manifest.adopted = adopted;
+    }
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+
+    const result = revertInit({ cwd: repo, pathValue: '', force: true });
+
+    expect(result.ok).toBe(false);
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-unreadable']);
+    expect(result.conflicts[0]?.guidance).toMatch(/adopted/);
+    expect(result.actions).toEqual([]);
+    expectNothingRemoved(repo, hookPath, hook);
+  });
+
+  /** A PATH whose conductor is this build's CLI, for running a printed command. */
+  function pathWithBuiltConductor(): string {
+    const dir = shimDirWithGit();
+    shim(dir, 'conductor', `#!/bin/sh\nexec '${process.execPath}' '${CLI}' "$@"\n`);
+    return dir;
+  }
+
+  it.each([
+    ['set to another directory', 'hooks-b'],
+    ['unset', null],
+  ])('prints a command that reverts a hook in a former working-tree hooks directory, run through sh, with core.hooksPath %s and left so', (_label, after) => {
+    const repo = gitRepo();
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-a'], { cwd: repo });
+    expect(init(repo).ok).toBe(true);
+    const oldHook = path.join(repo, 'hooks-a', 'pre-commit');
+    expect(existsSync(oldHook)).toBe(true);
+    if (after === null) {
+      execFileSync('git', ['config', '--unset', 'core.hooksPath'], { cwd: repo });
+    } else {
+      execFileSync('git', ['config', 'core.hooksPath', after], { cwd: repo });
+    }
+    const configBefore = readFileSync(path.join(repo, '.git', 'config'), 'utf8');
+
+    const refused = revertInit({ cwd: repo, pathValue: '' });
+    expect(refused.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    const command = COMMAND.exec(refused.conflicts[0]?.guidance ?? '')?.[0];
+    expect(command).toBe("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0='hooks-a' conductor init --revert");
+
+    const run = spawnSync('/bin/sh', ['-c', command as string], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: childEnv(pathLedBy(pathWithBuiltConductor())),
+    });
+
+    expect(run.status).toBe(0);
+    expect(existsSync(oldHook)).toBe(false);
+    expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(repo, MANIFEST_RELATIVE_PATH))).toBe(false);
+    expect(readFileSync(path.join(repo, '.git', 'config'), 'utf8')).toBe(configBefore);
+  });
+
+  it('prints prose and no command when the former directory has a space or a quote in its name', () => {
+    const repo = gitRepo();
+    execFileSync('git', ['config', 'core.hooksPath', "my hooks's"], { cwd: repo });
+    expect(init(repo).ok).toBe(true);
+    execFileSync('git', ['config', 'core.hooksPath', 'hooks-b'], { cwd: repo });
+
+    const result = revertInit({ cwd: repo, pathValue: '' });
+
+    expect(result.conflicts.map((c) => c.reason)).toEqual(['manifest-hook-path-not-hook']);
+    const guidance = result.conflicts[0]?.guidance ?? '';
+    expect(guidance).not.toMatch(COMMAND);
+    expect(guidance).not.toContain("GIT_CONFIG_VALUE_0='");
+    expect(guidance).toContain('GIT_CONFIG_COUNT');
+    expect(guidance).toContain('git 2.31 or later');
+    expect(existsSync(path.join(repo, "my hooks's", 'pre-commit'))).toBe(true);
   });
 });

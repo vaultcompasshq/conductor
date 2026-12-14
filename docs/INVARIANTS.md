@@ -3946,10 +3946,53 @@ the whole operation on any of these:
   the manifest. Pinned by tests/init.test.ts ("refuses a hook entry that is another link in the hooks directory to the own hook, and removes nothing"),
   tests/init.test.ts ("refuses a hook entry naming a tracked githooks/pre-commit that carries the marker, even with --force")
   and tests/init.test.ts ("refuses a hook entry naming a nested repository's .git/hooks/pre-commit that carries the marker, even with --force"),
-  which assert the guidance never tells the user to delete the named file. With an adopted hook recorded, both refusals lead
-  with setting the hooks path back and re-running, and say to copy the
+  which assert the guidance never tells the user to delete the named file
+  and prints no command. Where the entry could be init's, its directory is
+  git's default hooks directory or a working-tree directory outside every
+  git directory, and no hook was adopted, the guidance prints, labelled
+  POSIX sh and git 2.31 or later, a command that runs the revert once with
+  `core.hooksPath` set to that directory through the environment
+  (`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath
+  GIT_CONFIG_VALUE_0='<dir>' conductor init --revert`, the default
+  directory by its absolute path), and never one that writes git config;
+  the directory is printed only when it is letters, digits, `_`, `.`, `/`
+  and `-`, not starting with `-`, and is otherwise described in prose
+  (src/init.ts#hookEntryWaysOut). Pinned by tests/init.test.ts ("refuses a hook entry at the former core.hooksPath even with --force, and the guidance names core.hooksPath (issue 236)"),
+  which asserts the exact command, and tests/init.test.ts (describe block "revert after core.hooksPath changed since init (issue 236)"),
+  which runs the printed command through `sh` and finds the hook, the
+  policy file and the manifest gone and `.git/config` byte for byte as it
+  was. With an adopted hook recorded, both refusals print no command: they
+  lead with reading `adopted.content` first, since the revert writes it
+  into the hooks directory, then the one-run route, and say to copy the
   hook out of `adopted.content` before any mention of deleting the
-  manifest, pinned by tests/init.test.ts ("leads both adopted-hook refusals with setting the hooks path back, and never says delete the manifest before adopted.content").
+  manifest, pinned by tests/init.test.ts ("leads both adopted-hook refusals with reading adopted.content, then the one-run hooks path, and never says delete the manifest before adopted.content").
+- A third own-hook path, FOR DELETION ONLY (issue 236): `pre-commit` in
+  git's default hooks directory, the common git directory's `hooks`, where
+  init wrote before `core.hooksPath` was set (husky 9 setting `.husky/_` is
+  the common case). A hook entry there is accepted only when all of these
+  hold: `core.hooksPath` is set now and is not that directory; `adopted` is
+  null, so adopted content is never restored there; this is not a linked
+  worktree and `extensions.worktreeConfig` is not set; the value git uses
+  comes from the repository's own config file or a global config file
+  itself, not from an include, a worktree file, the system file, the
+  command line or the environment (`git config --show-scope
+  --show-origin`); and the entry sits and resolves there, is a regular file
+  or nothing, and what it resolves to is untracked or, outside the working
+  tree, inside the common git directory. Otherwise it is refused as before.
+  With per-worktree or conditional config the default hooks directory can
+  be another checkout's live hook, which is why those cases refuse. The
+  marker and digest rules below still decide removal. Every git call revert
+  makes ignores `GIT_DIR`, `GIT_WORK_TREE` and `GIT_COMMON_DIR`, as
+  src/init.ts#workTreeAt does, so the repository is the one revert runs in
+  (src/init.ts#revertGitEnv); `GIT_CONFIG_COUNT` and its keys still apply.
+  A manifest whose `adopted` is missing or neither null nor an object, or
+  whose `files` is not a list, is refused as `manifest-unreadable`
+  (src/init.ts#manifestShapeProblem); a missing `adopted` used to crash
+  revert. Pinned by tests/init.test.ts (describe block "revert after core.hooksPath changed since init (issue 236)"),
+  which refuses from a linked worktree, with `extensions.worktreeConfig`,
+  with the value from an include and from the environment, with `.git/hooks`
+  linked to a tracked directory, with an adopted hook, with `GIT_DIR` set to
+  a nested repository's git directory, and with a malformed `adopted`.
 - An entry that is not a `kind: hook` entry and resolves to one of those
   two own-hook paths is refused as `manifest-entry-at-hook-path`: only a
   hook entry, under the marker rule below, may remove a hook. This matters
@@ -3997,7 +4040,14 @@ as the executable hook when the own-hook path is empty, as it is in a fresh
 hook path, which reads as gone, and its `adopted.path` names the same path.
 Every check above passes, because such a manifest is indistinguishable from
 the one a real `init --hook --adopt` leaves after the hook was deleted by
-hand. The same holds when the installed conductor hook is there: an
+hand. The fix for issue 236 does not close this, and adds two residuals of
+the same kind: an untracked forged manifest can get conductor's own,
+inactive hook in git's default hooks directory deleted (with its digest,
+or with `--force`), and the command a refusal prints, if the operator runs
+it, deletes an untracked marked `pre-commit` the forged manifest names in a
+working-tree directory, or, where acceptance in the default hooks
+directory was refused (a linked worktree, `extensions.worktreeConfig`, a
+value from an include or the environment), conductor's hook there. The same holds when the installed conductor hook is there: an
 untracked forged manifest that records it with its matching digest has it
 removed and the adopted content restored in its place, which is exactly
 what a legitimate `--adopt` revert does. Whoever can write the untracked
