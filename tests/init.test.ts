@@ -26,8 +26,10 @@ import {
   MANIFEST_RELATIVE_PATH,
   POLICY_FILE_NAME,
   applyInit,
+  commandDirRefusal,
   commandDirTrusted,
   planInit,
+  privateGroupCouldHelp,
   privateGroupFromGetent,
   renderHook,
   renderInitHuman,
@@ -2710,7 +2712,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
 
     const result = init(repo, { runtime: install });
 
-    expect(result.hookRuntime).toMatchObject({ recorded: true, commandDir: null, commandDirRefused: { dir, writable: dir } });
+    expect(result.hookRuntime).toMatchObject({ recorded: true, commandDir: null, commandDirRefused: { dir, writable: dir, owner: 'you' } });
     const rendered = renderInitHuman(result);
     expect(rendered).toContain(`The directory of the conductor command that ran this init, ${dir}, was not recorded`);
     expect(rendered).toContain('writable by a group or by others');
@@ -2736,7 +2738,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     chmodSync(prefix, 0o777);
     try {
       const result = init(repo, { runtime: install });
-      expect(result.hookRuntime).toMatchObject({ commandDir: null, commandDirRefused: { dir, writable: prefix } });
+      expect(result.hookRuntime).toMatchObject({ commandDir: null, commandDirRefused: { dir, writable: prefix, owner: 'you' } });
       expect(renderInitHuman(result)).toContain(`${prefix}, above ${dir}, is writable by a group or by others`);
     } finally {
       chmodSync(prefix, 0o755);
@@ -2748,6 +2750,112 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     expect(other.hookRuntime).not.toHaveProperty('commandDirRefused');
     expect(renderInitHuman(other)).not.toContain('was not recorded');
   });
+
+  it('offers only the PATH route when root owns the writable entry (issue 247)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    const dir = path.dirname(install.command);
+    chmodSync(dir, 0o777);
+    const result = init(repo, { runtime: install });
+    chmodSync(dir, 0o755);
+    expect(result.hookRuntime).toMatchObject({ commandDirRefused: { dir, writable: dir, owner: 'you' } });
+    // The owner is decided by commandDirRefusal, pinned on stats below; here
+    // the rendering of the root shape, as /usr/local/bin root:staff 2775 or
+    // /tmp itself would give it, without touching a system directory.
+    const asRoot = {
+      ...result,
+      hookRuntime: { ...(result.hookRuntime as object), commandDirRefused: { dir, writable: dir, owner: 'root' } },
+    } as typeof result;
+    const rendered = renderInitHuman(asRoot);
+    expect(rendered).toContain(`${dir}, was not recorded: ${dir} is writable by a group or by others`);
+    expect(rendered).toContain(`${dir} is owned by root, so put ${dir} on the PATH of the shell that makes the commit.`);
+    const line = rendered.split('\n').find((text) => text.includes('was not recorded')) ?? '';
+    expect(line).not.toBe('');
+    expect(line).not.toContain('chmod');
+    expect(line).not.toContain('re-run');
+  });
+
+  it('says nothing about write when the directory would still not be recorded, inside another git working tree (issue 247)', () => {
+    const repo = gitRepo();
+    const install = globalInstall();
+    const other = gitRepo();
+    const command = path.join(other, 'tools', 'bin', 'conductor');
+    mkdirSync(path.dirname(command), { recursive: true });
+    chmodSync(path.join(other, 'tools'), 0o755);
+    chmodSync(path.dirname(command), 0o777);
+    symlinkSync(install.entry, command);
+
+    const result = init(repo, { runtime: { node: install.node, entry: install.entry, command } });
+
+    expect(result.hookRuntime).toMatchObject({ recorded: true, commandDir: null });
+    expect(result.hookRuntime).not.toHaveProperty('commandDirRefused');
+    expect(renderInitHuman(result)).not.toContain('was not recorded');
+  });
+
+  /**
+   * Issue 247 on a real linux user database: the bin directory is made
+   * group-writable, and whether it is recorded is checked against an oracle
+   * this test computes itself from getent and id, not through the code
+   * under test. Skipped elsewhere: getent and user-private groups are linux.
+   */
+  (process.platform === 'linux' ? it : it.skip)(
+    'records a bin directory group-writable by the user private group exactly when getent shows the group private (issue 247, linux only)',
+    () => {
+      const repo = gitRepo();
+      const install = globalInstall();
+      const dir = path.dirname(install.command);
+      chmodSync(dir, 0o775);
+      const uid = process.getuid?.() as number;
+
+      // Every ancestor passes on its own, so the verdict is about the group.
+      for (let current = path.dirname(dir); ; current = path.dirname(current)) {
+        const stat = statSync(current);
+        expect({ current, owner: stat.uid === uid || stat.uid === 0 }).toEqual({ current, owner: true });
+        const sticky = (stat.mode & 0o1000) !== 0;
+        expect({ current, writable: !sticky && (stat.mode & 0o022) !== 0 }).toEqual({ current, writable: false });
+        if (path.dirname(current) === current) {
+          break;
+        }
+      }
+
+      const out = (command: string, args: string[]): string | null => {
+        const probe = spawnSync(command, args, { encoding: 'utf8' });
+        return probe.status === 0 ? probe.stdout : null;
+      };
+      const gid = Number((out('id', ['-g']) ?? '').trim());
+      const name = (out('id', ['-un']) ?? '').trim();
+      const rows = (text: string | null): string[][] =>
+        (text ?? '').split('\n').filter((line) => line !== '').map((line) => line.split(':'));
+      const byGid = rows(out('getent', ['group', String(gid)]));
+      const sameGid = rows(out('getent', ['group'])).filter((fields) => fields[2] === String(gid));
+      const accounts = rows(out('getent', ['passwd'])).filter((fields) => fields[3] === String(gid));
+      const own = byGid[0] ?? [];
+      const privateGroup =
+        gid > 0 &&
+        statSync(dir).gid === gid &&
+        byGid.length === 1 &&
+        own[0] === name &&
+        ['x', '*', '!', ''].includes(own[1] ?? '?') &&
+        (own[3] === '' || (own[3] ?? '').split(',').every((member) => member === name)) &&
+        sameGid.length === 1 &&
+        accounts.length === 1 &&
+        accounts[0]?.[0] === name &&
+        accounts[0]?.[2] === String(uid);
+
+      const result = init(repo, { runtime: install });
+
+      if (privateGroup) {
+        expect(result.hookRuntime).toMatchObject({ recorded: true, commandDir: dir });
+        expect(result.hookRuntime).not.toHaveProperty('commandDirRefused');
+      } else {
+        expect(result.hookRuntime).toMatchObject({
+          recorded: true,
+          commandDir: null,
+          commandDirRefused: { dir, writable: dir, owner: 'you' },
+        });
+      }
+    }
+  );
 
   it('records no command directory inside another git working tree, such as a superproject (issue 229)', () => {
     const repo = gitRepo();
@@ -3524,24 +3632,35 @@ describe('commandDirTrusted, the owner and mode rule for a recorded command dire
     expect(commandDirTrusted([{ uid: me, gid: 20, mode: 0o40775 }, root755], { uid: me, platform: 'darwin', privateGid: 20 })).toBe(false);
   });
 
-  it('judges exactly as before when no private group was proved (issue 247)', () => {
-    const chains: Array<readonly { uid: number; gid: number; mode: number }[]> = [
-      [mineGroupWritable, root755],
-      [mine755, homeGroupWritable, root755],
-      [{ uid: me, gid: 0, mode: 0o40775 }, root755],
-      [{ uid: me, gid: 80, mode: 0o40775 }, root755],
-      [mine755, { uid: 0, gid: 0, mode: 0o41777 }, root755],
-      [mine755, root755],
-      [],
-    ];
-    for (const platform of ['linux', 'darwin'] as const) {
-      for (const chain of chains) {
-        expect(commandDirTrusted(chain, { uid: me, platform, privateGid: undefined })).toBe(
-          commandDirTrusted(chain, { uid: me, platform })
-        );
-      }
-    }
-    expect(commandDirTrusted([mineGroupWritable, root755], { uid: me, platform: 'linux' })).toBe(false);
+  // With no private group the verdicts are written out, not derived, so a
+  // change to the rule for the no-proof case shows here.
+  it.each([
+    ['linux, the private-gid layout, no proof', [mineGroupWritable, root755], 'linux', false],
+    ['linux, a group-writable ancestor, no proof', [mine755, homeGroupWritable, root755], 'linux', false],
+    ['linux, a sticky world-writable ancestor', [mine755, { uid: 0, gid: 0, mode: 0o41777 }, root755], 'linux', true],
+    ['linux, a sticky group-writable ancestor with any gid', [mine755, { uid: 0, gid: 4242, mode: 0o41775 }, root755], 'linux', true],
+    ['linux, gid 0 group-writable', [{ uid: me, gid: 0, mode: 0o40775 }, root755], 'linux', false],
+    ['linux, gid 80 group-writable', [{ uid: me, gid: 80, mode: 0o40775 }, root755], 'linux', false],
+    ['darwin, gid 0 group-writable', [{ uid: me, gid: 0, mode: 0o40775 }, root755], 'darwin', true],
+    ['darwin, gid 80 group-writable', [{ uid: me, gid: 80, mode: 0o40775 }, root755], 'darwin', true],
+    ['darwin, gid 20 group-writable', [{ uid: me, gid: 20, mode: 0o40775 }, root755], 'darwin', false],
+    ['linux, world-writable directory', [{ uid: me, gid: 20, mode: 0o40777 }, root755], 'linux', false],
+    ['linux, world-writable sticky directory itself', [{ uid: 0, gid: 0, mode: 0o41777 }, root755], 'linux', false],
+    ['linux, another owner', [{ uid: 1002, gid: 20, mode: 0o40755 }, root755], 'linux', false],
+    ['linux, another owner above a writable directory', [{ uid: me, gid: 20, mode: 0o40777 }, { uid: 1002, gid: 20, mode: 0o40755 }, root755], 'linux', false],
+    ['linux, plain 755 chain', [mine755, root755], 'linux', true],
+    ['linux, empty chain', [], 'linux', false],
+    ['darwin, empty chain', [], 'darwin', false],
+  ] as const)('with no private group proved: %s (issue 247)', (_label, chain, platform, expected) => {
+    expect(commandDirTrusted(chain, { uid: me, platform, privateGid: undefined })).toBe(expected);
+    expect(commandDirTrusted(chain, { uid: me, platform })).toBe(expected);
+  });
+
+  it('refuses an owner at a higher index than a writable entry, whatever the private group (issue 247)', () => {
+    const chain = [mineGroupWritable, { uid: 1002, gid: privateGid, mode: 0o40755 }, root755];
+    expect(commandDirTrusted(chain, { uid: me, platform: 'linux', privateGid })).toBe(false);
+    expect(commandDirRefusal('/opt/a/bin', chain, { uid: me, platform: 'linux' })).toBeNull();
+    expect(privateGroupCouldHelp(chain, { uid: me, platform: 'linux' })).toBe(false);
   });
 });
 
@@ -3550,7 +3669,7 @@ describe('commandDirTrusted, the owner and mode rule for a recorded command dire
  * from strings so every case runs on any machine.
  */
 describe('privateGroupFromGetent, proving the user private group from getent output', () => {
-  const user = { gid: 1000, username: 'alice' };
+  const user = { uid: 1000, gid: 1000, username: 'alice' };
   const groupByGid = 'alice:x:1000:\n';
   const groups = 'root:x:0:\nsudo:x:27:alice\nalice:x:1000:\nbob:x:1001:\n';
   const passwd = [
@@ -3595,16 +3714,108 @@ describe('privateGroupFromGetent, proving the user private group from getent out
     ['the account list has a malformed line', { passwd: `${passwd}carol:x:1002\n` }],
     ['an account has a primary gid that is not a number', { passwd: `${passwd}carol:x:1002:abc:Carol:/home/carol:/bin/sh\n` }],
     ['the account list is empty', { passwd: '' }],
+    ['another uid has the gid as its primary group under the user name', { passwd: `${passwd}alice:x:5000:1000:Alias:/home/a:/bin/sh\n` }],
+    ['the only account with the gid has the user name and another uid', { passwd: passwd.replace('alice:x:1000:1000', 'alice:x:7777:1000') }],
+    ['a second line for the same account has the gid', { passwd: `${passwd}alice:x:1000:1000:Alice:/home/alice:/bin/bash\n` }],
+    ['another name with the same uid has the gid', { passwd: `${passwd}alias:x:1000:1000:Alias:/home/alice:/bin/sh\n` }],
+    ['the group by gid shows a password hash', { groupByGid: 'alice:$6$salt$hash:1000:\n' }],
+    ['the group list shows a password hash', { groups: groups.replace('alice:x:1000:', 'alice:$6$salt$hash:1000:') }],
+    ['the group by gid ends its line with CRLF', { groupByGid: 'alice:x:1000:\r\n' }],
+    ['the group list has CRLF line ends', { groups: groups.replace(/\n/g, '\r\n') }],
+    ['the account list has CRLF line ends', { passwd: passwd.replace(/\n/g, '\r\n') }],
+    ['the member list has a trailing comma', { groupByGid: 'alice:x:1000:alice,\n' }],
+    ['the member list has a doubled comma', { groupByGid: 'alice:x:1000:alice,,alice\n' }],
   ] as const)('proves nothing when %s', (_label, change) => {
     expect(privateGroupFromGetent(user, { ...good, ...change })).toBeUndefined();
   });
 
+  it.each(['x', '*', '!', ''])('accepts the group password field %j (issue 247)', (field) => {
+    expect(
+      privateGroupFromGetent(user, {
+        groupByGid: `alice:${field}:1000:\n`,
+        groups: groups.replace('alice:x:1000:', `alice:${field}:1000:`),
+        passwd,
+      })
+    ).toBe(1000);
+  });
+
   it('proves nothing for gid 0, a username that is not a plain name, or an empty username', () => {
     expect(
-      privateGroupFromGetent({ gid: 0, username: 'root' }, { groupByGid: 'root:x:0:\n', groups: 'root:x:0:\n', passwd: 'root:x:0:0:root:/root:/bin/sh\n' })
+      privateGroupFromGetent({ uid: 0, gid: 0, username: 'root' }, { groupByGid: 'root:x:0:\n', groups: 'root:x:0:\n', passwd: 'root:x:0:0:root:/root:/bin/sh\n' })
     ).toBeUndefined();
-    expect(privateGroupFromGetent({ gid: 1000, username: 'al:ice' }, good)).toBeUndefined();
-    expect(privateGroupFromGetent({ gid: 1000, username: '' }, good)).toBeUndefined();
+    expect(privateGroupFromGetent({ uid: 1000, gid: 1000, username: 'al:ice' }, good)).toBeUndefined();
+    expect(privateGroupFromGetent({ uid: 1000, gid: 1000, username: '' }, good)).toBeUndefined();
+  });
+
+  it('proves nothing when the uid given is not the uid of the account line (issue 247)', () => {
+    expect(privateGroupFromGetent({ uid: 1001, gid: 1000, username: 'alice' }, good)).toBeUndefined();
+  });
+});
+
+/**
+ * Issue 247: what init says when the owner and mode rule refuses a command
+ * directory for write, judged on stats alone.
+ */
+describe('commandDirRefusal and privateGroupCouldHelp, on stats', () => {
+  const me = 1000;
+  const root755 = { uid: 0, gid: 0, mode: 0o40755 };
+  const mine755 = { uid: me, gid: me, mode: 0o40755 };
+  const linux = { uid: me, platform: 'linux' } as const;
+
+  it('names the directory itself, owned by the user, as yours', () => {
+    expect(commandDirRefusal('/opt/p/bin', [{ uid: me, gid: me, mode: 0o40775 }, mine755, root755], linux)).toEqual({
+      writable: '/opt/p/bin',
+      owner: 'you',
+    });
+  });
+
+  it('names a root-owned group-writable directory, as /usr/local/bin root:staff 2775 is, as root', () => {
+    expect(commandDirRefusal('/usr/local/bin', [{ uid: 0, gid: 50, mode: 0o42775 }, root755, root755, root755], linux)).toEqual({
+      writable: '/usr/local/bin',
+      owner: 'root',
+    });
+  });
+
+  it('names a sticky world-writable directory that is the command directory itself, as /tmp is, as root', () => {
+    expect(commandDirRefusal('/tmp', [{ uid: 0, gid: 0, mode: 0o41777 }, root755], linux)).toEqual({
+      writable: '/tmp',
+      owner: 'root',
+    });
+  });
+
+  it('names a root-owned writable ancestor before a nearer one of the user', () => {
+    expect(
+      commandDirRefusal('/opt/p/bin', [{ uid: me, gid: me, mode: 0o40775 }, { uid: 0, gid: 50, mode: 0o42775 }, root755, root755], linux)
+    ).toEqual({ writable: '/opt/p', owner: 'root' });
+  });
+
+  it('names the nearest of several writable entries of the user', () => {
+    expect(
+      commandDirRefusal('/opt/p/bin', [mine755, { uid: me, gid: me, mode: 0o40775 }, { uid: me, gid: me, mode: 0o40777 }, root755], linux)
+    ).toEqual({ writable: '/opt/p', owner: 'you' });
+  });
+
+  it('says nothing for a chain it trusts, an owner refusal anywhere, an empty chain, or no uid', () => {
+    expect(commandDirRefusal('/opt/p/bin', [mine755, root755], linux)).toBeNull();
+    expect(commandDirRefusal('/opt/p/bin', [{ uid: me, gid: me, mode: 0o40775 }, { uid: 1002, gid: 20, mode: 0o40755 }, root755], linux)).toBeNull();
+    expect(commandDirRefusal('/opt/p/bin', [], linux)).toBeNull();
+    expect(commandDirRefusal('/opt/p/bin', [{ uid: me, gid: me, mode: 0o40777 }, root755], { uid: undefined, platform: 'win32' })).toBeNull();
+  });
+
+  it('does not report a directory the private group admits', () => {
+    expect(commandDirRefusal('/opt/p/bin', [{ uid: me, gid: me, mode: 0o40775 }, root755], { ...linux, privateGid: me })).toBeNull();
+  });
+
+  it.each([
+    ['a group-writable directory on linux', [{ uid: me, gid: me, mode: 0o40775 }, root755], 'linux', true],
+    ['a group-writable ancestor on linux', [mine755, { uid: me, gid: me, mode: 0o42775 }, root755], 'linux', true],
+    ['nothing refused', [mine755, root755], 'linux', false],
+    ['a world-writable directory beside a group-writable one', [{ uid: me, gid: me, mode: 0o40777 }, { uid: me, gid: me, mode: 0o40775 }, root755], 'linux', false],
+    ['an ancestor owned by another user', [{ uid: me, gid: me, mode: 0o40775 }, { uid: 1002, gid: 20, mode: 0o40755 }, root755], 'linux', false],
+    ['only a sticky group-writable ancestor', [mine755, { uid: 0, gid: 0, mode: 0o41775 }, root755], 'linux', false],
+    ['a group-writable directory on darwin', [{ uid: me, gid: me, mode: 0o40775 }, root755], 'darwin', false],
+  ] as const)('asks getent only when it could change the verdict: %s', (_label, chain, platform, expected) => {
+    expect(privateGroupCouldHelp(chain, { uid: me, platform })).toBe(expected);
   });
 });
 

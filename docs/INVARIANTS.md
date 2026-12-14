@@ -3303,11 +3303,15 @@ every ancestor are owned by the current user or root, it is never
 world-writable, an ancestor is writable by others only with the sticky bit,
 and group write is accepted only on darwin for gid 0 or gid 80, and on
 linux only for the user's private group as getent proves it at init: the
-primary gid, named as the user, no member but the user, the only group with
-that gid, and no other account with it as primary group; any getent
-failure or unparseable line proves nothing (src/init.ts#commandDirTrusted,
+primary gid, named as the user, no visible password hash, no member but
+the user, the only group with that gid, and the only account with it as
+primary group being the user's own (name and uid); any getent failure or
+unparseable line proves nothing (src/init.ts#commandDirTrusted,
 src/init.ts#privateGroupFromGetent, src/init.ts#privateGroupGid; an account
-a non-enumerating directory service hides is not seen), so a repository's tracked content does not
+a directory service hides from enumeration, wholly or in part, is not
+seen). A refusal for write alone, with every other condition holding, is
+reported with the nearest refused entry and its owner, and the chmod way
+out only when the user owns it (src/init.ts#commandDirRefusal), so a repository's tracked content does not
 choose what is in it, and neither does another local user as far as owner
 and mode bits say. Access control lists are not read: a directory its owner
 or root has opened to another account through one still passes. Appended last, it shadows

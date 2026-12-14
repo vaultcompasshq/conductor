@@ -51,15 +51,23 @@ as Homebrew documents its layout (owner you, group admin, group-writable);
 this is from that documentation, not tested on a real Homebrew prefix. It
 also covers an npm prefix made under umask 002 on Ubuntu, where the group is
 your private group: init counts a group as private only when `getent` shows
-it is your primary group, named as you, with no member but you, and no
-other account has it as its primary group; anything getent cannot show, or
-a getent that fails, leaves the directory unrecorded as before. A directory
-service (sssd, LDAP) with enumeration turned off can hide another account in
-that group, and this is checked once, at init. Any
-other group-writable directory is not recorded; `conductor init --hook`
-then names it and says what to do: remove group write
-(`chmod go-w <dir>`) and re-run `conductor init --hook`, or put the
-directory on the PATH of the shell that commits. pnpm and volta global installs are still not found, as seen
+it is your primary group, named as you, with no password hash shown and no
+member but you, that no other group has its gid, and that the only account
+with it as primary group is yours (your name and your uid); anything getent
+cannot show, or a getent that fails, leaves the directory unrecorded as
+before. A directory service (sssd, LDAP) with enumeration turned off, or one
+that returns only part of its accounts, can hide another account in that
+group, and this is checked once, at init. Any other group-writable directory
+is not recorded. When that is the only thing stopping it (everything on the
+way is owned by you or root, and the directory is outside every git working
+tree), `conductor init --hook` names the directory and the nearest entry
+that is writable, and says what to do: if you own the writable entries,
+remove group write (`chmod go-w <dir>`) and re-run `conductor init --hook`;
+if root owns one, it says so and gives only the other way out, putting the
+directory on the PATH of the shell that commits. A second run may name
+another entry above the first. When an entry on the way is owned by another
+user, or the directory is not recorded for another reason, init says
+nothing about it. pnpm and volta global installs are still not found, as seen
 on real installs on Linux (pnpm 9.15.9 and 10.28.0, volta 2.0.2): a pnpm
 shim starts node with the entry file itself as `argv[1]`, so there is no
 separate directory to record, and volta gives each package its own bin

@@ -241,30 +241,44 @@ without the sticky bit, is accepted on darwin only for gid 0 or gid 80
 not tested on a real prefix), and on Linux only for the user's private
 group, proved at init (issue 247). That group is the user's primary gid
 from the user database, and it counts as private only when `getent group
-<gid>` gives exactly one line, named as the user, whose member list is
-empty or only the user; `getent group` lists exactly one group with that
-gid, on the same terms; and `getent passwd` lists the user's own account
-with that primary gid and no other account with it. getent is run only on
-Linux, only when some directory on the chain is group-writable, from
-`/usr/bin/getent` or `/bin/getent`, with no shell, `LC_ALL=C` as its whole
-environment, a time limit and an output limit; any error, non-zero exit,
-time-out or line that does not parse proves nothing, and group write is
-then refused as before (src/init.ts privateGroupFromGetent). So a
-umask-002 npm prefix on Ubuntu, whose group is the user's own private
-group, is recorded. Everywhere else group write is refused, gid 0 on Linux
-included. Two things this cannot see, stated plainly: a directory service
-(sssd, LDAP) with enumeration turned off can hold another account whose
-primary group is this gid, or a member added to it, that `getent passwd`
-and `getent group` do not list; and, as with the rest of this rule,
+<gid>` gives exactly one line, named as the user, whose password field is
+`x`, `*`, `!` or empty, and whose member list is empty or only the user;
+`getent group` lists exactly one group with that gid, on the same terms;
+and `getent passwd` lists exactly one account with that primary gid, the
+user's own, with the user's name and uid, so any other line with that
+primary gid refuses, whatever its name, a second line for the same uid
+included. getent is run only on Linux, only when every entry refused
+without a private group is refused for group write alone (an owner or a
+world-writable entry stands whatever the group, and a sticky ancestor
+passes whatever its group), from `/usr/bin/getent` or `/bin/getent`, with
+no shell, `LC_ALL=C` as its whole environment, a time limit and an output
+limit; any error, non-zero exit, time-out, carriage return or line that
+does not parse proves nothing, and group write is then refused as before
+(src/init.ts privateGroupFromGetent). So a umask-002 npm prefix on Ubuntu,
+whose group is the user's own private group, is recorded. Everywhere else
+group write is refused, gid 0 on Linux included. What this cannot see,
+stated plainly: a directory service (sssd, LDAP) with enumeration turned
+off, or one that returns a partial enumeration and still exits 0, can hold
+another account whose primary group is this gid, or a member added to it,
+that `getent passwd` and `getent group` do not list; a group password kept
+in gshadow, which init cannot read, is not seen (a password hash visible in
+the group line itself is refused); and, as with the rest of this rule,
 membership is checked once, at init, so a group root changes later (root is
-already trusted) or a group password set in gshadow, which init cannot
-read, is not seen. When the rule refuses a directory because it or an
-ancestor is writable by a group or by others, and every entry is owned by
-the user or root, `conductor init --hook` says which directory and which
-entry, and the two ways out: remove group and other write from that entry
-(`chmod go-w`) and re-run `conductor init --hook`, or put the directory on
-the `PATH` of the shell that makes the commit; `--json` carries the same as
-`hookRuntime.commandDirRefused`.
+already trusted) is not seen. When the rule refuses a directory only
+because it or an ancestor is writable by a group or by others, every entry
+is owned by the user or root, and every other condition above holds, the
+working tree one included, so that removing that write would get it
+recorded as far as init can tell, `conductor init --hook` says which
+directory and which entry, and the ways out. When the user owns every
+refused entry they are: remove group and other write from it (`chmod
+go-w`) and re-run `conductor init --hook`, or put the directory on the
+`PATH` of the shell that makes the commit. When root owns a refused entry,
+init names the nearest such entry, says root owns it, and gives only the
+`PATH` way out. Only the nearest such entry is named, so after it is fixed
+a second run may name another. `--json` carries the same as
+`hookRuntime.commandDirRefused` (`dir`, `writable`, `owner`). A directory
+refused for an owner, or not recorded for any other reason, is not
+reported.
 Ancestors matter because the link's directory and the entry are
 independent: whoever can write an ancestor can swap the recorded directory
 while the recorded node and entry stay intact. Any stat or git failure
