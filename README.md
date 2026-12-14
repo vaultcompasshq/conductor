@@ -33,6 +33,38 @@ and osv-scanner, so both see a credential shape, a credential in history,
 and a known advisory. The other three are what a scanner that only knows
 about vulnerabilities and secrets has no way to know.
 
+**What it covers, and what it does not.** It runs on a developer machine
+(the CLI and one pre-commit hook) and in GitHub Actions (the composite
+Action in this repository); it ships no recipe for, and is not tested on,
+any other CI system. Dependency name checks (dep-guard) read npm and Python
+manifests and lockfiles, not Go; known-vulnerability scanning (osv-scanner)
+reads the lockfiles of many ecosystems; the secrets and intent gates do not
+depend on the language. Node 22 or later. The detail is under
+[Requirements and supported platforms](#requirements-and-supported-platforms).
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Requirements and supported platforms](#requirements-and-supported-platforms)
+- [Part of the Vault & Compass guardrails](#part-of-the-vault--compass-guardrails)
+- [Adopting conductor: the careful path](#adopting-conductor-the-careful-path)
+- [Adoption ramp](#adoption-ramp)
+- [Why](#why)
+- [What it deliberately is not](#what-it-deliberately-is-not)
+- [Reference](#reference)
+- [The Action](#the-action)
+  - [Inputs and outputs at a glance](#inputs-and-outputs-at-a-glance)
+  - [What a history scan costs](#what-a-history-scan-costs)
+  - [Running the gates as an advisory check](#running-the-gates-as-an-advisory-check)
+  - [Adopting conductor](#adopting-conductor)
+  - [The report as a pull request comment](#the-report-as-a-pull-request-comment)
+- [What is in and what is out](#what-is-in-and-what-is-out)
+- [Design notes](#design-notes)
+- [License](#license)
+
+Every id conductor writes (`conductor/gate-missing` and the rest) is
+described on one page: [docs/rule-ids.md](docs/rule-ids.md).
+
 ## Quick start
 
 Install the umbrella and the three gates, look at what init would write, then
@@ -84,6 +116,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # The Action does not install Node itself; it uses the one on the
+      # runner, and refuses an npm older than 10.5.2 (Node 22.0.0 ships
+      # 10.5.1). Pin an exact release, as every recipe below does.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.4'
       - name: Install gitleaks and osv-scanner
         run: |
           set -euo pipefail
@@ -102,9 +140,31 @@ jobs:
           stage: ${{ github.event_name == 'push' && 'push' || 'ci' }}
       - uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
         if: always()
+        # On the upload step only, never on the conductor step or the job:
+        # the log does not exist when the run failed before writing it, and
+        # a private repository without GitHub Code Security gets no alerts
+        # from the upload.
+        continue-on-error: true
         with:
           sarif_file: conductor.sarif
 ```
+
+The `setup-node` step and the `continue-on-error` on the upload step are the
+same as in the recipes under [The Action](#the-action) and in the
+[adopter runbook](docs/adopter-runbook.md). `action.yml` installs the four
+npm packages with the runner's own `npm` and checks that it is 10.5.2 or
+newer before it installs anything, so the Node on the runner decides
+whether the Action can run at all. What Node a given `ubuntu-latest` image
+carries when no `setup-node` step runs was not checked for this page.
+
+On permissions for the upload step: the `github/codeql-action` README
+(its "Workflow Permissions" section) asks every code-scanning workflow for
+`security-events: write`, and a workflow in a private repository for
+`contents: read` as well; the recipes here carry both. Some GitHub
+documentation on uploading SARIF also lists `actions: read` for a private
+repository. That was not confirmed against the action's own README or
+action.yml for this page, so the recipes do not add it; it is not verified
+whether a private repository needs it.
 
 One pin, not five: the action tag decides which version of each of the four
 npm packages is installed. The install step for gitleaks and osv-scanner is
@@ -153,6 +213,98 @@ The expression that picks the stage (`github.event_name == 'push' && 'push' ||
 this recipe. Check that the first push run's report lists secrets-history and
 vulnerabilities as deferred, and that the first scheduled run does not, before
 you rely on it.
+
+## Requirements and supported platforms
+
+What is stated here is read from `package.json`, `action.yml`, `src/` and
+this repository's own workflows, or was run for this page on macOS with
+Node 22.23.4 and git 2.39.5. Anything else is marked as not verified.
+
+**Node 22 or later.** `package.json` declares `"node": ">=22"` in
+`engines`. Of the gate versions the Action pins by default, dep-guard 0.22.1
+declares `>=22` and vault-guard 1.15.0 `>=22.0.0`; intent-guard 1.11.0
+declares no `engines`. This repository's CI runs on Node 22.x, its release
+job and the recipes in this README pin 22.23.4. Under the Action the floor
+is also npm's: `action.yml` refuses an npm older than 10.5.2, which rules
+out Node 22.0.0 (it ships npm 10.5.1), so use 22.1.0 or later there. That
+check's error message also names Node 20.13.0 as a release whose npm can
+verify signatures; that is a statement about npm, not about conductor, and
+running conductor or the gates on Node 20 is not verified.
+
+**git.** No general minimum is enforced. On a pull-request run with the
+secrets-history gate (gitleaks) enabled, git 2.31 or later is required,
+because conductor hands gitleaks `git log --diff-merges=first-parent`; an
+older git makes that gate could-not-run, naming the version, and the other
+gates still run. The full history scan also needs a full clone
+(`fetch-depth: 0` in Actions).
+
+**Ecosystems, per gate.** The five gates do not cover the same things:
+
+| Gate | What it reads | Ecosystems |
+| --- | --- | --- |
+| dependencies (dep-guard) | manifests and lockfiles | npm (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`; `yarn.lock` and `bun.lock` are noted, not parsed) and Python (requirements files, `pyproject.toml`, `Pipfile`, and four Python lockfiles read for names). Not Go. See dep-guard's [ecosystem coverage](https://github.com/vaultcompasshq/dep-guard/blob/main/docs/ecosystem-coverage.md). |
+| secrets (vault-guard) | files, for credential patterns | not tied to a language; see the [vault-guard documentation](https://github.com/vaultcompasshq/vault-guard) for which files it scans |
+| intent (intent-guard) | the changed paths, against a frozen contract | not tied to a language |
+| secrets-history (gitleaks) | git history | not tied to a language |
+| vulnerabilities (osv-scanner) | tracked lockfiles, handed by name | JavaScript (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`), Go (`go.mod`), Python (`poetry.lock`, `Pipfile.lock`, `uv.lock`, `pdm.lock`, `pylock.toml`, and requirements files pinned with `==`), Rust (`Cargo.lock`), Ruby (`Gemfile.lock`, `gems.locked`), PHP (`composer.lock`), JVM (`gradle.lockfile`, `buildscript-gradle.lockfile`, `gradle/verification-metadata.xml`), .NET (`packages.lock.json`, `packages.config`), Elixir (`mix.lock`), Dart (`pubspec.lock`), Swift (`Package.resolved`), Conan (`conan.lock`), R (`renv.lock`), Haskell (`cabal.project.freeze`, `stack.yaml.lock`) |
+
+The vulnerabilities list is `OSV_LOCKFILE_ECOSYSTEMS` in `src/products.ts`.
+`go.sum`, `Podfile.lock`, `deno.lock` and `Gopkg.lock` are not handed to
+osv-scanner (osv-scanner 2.4.0, the version measured, rejects them or
+has no extractor for them), and a tracked manifest
+with no lockfile beside it is not scanned; the report names such files in a
+`conductor/manifests-not-handed` note. So the dependency-name checks cover
+npm and Python only, and the known-vulnerability scan covers more.
+
+**CI systems: GitHub Actions only.** `action.yml` is a GitHub composite
+action whose steps run in `bash` and read GitHub's own variables
+(`GITHUB_BASE_REF`, `GITHUB_EVENT_PATH`, `GITHUB_OUTPUT`, `GITHUB_PATH`).
+There is no integration, recipe or test for any other CI system. The CLI
+has `--base` and `--trust-base` for a platform where `GITHUB_BASE_REF` is
+not set, but running pull-request mode on another CI system is not
+verified. The recipes use `runs-on: ubuntu-latest`, and the step that
+installs gitleaks and osv-scanner downloads their Linux x64 builds; the
+Action on a macOS or Windows runner is not verified.
+
+**Operating systems.**
+
+- **Linux:** this repository's CI runs on GitHub's `ubuntu-latest`.
+- **macOS:** the CLI and the hook were run on macOS for this page. The
+  hook's handling of a group-writable command directory has a macOS rule
+  (group wheel or admin) and a Linux rule (your private group); see the
+  [adopter runbook](docs/adopter-runbook.md).
+- **Windows: not verified.** The pre-commit hook is a POSIX `sh` script
+  (`#!/bin/sh`), the Action's steps are `bash`, and nothing in this
+  repository's CI runs on Windows. The source has Windows branches (no
+  private git directory is made for the gates; a command directory is not
+  expected to be recorded), and none of them has been run on Windows by
+  this repository's CI. WSL is not verified either.
+
+**What an Ubuntu user is likely to meet.**
+
+- **A distribution Node older than 22.** Check `node --version` first; a
+  Node from a distribution's own packages can be older than the `>=22`
+  this package declares (not checked here for any particular Ubuntu
+  release). Install Node 22 through a version manager such as nvm, or
+  from the Node.js project. conductor on an older Node is not verified.
+- **`npm install -g` and permissions.** A global install writes into npm's
+  global prefix (`npm config get prefix` prints it). The hook finds gates
+  in a prefix you own (a custom npm prefix, or nvm's, where the gates sit
+  beside the node the hook records); the runbook lists which directories
+  it records and which it refuses. A group-writable prefix made under
+  umask 002 on Ubuntu is recorded when the group is provably your own
+  private group, and otherwise is not recorded; the runbook says when
+  init names the entry to change and how.
+- **Global installs by pnpm or volta are not found by the hook.** Seen on
+  Linux with pnpm 9.15.9 and 10.28.0 and volta 2.0.2: a pnpm shim starts
+  node with the entry file itself, so there is no directory to record,
+  and volta gives each package its own bin directory, so the one recorded
+  holds only conductor. An enforced gate the hook cannot find is reported
+  `binary-missing` and the commit is blocked with exit 2. Put that
+  directory on the PATH of the shell that commits, or install the gates as
+  devDependencies. See the [adopter runbook](docs/adopter-runbook.md).
+- **None of that affects the Action**, which installs the four packages
+  itself, globally under the runner temp, at the versions it pins.
 
 ## Part of the Vault & Compass guardrails
 
@@ -370,6 +522,16 @@ required.
    See [Intent at a pull request](docs/intent-at-a-pull-request.md) for the
    full mechanism.
 
+   The `BLOCKING` line is what a policy without `require-frozen: false`
+   gets. The policy `conductor init` writes while no contract is frozen
+   carries `require-frozen: false` under the intent gate's `options`, and
+   with it the same local run reports the intent gate as having checked
+   nothing (`no contract: ... nothing was checked`, `verdict-token:
+   nothing-checked` when no other gate ran) rather than blocking; both
+   were checked on conductor 1.2.0 with intent-guard 1.11.0. To give the
+   gate a contract, follow
+   [Writing and freezing a contract](docs/intent-at-a-pull-request.md#writing-and-freezing-a-contract).
+
 2. **Open the first pull request in advisory mode.** Add `.guardrails.yaml`
    and the workflow together, with `advisory: true` and `pr-comment: true`
    on the conductor step (the recipe under "Running the gates as an
@@ -484,7 +646,11 @@ It is not a sixth gate. It finds no bugs of its own and scans nothing.
 Every finding about your code came from one of the five gates and is
 labelled with which one. The only findings it adds are about the gates
 themselves, and they are labelled `conductor`. Three can fail a run; the rest
-are non-blocking notes, all listed under "What is in and what is out" below.
+are non-blocking notes. The main ones are named under "What is in and what
+is out" below; all 30 `conductor/` ids, and the 8 `intent-guard/` ids the
+umbrella writes about the intent gate, are listed with what each means,
+when it is raised, whether it counts toward the exit code and what to do,
+in [docs/rule-ids.md](docs/rule-ids.md).
 The main ones are a gate that is switched on and could not run, and a gate
 whose output it could not read.
 Those exist
@@ -508,6 +674,7 @@ it.
 - From advisory to required, one page to follow in order: see [docs/adopter-runbook.md](docs/adopter-runbook.md).
 - The policy file: see [docs/policy-file.md](docs/policy-file.md).
 - Commands, exit codes and the verdict token: see [docs/commands.md](docs/commands.md).
+- Every rule id conductor writes, what it means and what to do: see [docs/rule-ids.md](docs/rule-ids.md).
 - The pull-request trust boundary: see [docs/pull-request-trust-boundary.md](docs/pull-request-trust-boundary.md).
 - Intent at a pull request: see [docs/intent-at-a-pull-request.md](docs/intent-at-a-pull-request.md).
 - Upgrading and the defaults per action tag: see [docs/upgrading.md](docs/upgrading.md).
@@ -702,7 +869,8 @@ output that could not be read) has its own run with `executionSuccessful:
 false` and the reason as a tool execution notification; a gate that never
 ran (not installed, refused, the wrong version) has no run, and the
 `conductor` run's `conductor/gate-missing` or `conductor/gate-failed` result
-is the alert for both.
+is the alert for both. Every id the log can carry from conductor is in
+[docs/rule-ids.md](docs/rule-ids.md).
 
 The examples leave the trigger unnarrowed on purpose, so the job runs for a
 pull request into any branch. If you narrow it with a `branches:` filter,
@@ -902,6 +1070,52 @@ The `@v4` pins there are readable, not safe: a tag moves, so pinning by one
 runs whatever its author pushes to it next. Pin every third-party action by
 commit digest in a workflow you actually run, the way this repository's own
 workflows do.
+
+### Inputs and outputs at a glance
+
+Every input `action.yml` declares, with its default there. The sections
+above and below say more about each.
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `stage` | `ci` | Which stopping point this job is. Stages are cumulative, so `ci` runs everything enabled. |
+| `base-ref` | empty | The ref the intent gate measures the branch against. Empty on a pull request means the base branch itself. |
+| `trust-base` | empty | The ref every rule is read from, for a platform where `GITHUB_BASE_REF` is not set. Refused on a `pull_request` or `pull_request_target` event, where the Action derives it itself. |
+| `spec` | empty | An explicit spec for the intent gate, outranking a `Spec:` line and the branch-name convention. |
+| `output` | `conductor.sarif` | Where to write the SARIF log, relative to `working-directory`. |
+| `working-directory` | `.` | The repository root, when the checkout is not at the workspace root. |
+| `conductor-version` | `1.2.0` | The exact umbrella version to install. Leave it unset. |
+| `dep-guard-version` | `0.22.1` | The exact dep-guard version to install. Leave it unset unless pinning forward. |
+| `vault-guard-version` | `1.15.0` | The exact vault-guard version to install. Same rule. |
+| `intent-guard-version` | `1.11.0` | The exact intent-guard version to install. Same rule. |
+| `pr-comment` | `false` | Exactly `true` posts the text report as a sticky pull request comment. Needs `pull-requests: write`. |
+| `pr-comment-marker` | empty | A distinct marker per invocation when the Action runs more than once on one pull request. |
+| `advisory` | `false` | Exactly `true` makes a blocking finding exit 0; a gate that could not run still exits 2. |
+| `preview` | `true` | Exactly `true` adds a preview under the proposed rules on a pull request that changes a gate's `enabled` or `stage`. Decides nothing. See below. |
+
+Outputs: `sarif`, the SARIF log's path relative to the workspace, and
+`verdict`, the verdict token of the run that decided the job's exit code
+(see "The verdict, whether or not the comment is on" below).
+
+**The `preview` input.** On a pull request whose policy file switches a
+gate on or off or moves its `stage`, the run would otherwise say only that
+the change is proposed and takes effect after merge. With `preview: true`,
+the default, the gates step passes `conductor run --preview`, and conductor
+runs each such gate once more under the proposed `enabled` and `stage`
+values and prints what it would have said, after the verdict line, in its
+own block headed `Preview under the proposed rules (does not affect the
+verdict)`, with one `conductor/preview-under-proposed-rules` notification
+per previewed gate in the SARIF log. The preview never changes the exit
+code, the verdict, the SARIF results or the verdict token. Every other
+policy key still comes from the base ref, and so do the gitleaks and
+osv-scanner configs; dep-guard and vault-guard read their own config files
+from the head for the preview (the CLI's own `--preview` help says so). It
+is pull-request mode only, and not on a `--staged` run. Any value other
+than exactly `true` leaves it off, and the Action passes the flag only when
+the installed conductor lists `--preview` in its help, since an older one
+would exit 2 on an unknown option. The preview can add up to 300 seconds
+to a pull request that changes a gate's `enabled` or `stage`; see the step
+timeout under "Running the gates as an advisory check".
 
 ### What a history scan costs
 
@@ -1442,7 +1656,9 @@ that never do: `conductor/blocking-count-mismatch` and
 `conductor/blocking-threshold-unknown`, plus the `conductor/` notes on what the
 vulnerabilities gate was handed and how it was run, such as
 `conductor/lockfiles-empty`, and the `conductor/nothing-scanned` note on a
-dep-guard or vault-guard run that examined nothing.
+dep-guard or vault-guard run that examined nothing. That is not the whole
+list: every id, with when it is raised and what to do about it, is in
+[docs/rule-ids.md](docs/rule-ids.md).
 
 Also out: intent at the cohesion level, which is what a merge or a
 promotion would want; and anything that
