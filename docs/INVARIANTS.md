@@ -3320,20 +3320,58 @@ nothing of the same name found earlier; a gate with two candidate names
 `PATH`, so its first name here wins over its second name found earlier. A recorded node that is gone or not executable,
 or a recorded entry that is gone, is named on stderr and the hook falls
 back to `PATH`; with nothing there either it exits 1 with one last line
-naming that path and the fix. `init --hook` from a linked worktree with no
+naming that path and the fix.
+
+THE HOOK RE-CHECKS EACH RECORDED PATH IT WILL USE, AT EVERY COMMIT (issue
+242), because init's owner and mode rule covered only the command
+directory, once: under a shared sticky directory such as `/tmp`, a
+recorded path removed since (a cleaner, a reboot) can be made again by
+another local user, and the node and the entry run the committer's
+commit directly. Before anything changes `PATH`, so `id` and `find` are the
+ones on the `PATH` the hook was given, one `id -u` and one `find ... -prune`
+over every prefix of each path (the path itself, each directory above it,
+`/`) report any prefix that is a symbolic link, is owned by neither the
+current uid nor root, or is writable by everyone without the sticky bit
+(src/init.ts#renderHook). Each printed prefix is mapped back to the chains
+under it, so one failing chain is dropped on its own: the command
+directory and the recorded install (`bin`) are then not put on `PATH`, the
+node's directory is not either, and a failed node or entry falls back to
+the conductor on `PATH` as a gone one does, naming the path, with the
+same one-line exit 1 when there is none. When `id` or `find` is missing or
+fails, every path counts as failed. The entry and `bin` are not checked
+when they would not be used (the checkout's own
+`node_modules/.bin/conductor` runs, or the checkout has a
+`node_modules/.bin`); the node and the command directory still are, since
+they still go on `PATH`. Skipped under Git for Windows (`OSTYPE` msys,
+cygwin or win32, or `MSYSTEM` set), not verified there. What this does NOT
+cover, stated plainly: group write is not tested at commit time, and the
+node, entry and install have no owner or mode rule at init at all (issue
+255), so a prefix owned by the user or root and writable by a shared group
+still passes; modes are not otherwise re-checked; access control lists are
+not read; a path can still change between the check and its use, so this
+narrows the window to what changed hands, became a link or became
+world-writable, and does not close it; and a hook written by 1.2.0 or
+earlier has none of this until `conductor init --hook` is re-run. Tested
+under `/bin/sh` with BSD find (macOS) and GNU find (the ubuntu CI job);
+busybox find is untested. Pinned by tests/init.test.ts (describe block "the hook re-checks each recorded path at every commit (issue 242)"),
+whose one stand-in for a system tool is a fake `id` that reports another
+uid, since a test cannot make a path owned by another user without root.
+
+`init --hook` from a linked worktree with no
 `core.hooksPath` is refused as `linked-worktree` (src/init.ts#planInit),
 because git runs the common directory's hooks, which lie outside that
 worktree; one with a `core.hooksPath` inside it is written to as usual. The hook an installed one is compared against, for "already
 installed", is the one this run would write. An installed hook that is
 this version's text for the values on its own four recorded lines
 (src/init.ts#isCurrentConductorHook), or byte for byte a released body
-(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's and 1.1.0's) once the values on
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's and 1.2.0's) once the values on
 its recorded lines are emptied (src/init.ts#previousConductorHookSha256),
 is updated even with no manifest, so a moved node after a `git clean` is not an edit. Pinned by
 tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
 tests/init.test.ts (describe block "the last line of a hook that could not find conductor (issue 215)"),
 tests/init.test.ts (describe block "re-init over the hook body 1.0.0 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.1.0 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.2.0 actually shipped"),
 tests/init.test.ts (describe block "init --hook from a linked worktree")
 and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
 

@@ -216,6 +216,124 @@ else
   conductor_no_git=1
 fi
 
+# EVERY RECORDED PATH THIS HOOK WILL USE IS CHECKED AGAIN HERE, AT EACH
+# COMMIT (issue 242), before anything below changes PATH, so the "id" and
+# "find" used are the ones on the PATH the hook was given and never ones in
+# a recorded directory. init checked the command directory's owner and
+# mode once; a path removed since (a cleaner under a shared /tmp) can be
+# made again by another local user, and so can the node and the entry. So
+# every prefix of each path, the path itself up to "/", must not be a
+# symbolic link, must be owned by the user running this hook or by root,
+# and must not be writable by everyone without the sticky bit. Group write
+# is NOT tested here, nor at init for the node, the entry and the install
+# (issue 255). A path that fails is not used: the install and the command
+# directory are not put on PATH, the node's directory is not either, and a
+# failed node or entry falls back to the conductor on PATH, as a gone one
+# does, naming the path. When the checks cannot run ("id" or "find"
+# missing or failing), every path counts as failed. One "id" and one
+# "find" for all of them. The entry and the install are not checked when
+# they would not be used: the checkout's own node_modules/.bin/conductor
+# runs, or the checkout has a node_modules/.bin of its own. Skipped under
+# Git for Windows, whose sh says so in OSTYPE or MSYSTEM.
+conductor_own=0
+if [ -n "$conductor_root" ] && [ -x "$conductor_root/node_modules/.bin/conductor" ]; then
+  conductor_own=1
+fi
+conductor_use_bin=0
+if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
+  :
+elif [ -n "$conductor_bin" ] && [ -d "$conductor_bin" ]; then
+  conductor_use_bin=1
+fi
+conductor_unchecked=0
+case "\${OSTYPE:-}" in
+  msys*|cygwin*|win32*) conductor_unchecked=1 ;;
+esac
+if [ -n "\${MSYSTEM:-}" ]; then
+  conductor_unchecked=1
+fi
+# Whether a recorded value names something there, a dangling link included.
+conductor_there() {
+  [ -n "$1" ] && { [ -e "$1" ] || [ -L "$1" ]; }
+}
+# The path and each directory above it, one per line, then "/".
+conductor_prefixes() {
+  conductor_p=$1
+  while [ -n "$conductor_p" ]; do
+    printf '%s\\n' "$conductor_p"
+    conductor_p=\${conductor_p%/*}
+  done
+  printf '%s\\n' /
+}
+conductor_list=""
+conductor_add() {
+  if conductor_there "$1"; then
+    conductor_list="$conductor_list$(conductor_prefixes "$1")
+"
+  fi
+}
+conductor_verified=0
+conductor_failed=""
+if [ "$conductor_unchecked" -eq 0 ]; then
+  conductor_add "$conductor_node"
+  if [ "$conductor_own" -eq 0 ]; then
+    conductor_add "$conductor_entry"
+  fi
+  if [ "$conductor_use_bin" -eq 1 ]; then
+    conductor_add "$conductor_bin"
+  fi
+  conductor_add "$conductor_command_dir"
+  if [ -n "$conductor_list" ] && conductor_uid=$(id -u 2>/dev/null); then
+    case "$conductor_uid" in
+      ''|*[!0-9]*) ;;
+      *)
+        if conductor_failed=$(
+          IFS='
+'
+          set -f
+          set -- $conductor_list
+          find "$@" -prune \\( -type l -o \\( ! -user "$conductor_uid" ! -user 0 \\) -o \\( -perm -0002 ! -perm -1000 \\) \\) -print 2>/dev/null
+        ); then
+          conductor_verified=1
+        fi
+        ;;
+    esac
+  fi
+fi
+# Why the recorded path $1 is not used, or nothing when it may be: the
+# prefix find printed that it is under, or that nothing could be checked.
+conductor_unsafe() {
+  if [ "$conductor_unchecked" -eq 1 ] || ! conductor_there "$1"; then
+    return 0
+  fi
+  if [ "$conductor_verified" -ne 1 ]; then
+    printf '%s' "could not be checked (id or find is missing or failed), so it is not used"
+    return 0
+  fi
+  IFS='
+'
+  set -f
+  for conductor_f in $conductor_failed; do
+    case "$1" in
+      "$conductor_f"|"$conductor_f"/*) ;;
+      *) [ "$conductor_f" = / ] || continue ;;
+    esac
+    printf '%s' "is not used: $conductor_f is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit"
+    return 0
+  done
+  return 0
+}
+conductor_node_unsafe=$(conductor_unsafe "$conductor_node")
+conductor_entry_unsafe=""
+if [ "$conductor_own" -eq 0 ]; then
+  conductor_entry_unsafe=$(conductor_unsafe "$conductor_entry")
+fi
+conductor_bin_unsafe=""
+if [ "$conductor_use_bin" -eq 1 ]; then
+  conductor_bin_unsafe=$(conductor_unsafe "$conductor_bin")
+fi
+conductor_command_dir_unsafe=$(conductor_unsafe "$conductor_command_dir")
+
 # PATH, first match wins, in the order 1.0.0 had with two additions (issue
 # 215): this checkout's node_modules/.bin; else, only when the checkout has
 # none, the recorded install's (a fresh worktree); then the PATH the hook was
@@ -233,21 +351,35 @@ fi
 if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
   PATH="$conductor_root/node_modules/.bin\${PATH:+:$PATH}"
 elif [ -n "$conductor_bin" ] && [ -d "$conductor_bin" ]; then
-  PATH="$conductor_bin\${PATH:+:$PATH}"
+  if [ -z "$conductor_bin_unsafe" ]; then
+    PATH="$conductor_bin\${PATH:+:$PATH}"
+  else
+    printf '%s\\n' "conductor: the install recorded at init, $conductor_bin, $conductor_bin_unsafe, so it is not put on PATH." >&2
+  fi
 fi
 conductor_node_off_path=0
 if [ -n "$conductor_node" ] && [ -x "$conductor_node" ]; then
-  conductor_node_dir=\${conductor_node%/*}
-  case "$conductor_node_dir" in
-    ''|*:*) conductor_node_off_path=1 ;;
-    *) PATH="\${PATH:+$PATH:}$conductor_node_dir" ;;
-  esac
+  if [ -n "$conductor_node_unsafe" ]; then
+    if [ "$conductor_own" -eq 1 ]; then
+      printf '%s\\n' "conductor: the node recorded at init, $conductor_node, $conductor_node_unsafe, so its directory is not put on PATH." >&2
+    fi
+  else
+    conductor_node_dir=\${conductor_node%/*}
+    case "$conductor_node_dir" in
+      ''|*:*) conductor_node_off_path=1 ;;
+      *) PATH="\${PATH:+$PATH:}$conductor_node_dir" ;;
+    esac
+  fi
 fi
 if [ -n "$conductor_command_dir" ] && [ -d "$conductor_command_dir" ]; then
-  case "$conductor_command_dir" in
-    *:*) ;;
-    *) PATH="\${PATH:+$PATH:}$conductor_command_dir" ;;
-  esac
+  if [ -n "$conductor_command_dir_unsafe" ]; then
+    printf '%s\\n' "conductor: the command directory recorded at init, $conductor_command_dir, $conductor_command_dir_unsafe, so it is not put on PATH, and a gate found only there is reported missing." >&2
+  else
+    case "$conductor_command_dir" in
+      *:*) ;;
+      *) PATH="\${PATH:+$PATH:}$conductor_command_dir" ;;
+    esac
+  fi
 fi
 export PATH
 
@@ -267,6 +399,10 @@ elif [ -n "$conductor_node" ]; then
     conductor_gone="the node recorded at init, $conductor_node, is not executable"
   elif [ ! -f "$conductor_entry" ]; then
     conductor_gone="the conductor recorded at init, $conductor_entry, is gone"
+  elif [ -n "$conductor_node_unsafe" ]; then
+    conductor_gone="the node recorded at init, $conductor_node, $conductor_node_unsafe"
+  elif [ -n "$conductor_entry_unsafe" ]; then
+    conductor_gone="the conductor recorded at init, $conductor_entry, $conductor_entry_unsafe"
   else
     conductor_recorded=1
   fi
@@ -376,6 +512,10 @@ const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
   // A 1.1.0 hook that recorded a runtime is compared with its recorded
   // lines emptied (previousConductorHookSha256).
   'a4024cf360a9c70aefceb8794aa4fc48afe3d97f52ed6a6f19b5ba8a829c62bf',
+  // 1.2.0, with nothing recorded: tests/fixtures/hooks/conductor-1.2.0-pre-commit.sh,
+  // the last body before the hook re-checked its recorded paths (issue 242).
+  // Compared the same way, its four recorded lines emptied.
+  '65a47d534a675080bb258f504b9efb10c313188cd3292413daa04efe5735d219',
 ]);
 
 type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir';
@@ -903,12 +1043,11 @@ export interface DirectoryStat {
  *    the sticky bit, which stops anyone but an entry's owner (or root) from
  *    renaming or removing that entry: so /tmp is fine as an ancestor.
  *
- * Checked once, at init. The hook re-checks nothing but that the recorded
- * path is still a directory. So under a sticky ancestor such as /tmp, if
- * the recorded directory is later removed, another user can create that
- * path again and the hook would use it; a directory whose ancestors the
- * user owns and nobody else can write does not have this. Do not install
- * into a shared temporary directory.
+ * Checked in full once, at init. At every commit the hook checks a part of
+ * it again (issue 242, renderHook): no prefix a symbolic link, owned by
+ * someone other than the user or root, or world-writable without the
+ * sticky bit. Group write is not re-checked there, so a group change since
+ * init is not seen. Do not install into a shared temporary directory.
  *
  * Where there is no uid (Windows) the owner tests are skipped. A directory
  * there is not expected to be recorded at all: Node (libuv) reports a
