@@ -84,6 +84,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import type { Product } from './policy.js';
@@ -150,6 +151,11 @@ export interface RecordedRuntime {
 /** A value as one single-quoted shell word: nothing in it is ever expanded. */
 function shellWord(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A path to show in a command line: as it is when plain, else as shellWord. */
+function displayWord(value: string): string {
+  return /^[A-Za-z0-9_./@%+=,-]+$/.test(value) ? value : shellWord(value);
 }
 
 /**
@@ -592,9 +598,15 @@ export interface InitResult {
   /**
    * What the hook at hookPath records as its runtime (issue 215), or why it
    * records none. Absent when no runtime was offered, or when the hook was
-   * refused before its path was settled.
+   * refused before its path was settled. `commandDirRefused` is present
+   * only when the directory of the conductor command passed every other
+   * check up to the owner and mode rule and that rule refused it because
+   * `writable` (the directory itself or an ancestor) is writable by a group
+   * or by others (issue 247); `commandDir` is then null.
    */
-  hookRuntime?: ({ recorded: true } & RecordedRuntime) | { recorded: false; reason: string };
+  hookRuntime?:
+    | ({ recorded: true; commandDirRefused?: { dir: string; writable: string } } & RecordedRuntime)
+    | { recorded: false; reason: string };
   repoRoot: string;
   adoptedFrom: AdoptedHook | null;
   /** Contents to write, keyed by absolute path. Empty on a dry run's apply. */
@@ -868,13 +880,15 @@ export interface DirectoryStat {
  * The directory itself:
  *  - is owned by the current user or by root;
  *  - is never world-writable, sticky or not, so /tmp never passes;
- *  - is group-writable only on darwin, and then only when its group is
+ *  - is group-writable only when its group lets nobody else in: on darwin
  *    gid 0 (wheel) or gid 80 (admin), whose members can already become
- *    root. That is the layout Homebrew documents for its bin directory.
- *    Everywhere else group write is refused, gid 0 on linux included, and
- *    so is any other group, the user's own gid included, since a
- *    user-private group cannot be assumed: a group-writable npm prefix made
- *    under umask 002 on linux is not recorded.
+ *    root, the layout Homebrew documents for its bin directory; on linux
+ *    only `who.privateGid` (issue 247), the user's private group as
+ *    privateGroupFromGetent proved it at init, which is how a group-writable
+ *    npm prefix made under umask 002 on Ubuntu is recorded. Everywhere
+ *    else group write is refused, gid 0 on linux included (even as
+ *    privateGid), and so is any other group, the user's own primary gid
+ *    included when it was not proved private.
  *
  * Every ancestor, because whoever can write an ancestor can rename the
  * directory below it away and put another in its place, while the recorded
@@ -898,28 +912,184 @@ export interface DirectoryStat {
  * attribute, reads as world-writable without the sticky bit and is refused.
  * Not verified on Windows.
  */
-export function commandDirTrusted(
+export function commandDirTrusted(chain: readonly DirectoryStat[], who: CommandDirViewer): boolean {
+  return chain.length > 0 && firstUntrusted(chain, who) === null;
+}
+
+/**
+ * Who judges a command directory: the current uid (undefined where there
+ * is none), the platform, and on linux the gid proved to be the user's
+ * private group (privateGroupGid), undefined when it was not proved or not
+ * asked for.
+ */
+export interface CommandDirViewer {
+  uid: number | undefined;
+  platform: NodeJS.Platform;
+  privateGid?: number | undefined;
+}
+
+/**
+ * The first entry of `chain` commandDirTrusted refuses, by index, and
+ * whether its owner or its mode refused it; null when none is refused.
+ */
+function firstUntrusted(
   chain: readonly DirectoryStat[],
-  who: { uid: number | undefined; platform: NodeJS.Platform }
-): boolean {
-  if (chain.length === 0) {
-    return false;
-  }
-  return chain.every((stat, index) => {
+  who: CommandDirViewer
+): { index: number; cause: 'owner' | 'writable' } | null {
+  for (const [index, stat] of chain.entries()) {
     if (who.uid !== undefined && stat.uid !== who.uid && stat.uid !== 0) {
-      return false;
+      return { index, cause: 'owner' };
     }
     if (index > 0 && (stat.mode & 0o1000) !== 0) {
-      return true;
+      continue;
     }
     if ((stat.mode & 0o002) !== 0) {
-      return false;
+      return { index, cause: 'writable' };
     }
-    if ((stat.mode & 0o020) !== 0) {
-      return who.platform === 'darwin' && (stat.gid === 0 || stat.gid === 80);
+    if ((stat.mode & 0o020) !== 0 && !groupAdmitsNobodyElse(stat.gid, who)) {
+      return { index, cause: 'writable' };
     }
-    return true;
-  });
+  }
+  return null;
+}
+
+function groupAdmitsNobodyElse(gid: number, who: CommandDirViewer): boolean {
+  if (who.platform === 'darwin') {
+    return gid === 0 || gid === 80;
+  }
+  return who.platform === 'linux' && gid !== 0 && who.privateGid !== undefined && gid === who.privateGid;
+}
+
+/**
+ * The user's private group, read from getent output (issue 247): the gid
+ * when every one of these holds, otherwise undefined.
+ *  - `user.gid` is the user's primary gid, not 0, and `user.username` is a
+ *    plain name (no colon, comma, or whitespace);
+ *  - `groupByGid` (`getent group <gid>`) is exactly one well-formed line
+ *    whose gid is that gid, whose name is the username, and whose member
+ *    list is empty or only the username;
+ *  - `groups` (`getent group`) is all well-formed lines, and exactly one of
+ *    them has that gid, with the same name and members rule, so no second
+ *    group name shares the gid and admits somebody else;
+ *  - `passwd` (`getent passwd`) is all well-formed lines, the user's own
+ *    account is among them with that gid as its primary group, and no other
+ *    account name has that gid as its primary group.
+ * A directory service that does not enumerate can hold another account with
+ * this gid that `passwd` does not list; that is not detected.
+ */
+export function privateGroupFromGetent(
+  user: { gid: number; username: string },
+  output: { groupByGid: string; groups: string; passwd: string }
+): number | undefined {
+  const { gid, username } = user;
+  if (!Number.isSafeInteger(gid) || gid <= 0 || !/^[^\s:,]+$/.test(username)) {
+    return undefined;
+  }
+  const lines = (text: string): string[] | undefined => {
+    const body = text.endsWith('\n') ? text.slice(0, -1) : text;
+    return body === '' ? undefined : body.split('\n');
+  };
+  const isGid = (field: string | undefined): boolean => field !== undefined && /^\d+$/.test(field) && Number(field) === gid;
+  const groupIsPrivate = (fields: string[]): boolean =>
+    fields[0] === username && (fields[3] === '' || (fields[3] ?? '').split(',').every((member) => member === username));
+  const groupFields = (line: string): string[] | undefined => {
+    const fields = line.split(':');
+    return fields.length === 4 && fields[0] !== '' && /^\d+$/.test(fields[2] ?? '') ? fields : undefined;
+  };
+
+  const byGid = lines(output.groupByGid);
+  if (byGid === undefined || byGid.length !== 1) {
+    return undefined;
+  }
+  const own = groupFields(byGid[0] as string);
+  if (own === undefined || !isGid(own[2]) || !groupIsPrivate(own)) {
+    return undefined;
+  }
+
+  const allGroups = lines(output.groups);
+  if (allGroups === undefined) {
+    return undefined;
+  }
+  let sharing = 0;
+  for (const line of allGroups) {
+    const fields = groupFields(line);
+    if (fields === undefined) {
+      return undefined;
+    }
+    if (isGid(fields[2])) {
+      if (!groupIsPrivate(fields)) {
+        return undefined;
+      }
+      sharing += 1;
+    }
+  }
+  if (sharing !== 1) {
+    return undefined;
+  }
+
+  const accounts = lines(output.passwd);
+  if (accounts === undefined) {
+    return undefined;
+  }
+  let ownAccount = false;
+  for (const line of accounts) {
+    const fields = line.split(':');
+    if (fields.length !== 7 || fields[0] === '' || !/^\d+$/.test(fields[2] ?? '') || !/^\d+$/.test(fields[3] ?? '')) {
+      return undefined;
+    }
+    if (isGid(fields[3])) {
+      if (fields[0] !== username) {
+        return undefined;
+      }
+      ownAccount = true;
+    }
+  }
+  return ownAccount ? gid : undefined;
+}
+
+/**
+ * The current user's private group on linux (issue 247), proved by
+ * privateGroupFromGetent from three getent calls, or undefined: on any
+ * other platform, when the user database does not name `uid`, when getent
+ * is not at /usr/bin/getent or /bin/getent, and on any spawn error,
+ * non-zero exit, signal, timeout or output past its bound. getent runs
+ * with no shell, fixed arguments, and an environment of LC_ALL=C alone.
+ */
+function privateGroupGid(uid: number | undefined): number | undefined {
+  if (process.platform !== 'linux' || uid === undefined) {
+    return undefined;
+  }
+  let user: { uid: number; gid: number; username: string };
+  try {
+    user = os.userInfo();
+  } catch {
+    return undefined;
+  }
+  if (user.uid !== uid) {
+    return undefined;
+  }
+  const getent = ['/usr/bin/getent', '/bin/getent'].find((candidate) => existsSync(candidate));
+  if (getent === undefined) {
+    return undefined;
+  }
+  const run = (args: string[], maxBuffer: number): string | undefined => {
+    const probe = spawnSync(getent, args, {
+      encoding: 'utf8',
+      env: { LC_ALL: 'C' },
+      maxBuffer,
+      shell: false,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    });
+    return probe.error === undefined && probe.status === 0 && probe.signal === null ? probe.stdout : undefined;
+  };
+  const groupByGid = run(['group', String(user.gid)], 64 * 1024);
+  const groups = groupByGid === undefined ? undefined : run(['group'], 8 * 1024 * 1024);
+  const passwd = groups === undefined ? undefined : run(['passwd'], 8 * 1024 * 1024);
+  if (groupByGid === undefined || groups === undefined || passwd === undefined) {
+    return undefined;
+  }
+  return privateGroupFromGetent(user, { groupByGid, groups, passwd });
 }
 
 /**
@@ -1125,32 +1295,66 @@ function recordRuntime(
   //    from the directory itself (workTreeAt), and anything but "not a
   //    repository" records nothing. So a home directory that is itself a
   //    git working tree records nothing;
-  //  - nobody but root or, on macOS, an admin can add a file to it or swap
-  //    it, judged on it and every ancestor (commandDirTrusted). Any stat
-  //    or git failure records nothing.
+  //  - nobody but root or, on macOS, an admin, or on linux the user through
+  //    a group proved private (issue 247), can add a file to it or swap it,
+  //    judged on it and every ancestor (commandDirTrusted). The private
+  //    group is looked up only on linux and only when some entry is
+  //    group-writable. Any stat or git failure records nothing.
+  // When that last rule is what refused a directory because it or an
+  // ancestor is writable by a group or by others, commandDirRefused names
+  // both, so init can say why and what to do (issue 247). A directory
+  // refused for its owner (any entry of the chain owned by somebody else),
+  // or for any earlier rule, is not reported.
   const entry = resolved[1] as string;
   let commandDir: string | null = null;
+  let commandDirRefused: { dir: string; writable: string } | undefined;
   const command = runtime.command;
   if (command !== undefined && path.isAbsolute(command) && !controlCharacter.test(command)) {
     try {
       const real = realpathSync.native(path.dirname(command));
       const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-      commandDir =
+      if (
         realpathSync.native(command) === entry &&
         statSync(real).isDirectory() &&
         real !== path.dirname(entry) &&
         !isWithin(realRoot, real) &&
         real !== bin &&
-        !controlCharacter.test(real) &&
-        commandDirTrusted(directoryChain(real), { uid, platform: process.platform }) &&
-        workTreeAt(real) === 'outside'
-          ? real
-          : null;
+        !controlCharacter.test(real)
+      ) {
+        const chain = directoryChain(real);
+        const groupWritable = chain.some((stat) => (stat.mode & 0o020) !== 0);
+        const who: CommandDirViewer = {
+          uid,
+          platform: process.platform,
+          privateGid: process.platform === 'linux' && groupWritable ? privateGroupGid(uid) : undefined,
+        };
+        const refused = firstUntrusted(chain, who);
+        if (refused === null) {
+          commandDir = workTreeAt(real) === 'outside' ? real : null;
+        } else if (
+          refused.cause === 'writable' &&
+          chain.every((stat) => uid === undefined || stat.uid === uid || stat.uid === 0)
+        ) {
+          let writable = real;
+          for (let up = 0; up < refused.index; up += 1) {
+            writable = path.dirname(writable);
+          }
+          commandDirRefused = { dir: real, writable };
+        }
+      }
     } catch {
       commandDir = null;
+      commandDirRefused = undefined;
     }
   }
-  return { recorded: true, node: resolved[0] as string, entry, bin, commandDir };
+  return {
+    recorded: true,
+    node: resolved[0] as string,
+    entry,
+    bin,
+    commandDir,
+    ...(commandDirRefused === undefined ? {} : { commandDirRefused }),
+  };
 }
 
 export function planInit(options: InitOptions): InitResult {
@@ -2711,6 +2915,18 @@ export function renderInitHuman(result: InitResult): string {
       lines.push(
         `A gate not found on PATH is looked for last in ${result.hookRuntime.commandDir}, the directory of the ` +
           'conductor command that ran this init.'
+      );
+    } else if (result.hookRuntime.commandDirRefused !== undefined) {
+      // Issue 247: say why the directory of the command was left out, since
+      // the only sign otherwise is a gate reported binary-missing at commit.
+      const { dir, writable } = result.hookRuntime.commandDirRefused;
+      const where = writable === dir ? dir : `${writable}, above ${dir},`;
+      lines.push(
+        `The directory of the conductor command that ran this init, ${dir}, was not recorded: ${where} is ` +
+          'writable by a group or by others, so another account could put a program the hook would run there. ' +
+          'A gate installed only there is reported binary-missing from a shell whose PATH lacks it. Either remove ' +
+          `group and other write from ${writable} if it is yours (chmod go-w ${displayWord(writable)}) and re-run ` +
+          `"conductor init --hook", or put ${dir} on the PATH of the shell that makes the commit.`
       );
     }
   } else if (result.hookRuntime?.recorded === false) {

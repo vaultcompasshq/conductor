@@ -45,11 +45,21 @@ or, on macOS, an admin (who can already become root) can add a file to it
 or swap it: it and every directory above it are owned by you or root, it is
 never world-writable, a directory above it is world-writable only with the
 sticky bit (as `/tmp` is), and group write is accepted only on macOS for
-group wheel (gid 0) or admin (gid 80). That covers Homebrew's bin directory
+group wheel (gid 0) or admin (gid 80), and on Linux for your own private
+group. That covers Homebrew's bin directory
 as Homebrew documents its layout (owner you, group admin, group-writable);
-this is from that documentation, not tested on a real Homebrew prefix. Any
-other group-writable directory is not recorded, for example an npm prefix
-made under umask 002 on Linux. pnpm and volta global installs are still not found, as seen
+this is from that documentation, not tested on a real Homebrew prefix. It
+also covers an npm prefix made under umask 002 on Ubuntu, where the group is
+your private group: init counts a group as private only when `getent` shows
+it is your primary group, named as you, with no member but you, and no
+other account has it as its primary group; anything getent cannot show, or
+a getent that fails, leaves the directory unrecorded as before. A directory
+service (sssd, LDAP) with enumeration turned off can hide another account in
+that group, and this is checked once, at init. Any
+other group-writable directory is not recorded; `conductor init --hook`
+then names it and says what to do: remove group write
+(`chmod go-w <dir>`) and re-run `conductor init --hook`, or put the
+directory on the PATH of the shell that commits. pnpm and volta global installs are still not found, as seen
 on real installs on Linux (pnpm 9.15.9 and 10.28.0, volta 2.0.2): a pnpm
 shim starts node with the entry file itself as `argv[1]`, so there is no
 separate directory to record, and volta gives each package its own bin

@@ -113,9 +113,14 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   installed in a `node_modules`; `commandDir` is the directory of the
   conductor command that ran init, null unless that command is a link to the
   recorded entry from another directory outside every git working tree
-  that nobody but root or, on macOS, an admin can write or swap; see
+  that nobody but root or, on macOS, an admin, or on Linux you through your
+  private group, can write or swap; see
   [The hook](design-notes.md#the-hook)), or `recorded: false` with
-  a `reason`. A refused hook
+  a `reason`. When `commandDir` is null only because that directory, or a
+  directory above it, is writable by a group or by others, `recorded: true`
+  also carries `commandDirRefused`: `dir`, the directory that was not
+  recorded, and `writable`, the directory found writable (`dir` itself or an
+  ancestor); it is absent otherwise. A refused hook
   carries no `hookRuntime`.
 
 Examples, the same ones `conductor init --help` prints:

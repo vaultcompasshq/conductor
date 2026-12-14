@@ -236,11 +236,35 @@ directory is never world-writable, with no exception for a sticky directory
 such as `/tmp`. An ancestor may be writable by others only with the sticky
 bit, which stops anyone but an entry's owner or root renaming it away, so
 `/tmp` is fine above it. Group write, on the directory or an ancestor
-without the sticky bit, is accepted only on darwin and only for gid 0 or gid
-80 (admin), as Homebrew documents its bin directory (from that
-documentation, not tested on a real prefix); everywhere else it is refused,
-gid 0 on Linux and the user's own gid included, since a user-private group
-cannot be assumed: a umask-002 npm prefix on Linux is not recorded.
+without the sticky bit, is accepted on darwin only for gid 0 or gid 80
+(admin), as Homebrew documents its bin directory (from that documentation,
+not tested on a real prefix), and on Linux only for the user's private
+group, proved at init (issue 247). That group is the user's primary gid
+from the user database, and it counts as private only when `getent group
+<gid>` gives exactly one line, named as the user, whose member list is
+empty or only the user; `getent group` lists exactly one group with that
+gid, on the same terms; and `getent passwd` lists the user's own account
+with that primary gid and no other account with it. getent is run only on
+Linux, only when some directory on the chain is group-writable, from
+`/usr/bin/getent` or `/bin/getent`, with no shell, `LC_ALL=C` as its whole
+environment, a time limit and an output limit; any error, non-zero exit,
+time-out or line that does not parse proves nothing, and group write is
+then refused as before (src/init.ts privateGroupFromGetent). So a
+umask-002 npm prefix on Ubuntu, whose group is the user's own private
+group, is recorded. Everywhere else group write is refused, gid 0 on Linux
+included. Two things this cannot see, stated plainly: a directory service
+(sssd, LDAP) with enumeration turned off can hold another account whose
+primary group is this gid, or a member added to it, that `getent passwd`
+and `getent group` do not list; and, as with the rest of this rule,
+membership is checked once, at init, so a group root changes later (root is
+already trusted) or a group password set in gshadow, which init cannot
+read, is not seen. When the rule refuses a directory because it or an
+ancestor is writable by a group or by others, and every entry is owned by
+the user or root, `conductor init --hook` says which directory and which
+entry, and the two ways out: remove group and other write from that entry
+(`chmod go-w`) and re-run `conductor init --hook`, or put the directory on
+the `PATH` of the shell that makes the commit; `--json` carries the same as
+`hookRuntime.commandDirRefused`.
 Ancestors matter because the link's directory and the entry are
 independent: whoever can write an ancestor can swap the recorded directory
 while the recorded node and entry stay intact. Any stat or git failure

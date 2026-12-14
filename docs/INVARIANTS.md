@@ -3301,8 +3301,13 @@ entry and is in another directory, is outside every git working tree
 repository" records nothing) and is not the recorded `bin`, and when it and
 every ancestor are owned by the current user or root, it is never
 world-writable, an ancestor is writable by others only with the sticky bit,
-and group write is accepted only on darwin for gid 0 or gid 80
-(src/init.ts#commandDirTrusted), so a repository's tracked content does not
+and group write is accepted only on darwin for gid 0 or gid 80, and on
+linux only for the user's private group as getent proves it at init: the
+primary gid, named as the user, no member but the user, the only group with
+that gid, and no other account with it as primary group; any getent
+failure or unparseable line proves nothing (src/init.ts#commandDirTrusted,
+src/init.ts#privateGroupFromGetent, src/init.ts#privateGroupGid; an account
+a non-enumerating directory service hides is not seen), so a repository's tracked content does not
 choose what is in it, and neither does another local user as far as owner
 and mode bits say. Access control lists are not read: a directory its owner
 or root has opened to another account through one still passes. Appended last, it shadows
