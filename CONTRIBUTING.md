@@ -2,6 +2,11 @@
 
 ## Getting set up
 
+Node 22 or later: `package.json` declares `"node": ">=22"` in `engines`,
+this repository's CI runs on Node 22.x, and its release job pins 22.23.4.
+pnpm is pinned by the `packageManager` field (pnpm 9.15.9); use pnpm, not
+npm, for every command here.
+
     pnpm install
     pnpm build
     pnpm test
@@ -27,6 +32,23 @@ a few seconds on a real clock goes in `SERIAL_SUITES` there, rather than
 getting a wider limit; `scripts/tests/run-tests.test.mjs` checks that the
 first pass leaves out exactly that list. Arguments (`pnpm test
 tests/some.test.ts`) skip the split and run one jest pass as given.
+
+**A global `core.hooksPath` breaks the tests that make commits.** Many
+suites create scratch repositories and commit in them. git reads your
+global configuration there too, so if it sets `core.hooksPath` (a
+machine-wide guardrail hook, for example), that hook runs on every test
+commit and can refuse it, and the suites fail for a reason that has
+nothing to do with the change. Run the tests with the global configuration
+turned off:
+
+    GIT_CONFIG_GLOBAL=/dev/null pnpm test
+
+Checked with a stand-in global configuration whose `core.hooksPath` hook
+refuses every commit: `tests/nothing-scanned.test.ts` failed 33 of its 35
+tests under it and passed all 35 with `GIT_CONFIG_GLOBAL=/dev/null`. This
+changes only what the test run reads; your own global configuration is
+left as it is. Do not reach for `--no-verify` on your own commits instead:
+a hook failure is a finding.
 
 Fixtures under `tests/fixtures` are the literal stdout of a real gate
 binary, captured once and committed unchanged, with the gate version in the
