@@ -294,6 +294,27 @@ and its [CLI reference](https://github.com/vaultcompasshq/intent-guard/blob/main
    keep approval a human step. Freezing also writes a copy under
    `.intent-guard/contracts/`.
 
+   **Only the approval on the base branch counts, and only on a
+   trust-base run.** An approval made in the same change as the code it
+   governs proves nothing, because whoever writes the change can re-draft
+   and re-freeze the contract too. Measured in a scratch repository: main
+   carried a frozen contract protecting `.github/**` and the intent gate at
+   `enforce: true`; a branch re-ran `intent-guard extract` with no
+   `--protected-path`, re-froze it under another name, and added
+   `.github/ci.yml`. With `--base main --trust-base main` the run read the
+   contract from main, reported the head's copy as a proposed control
+   change (`contract changed in this pull request`), and blocked on
+   `intent-guard/budget.protected_paths`, exit 1. With `--base main` alone
+   the head's re-frozen copy was the judge, and the run was clean, exit 0.
+   A local `conductor run --staged --stage ci` on that branch was clean the
+   same way, while the same staged change on main blocked, exit 1. The
+   pre-commit hook runs `--staged` too, and with the policy init writes it
+   does not run the intent gate at all (its stage is `ci`). The Action
+   passes `--trust-base` itself on every `pull_request` event, so on a
+   pull request under the Action only the base's copy judges; a local run,
+   the hook and a `--base`-only run judge with the copy in the working
+   tree.
+
 4. **Commit the contract** so rule 2 above finds it on every pull request:
 
    ```sh
@@ -307,6 +328,11 @@ and its [CLI reference](https://github.com/vaultcompasshq/intent-guard/blob/main
    contract is frozen. On a pull request both the policy and the contract
    are read from the base branch, so the pull request that adds them is
    judged without them, and the next one is judged by them.
+
+   If the contract is frozen before `conductor init` first runs, init sees
+   it and writes the intent gate with `enforce: true` and no
+   `require-frozen` option, so this step is already done (checked on
+   conductor 1.2.0).
 
 What that gave, measured in the scratch repository with the contract
 above and `enforce: true`, on two branches cut from it and run with
