@@ -97,13 +97,14 @@ in [docs/commands.md](commands.md).
   `gate-version-unsupported`, `version-skew`, `version-unverified`,
   `gate-error`, `report-missing`, `timed-out`, `lockfile-emptied` or
   `lockfile-emptied-unverified`.
-- **Exit code:** yes, exit 2 when the gate is enforced. Some reasons are
-  counted whatever `enforce` says, because the gate produced nothing for
-  `enforce: false` to be a decision about: a program the pull request
-  controls (`gate-program-refused`), a version other than the Action's pin
+- **Exit code:** yes, exit 2 when the gate is enforced. In some cases it
+  is counted whatever `enforce` says, because the gate produced nothing for
+  `enforce: false` to be a decision about. For example (not a full list;
+  the source marks each such outcome `enforce: true`): a program the pull
+  request controls (`gate-program-refused`), a version other than the Action's pin
   (`version-skew`, `version-unverified`), a version too old for
   pull-request mode or unreadable on such a run, git too old for the
-  history gate on a pull-request run, and a shallow checkout on a run with
+  history gate on a pull-request run, or a shallow checkout on a run with
   a trust base.
 - **What to do:** the reason and the fix are in the message. The common
   ones: `history-shallow` wants `fetch-depth: 0`; `timed-out` wants
@@ -381,8 +382,7 @@ a could-not-run gate, the exit code comes from that gate's finding.
 - **Means:** a gate did not run in pull-request mode: it was not handed
   `--trust-base`. Today that is an intent gate judging a contract imported
   for this run (which lives in a temporary directory with no repository),
-  a preview run of dep-guard or vault-guard, or a product with no
-  pull-request mode.
+  or dep-guard or vault-guard in the preview under the proposed rules.
 - **What to do:** read the reason; for the intent gate, freezing a native
   contract on the base branch keeps it in pull-request mode.
 
