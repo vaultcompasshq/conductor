@@ -2982,7 +2982,20 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const install = globalInstall();
     init(repo, { runtime: install });
 
-    const run = runHook(repo, '');
+    // With an empty PATH there is no find or id, so the hook's check of the
+    // recorded paths (issue 242) cannot run and nothing recorded is used.
+    const unchecked = runHook(repo, '');
+    expect(unchecked.stderr).not.toContain('recorded node ran');
+    expect(unchecked.stderr).toContain('could not be checked');
+    expect(unchecked.status).toBe(1);
+
+    // The separator rule itself, with that check skipped as it is under Git
+    // for Windows (MSYSTEM set), so the empty PATH reaches the appends.
+    const run = spawnSync(path.join(repo, '.git', 'hooks', 'pre-commit'), [], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...childEnv(''), MSYSTEM: 'MINGW64' },
+    });
 
     expect(/recorded node PATH: (.*)/.exec(run.stderr)?.[1]).toBe(
       [path.dirname(install.node), path.dirname(install.command)].join(path.delimiter)
@@ -3330,10 +3343,20 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     mkdirSync(parent, { recursive: true });
     const runtime = recordedRuntime(0, parent);
     init(repo, { runtime });
-    // A checkout shim that needs a node on PATH. The hook's PATH is git's
-    // directory alone, so the only node it could find is the recorded one.
+    // A checkout shim that needs a node on PATH. The hook's PATH holds git,
+    // id and find alone, so the only node it could find is the recorded one.
     const checkoutShim = (target: string) =>
       shim(path.join(target, 'node_modules', '.bin'), 'conductor', '#!/usr/bin/env node\n');
+    // git, and the id and find the hook checks recorded paths with (issue
+    // 242), and nothing else.
+    const gitOnly = (): string => {
+      const dir = shimDirWithGit();
+      for (const tool of ['id', 'find']) {
+        const real = execFileSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim();
+        shim(dir, tool, `#!/bin/sh\nexec ${real} "$@"\n`);
+      }
+      return dir;
+    };
     checkoutShim(repo);
 
     // The same, with the recorded node in a directory with no colon: the hook
@@ -3342,7 +3365,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const control = gitRepo();
     init(control, { runtime: recordedRuntime() });
     checkoutShim(control);
-    const controlRun = runHook(control, shimDirWithGit());
+    const controlRun = runHook(control, gitOnly());
     expect(controlRun.status).toBe(0);
     expect(controlRun.stderr).toContain(
       `recorded node ran: ${path.join(realpathSync(control), 'node_modules', '.bin', 'conductor')} run`
@@ -3350,7 +3373,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
 
     // The checkout shim wins over the recorded pair, the colon keeps the
     // recorded node's directory off PATH, so env finds no node and exits 127.
-    const run = runHook(repo, shimDirWithGit());
+    const run = runHook(repo, gitOnly());
 
     expect(run.status).toBe(127);
     expect(run.stderr).toMatch(/env: .*node/);
