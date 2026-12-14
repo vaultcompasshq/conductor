@@ -2,6 +2,9 @@
 
 Moved here from the README. Back to the [README](../README.md).
 
+Every `conductor/` and `intent-guard/` id this page names is described in
+[Rule ids](rule-ids.md).
+
 Every gate reads its own rules out of the repository it is judging. On a pull
 request the author controls that repository, so without this a pull request
 could turn a gate off in the same commit that carries the thing the gate

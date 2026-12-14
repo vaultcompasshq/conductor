@@ -2,6 +2,9 @@
 
 Moved here from the README. Back to the [README](../README.md).
 
+Every `conductor/` and `intent-guard/` id this page names is described in
+[Rule ids](rule-ids.md).
+
 `.guardrails.yaml`, at the repository root. `conductor init` writes one with
 every gate listed and only the ones it found switched on.
 
