@@ -157,6 +157,15 @@ newer before it installs anything, so the Node on the runner decides
 whether the Action can run at all. What Node a given `ubuntu-latest` image
 carries when no `setup-node` step runs was not checked for this page.
 
+On permissions for the upload step: the `github/codeql-action` README
+(its "Workflow Permissions" section) asks every code-scanning workflow for
+`security-events: write`, and a workflow in a private repository for
+`contents: read` as well; the recipes here carry both. Some GitHub
+documentation on uploading SARIF also lists `actions: read` for a private
+repository. That was not confirmed against the action's own README or
+action.yml for this page, so the recipes do not add it; it is not verified
+whether a private repository needs it.
+
 One pin, not five: the action tag decides which version of each of the four
 npm packages is installed. The install step for gitleaks and osv-scanner is
 needed when the policy enables the secrets-history and vulnerabilities gates,
