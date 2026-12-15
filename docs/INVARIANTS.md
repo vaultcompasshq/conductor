@@ -3354,7 +3354,17 @@ path that was not checked is never used. The entry and `bin` are not checked
 when they would not be used (the checkout's own
 `node_modules/.bin/conductor` runs, or the checkout has a
 `node_modules/.bin`); the node and the command directory still are, since
-they still go on `PATH`. Skipped under Git for Windows (`OSTYPE` msys,
+they still go on `PATH`. Whether the checkout has those, and so whether the
+install and the entry are used at all, is decided once, before the check,
+and what goes on `PATH` and which conductor runs follow that decision
+without asking again: when it was asked again, an install that appeared
+during the check, or one left unchecked because the checkout's
+`node_modules/.bin` was there and gone by the time `PATH` was built, went
+on `PATH` unchecked, and an entry left unchecked because the checkout had
+its own conductor ran when that conductor was gone by the time one was
+chosen. Pinned by tests/init.test.ts ("does not put on PATH a recorded install that was not there when the decision to use it was made, and appeared during the check"),
+tests/init.test.ts ("does not put on PATH a recorded install left unchecked because the checkout had a node_modules/.bin, when that is gone by the time PATH is built")
+and tests/init.test.ts ("never runs a recorded entry left unchecked because the checkout had its own conductor, when that conductor is gone by the time one is chosen"). Skipped under Git for Windows (`OSTYPE` msys,
 cygwin or win32, or `MSYSTEM` set), not verified there. What this does NOT
 cover, stated plainly: group write is not tested at commit time, and the
 node, entry and install have no owner or mode rule at init at all (issue
