@@ -646,7 +646,7 @@ runs:
 
         if [ "$NPM_OK" -ne 1 ]; then
           printf '::error::conductor: npm %s cannot verify package signatures. This action needs npm 10.5.2 or newer; below that, npm reports valid packages as tampered with because its own bundled keys are stale.\n' "$NPM_VERSION"
-          printf '::error::Pin a Node release that carries a newer npm: 20.13.0 or later, or 22.1.0 or later. A bare major is not enough, because Node 22.0.0 ships npm 10.5.1. Or pin vaultcompasshq/conductor@v0.4.0, which does not verify.\n'
+          printf '::error::Pin a Node release that carries a newer npm and meets the engines field of conductor (node >=22): 22.1.0 or later. A bare major is not enough, because Node 22.0.0 ships npm 10.5.1. Or pin vaultcompasshq/conductor@v0.4.0, which does not verify.\n'
           exit 1
         fi
 
