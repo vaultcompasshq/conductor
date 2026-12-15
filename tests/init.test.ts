@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, describe, expect, it } from '@jest/globals';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -37,6 +37,7 @@ import {
 } from '../src/init.js';
 import { parsePolicy } from '../src/policy.js';
 import { childEnv } from './helpers/child-env.js';
+import { privateNode, removePrivateNode } from './helpers/private-node.js';
 
 /** Pre-commit hooks captured from real hook-manager installs. */
 const HOOK_FIXTURES = path.join(
@@ -3366,18 +3367,24 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
   it('runs the pair the real CLI recorded, with the real node and dist/cli.js, from a shell with no node on PATH', () => {
     const repo = gitRepo();
     const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'cli.js');
-    const installed = spawnSync(process.execPath, [cli, 'init', '--hook'], {
+    // A copy of this node in a directory the test user owns: the hook does
+    // not use a node under a world-writable directory without the sticky
+    // bit (issue 242), which is where a hosted runner's tool cache keeps it.
+    const node = privateNode();
+    const installed = spawnSync(node, [cli, 'init', '--hook'], {
       cwd: repo,
       encoding: 'utf8',
       env: childEnv(pathLedBy(shimDirWithGit())),
     });
     expect(installed.status).toBe(0);
+    expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toContain(`conductor_node='${node}'`);
     stage(repo);
 
     const commit = commitWith(repo, pathLedBy(shimDirWithGit()));
 
     const output = `${commit.stdout}${commit.stderr}`;
     expect(output).not.toMatch(/command not found|could not start/);
+    expect(output).not.toMatch(/^conductor: the node recorded at init/m);
     // init found no gate on that PATH, so it wrote every gate enabled: false,
     // and the real conductor, run through the recorded pair, exits 0 saying
     // nothing ran; the commit then lands.
@@ -6543,4 +6550,8 @@ describe('revert after core.hooksPath changed since init (issue 236)', () => {
     expect(guidance).toContain('git 2.31 or later');
     expect(existsSync(path.join(repo, "my hooks's", 'pre-commit'))).toBe(true);
   });
+});
+
+afterAll(() => {
+  removePrivateNode();
 });

@@ -93,7 +93,15 @@ by another user. It does not catch a directory writable by a shared group
 `conductor init --hook` is re-run. If you commit as a different account
 from the one that owns the install (a second user, root, multi-user
 Homebrew), expect that message and put conductor and the gates on that
-shell's PATH. Do not install conductor under a shared temporary directory
+shell's PATH. The same holds for a node under a world-writable tool
+directory, such as a hosted CI runner's tool cache (on GitHub's hosted
+runners `/opt` and `/opt/hostedtoolcache` are mode 0777 without the sticky
+bit): a hook that recorded that node prints `conductor: the node recorded
+at init, <path>, is not used: <directory> is a symbolic link, is owned by a
+user other than you or root, or is writable by everyone without the sticky
+bit, so this hook runs the conductor found on PATH instead` and does so,
+and when there is no conductor on PATH it blocks the commit with exit 1, on
+one last line naming that node. Do not install conductor under a shared temporary directory
 such as `/tmp`. On Windows the directory is not expected to be recorded
 (not verified there). A hook
 written earlier, or one whose recorded

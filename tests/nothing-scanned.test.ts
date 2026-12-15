@@ -16,7 +16,7 @@
 // changes; last, it costs them nothing. The tests below feed real reports
 // through those copies.
 
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, describe, expect, it } from '@jest/globals';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -39,6 +39,7 @@ import { POLICY_FILE_NAME, type GatePolicy, parsePolicy } from '../src/policy.js
 import { RULE_IDS } from '../src/rule-ids.js';
 import { type RunResult, runAll } from '../src/run.js';
 import { childEnv, shimGit } from './helpers/child-env.js';
+import { privateNode, removePrivateNode } from './helpers/private-node.js';
 import { CLEAN_DEP_GUARD, CLEAN_VAULT_GUARD, stubGate } from './helpers/stub-gate.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -818,7 +819,10 @@ describe('the pre-commit hook on a commit with nothing staged', () => {
     execFileSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=test', 'commit', '--quiet', '-m', 'policy'], {
       cwd: repo,
     });
-    const installed = spawnSync(process.execPath, [CLI, 'init', '--hook'], { cwd: repo, encoding: 'utf8', env });
+    // Recorded from a copy of this node the test user owns: the hook does
+    // not use a node under a world-writable directory without the sticky
+    // bit (issue 242), which is where a hosted runner's tool cache keeps it.
+    const installed = spawnSync(privateNode(), [CLI, 'init', '--hook'], { cwd: repo, encoding: 'utf8', env });
     expect(installed.status).toBe(0);
     return { repo, env };
   }
@@ -888,4 +892,8 @@ describe('the pre-commit hook on a commit with nothing staged', () => {
     );
     expect(copied.join('\n')).not.toContain('Re-run with --verbose for the full report');
   });
+});
+
+afterAll(() => {
+  removePrivateNode();
 });
