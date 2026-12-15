@@ -75,11 +75,34 @@ directory, so the one recorded holds only conductor and not the gates. An enforc
 that shell's PATH is reported `binary-missing` and the commit is blocked
 with exit 2 (an unenforced one is reported and does not block); put that
 directory on the shell's PATH or make the gates devDependencies. These
-conditions are checked once, when `conductor init --hook` runs; the hook
-only checks that the directory is still there. Do not install conductor
-under a shared temporary directory such as `/tmp`: if the recorded
-directory is later removed, another user could create it again and the
-hook would use it. On Windows the directory is not expected to be recorded
+conditions are checked once, when `conductor init --hook` runs. A hook
+written by a release after 1.2.0 also checks, at every commit, each
+recorded path it is about to use (the node, the entry, the recorded install
+and the command directory): if any directory on the way is a symbolic
+link, is owned by someone other than you or root, or is writable by
+everyone without the sticky bit, that path is not used, the hook says so on
+stderr, and conductor and the gates are looked up on PATH instead. A
+recorded path that is not there when the check runs is not used in that
+commit either, even if it appears a moment later. If the hook can find no
+`find` or `id` (on PATH, in `/usr/bin` or in `/bin`), it says in one line
+that the recorded paths could not be checked, uses none of them, and looks
+conductor up on PATH, as when the check fails. That
+catches a recorded directory under `/tmp` that was removed and made again
+by another user. It does not catch a directory writable by a shared group
+(issue 255), and a hook written by 1.2.0 or earlier gets it only when
+`conductor init --hook` is re-run. If you commit as a different account
+from the one that owns the install (a second user, root, multi-user
+Homebrew), expect that message and put conductor and the gates on that
+shell's PATH. The same holds for a node under a world-writable tool
+directory, such as a hosted CI runner's tool cache (on GitHub's hosted
+runners `/opt` and `/opt/hostedtoolcache` are mode 0777 without the sticky
+bit): a hook that recorded that node prints `conductor: the node recorded
+at init, <path>, is not used: <directory> is a symbolic link, is owned by a
+user other than you or root, or is writable by everyone without the sticky
+bit, so this hook runs the conductor found on PATH instead` and does so,
+and when there is no conductor on PATH it blocks the commit with exit 1, on
+one last line naming that node. Do not install conductor under a shared temporary directory
+such as `/tmp`. On Windows the directory is not expected to be recorded
 (not verified there). A hook
 written earlier, or one whose recorded
 node has since moved, needs `conductor init --hook` re-run from a shell where

@@ -60,18 +60,53 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   when a hook entry or the adopted hook is at a path that is not one of the
   two init computes for its own hook, the one `--hook` writes now and
   `pre-commit` in the hooks directory git runs
-  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`; if
-  `core.hooksPath` or the husky setup has changed since init, set it back
-  to where init wrote the hook and re-run; with no adopted hook recorded you
-  can instead check that the recorded file is the hook init wrote and delete
-  it and the manifest by hand, then remove `.guardrails.yaml` too, which that
-  leaves behind, but that is offered only when the recorded file could be a
-  hook init wrote: a regular, untracked file named `pre-commit`, not a link
-  and not inside another repository or git directory; for any other file
-  the guidance says to leave it alone and repair or delete the manifest;
-  with an adopted hook recorded, the manifest holds the only copy of the
-  adopted hook, so copy it out of `adopted.content` before you repair or
-  delete the manifest); and
+  (`manifest-hook-path-not-hook`, `manifest-adopted-path-not-hook`). One
+  exception (issue 236): after `core.hooksPath` was set since init (husky 9
+  setting `.husky/_`, say), the hook init wrote in git's default hooks
+  directory, `.git/hooks/pre-commit`, is still removed, but never restored
+  to, and only when no hook was adopted, this is not a linked worktree,
+  `extensions.worktreeConfig` is not set, the `core.hooksPath` git uses
+  comes from the repository's own config file or the global config file
+  itself (not an include, a worktree file, the system file, the command
+  line or the environment), and git does not track what that path resolves
+  to. For a hook entry left behind in a working-tree directory by a
+  changed `core.hooksPath`, the refusal prints, for a POSIX sh and git 2.31 or later, a command that
+  runs the revert once with `core.hooksPath` set to the former directory
+  through the environment and changes no git config, for example
+  `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0='hooks-a' conductor init --revert`;
+  run it with `--dry-run` first. The command is printed only when the
+  recorded file could be a hook init wrote (a regular, untracked file named
+  `pre-commit`, not a link and not inside another repository or git
+  directory), it sits in a working-tree directory outside every git
+  directory, and that directory's name is only letters, digits, `_`, `.`,
+  `/` and `-`, not starting with `-`; otherwise the same route is
+  described in words. No command and no such route is given for the
+  default hooks directory, which every checkout without a `core.hooksPath`
+  of its own runs, nor for any directory in a linked worktree, with
+  `extensions.worktreeConfig` set, or with `core.hooksPath` from anywhere
+  but the repository config or a global config file itself (an include, a
+  worktree file, the system file, the command line or the environment): in
+  those cases the directory can be another checkout's live hooks. The
+  refusal says why, and to check which checkouts run that directory's
+  hooks (`git worktree list`, then `git config --show-scope --show-origin
+  --get-all core.hooksPath` in each) before deleting anything by hand. With
+  no adopted hook recorded you can instead check that the recorded file is
+  the hook init wrote and delete it and the manifest by hand, then remove
+  `.guardrails.yaml` too, which that leaves behind, but that is offered
+  only when the recorded file could be a hook init wrote; for any other
+  file the guidance says to leave it alone and repair or delete the
+  manifest. With an adopted hook recorded, no command is printed: read
+  `adopted.content` first, since the revert writes it into the hooks
+  directory as an executable hook, and the manifest holds the only copy of
+  the adopted hook, so copy it out before you repair or delete the
+  manifest. The manifest is not tracked, so anyone who can write in the
+  checkout can forge one: running the printed command on a forged manifest
+  removes the marked `pre-commit` it names, and a forged one can get
+  conductor's own inactive hook in the default hooks directory removed; see
+  docs/INVARIANTS.md, the NOT CLOSED residual on an untracked forged
+  manifest, which this does not close); when the manifest has no `adopted`
+  field, or one that is neither null nor an object (`manifest-unreadable`);
+  and
   when any other entry names one of those two hook paths
   (`manifest-entry-at-hook-path`). A hook at the recorded path that lacks
   the marker init writes into every hook (another tool's, written since) is
@@ -84,7 +119,9 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   the manifest is kept with the adopted content and the recorded hook entry,
   so moving the blocking entry (including a directory) aside and running
   `--revert` again restores the adopted hook. A re-run before that reports the same conflict and
-  changes nothing.
+  changes nothing. `--revert` finds the repository from the directory it
+  runs in and ignores `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and
+  `GIT_INDEX_FILE`; `GIT_CONFIG_COUNT` and its keys still apply.
 - `--adopt` replaces one gate's own pre-commit hook with the umbrella hook.
   Without it, init reports the collision and stops rather than stacking a
   second invocation of a gate that is already hooked. A hook the umbrella

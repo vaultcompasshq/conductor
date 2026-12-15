@@ -53,6 +53,14 @@ that recorded a node and a conductor differs from it only on its three
 compares an installed hook with those lines emptied against the digest in
 `PREVIOUS_HOOK_SHA256`; every other byte still has to match.
 
+`conductor-1.2.0-pre-commit.sh` is 1.2.0's hook body with nothing recorded,
+`renderHook(null)` as the v1.2.0 tag's source has it, byte for byte: the
+function was taken out of `src/init.ts` at that tag, compiled, and called
+with no runtime, the same way that reproduces the 1.1.0 file above
+exactly. A 1.2.0 hook records into four lines, the three above and
+`conductor_command_dir=`, and is compared with all four emptied. It is the
+last body before the hook re-checked its recorded paths (issue 242).
+
 ## lefthook 2.1.12 and 1.7.18
 
     pnpm add -D lefthook@<version>
