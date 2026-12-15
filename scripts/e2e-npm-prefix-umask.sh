@@ -11,7 +11,13 @@
 #  1. this checkout, packed and installed into a fresh prefix with the three
 #     gates: init must record hookRuntime.commandDir as the prefix bin
 #     directory, and the commit must run dep-guard and vault-guard (exit 0,
-#     nothing binary-missing);
+#     nothing binary-missing). init is run with a copy of the job's node in a
+#     0755 directory in the home directory, since the hook refuses a node
+#     under the runner's world-writable tool cache at every commit (issue
+#     242);
+#  1b. the same install with the tool-cache node recorded: the hook must say
+#     that node is not used, naming a directory above it that is writable by
+#     everyone without the sticky bit, and the commit must be blocked;
 #  2. control: released @vaultcompass/conductor@1.2.0 the same way, into a
 #     second fresh prefix: commandDir must be null, the hook must report the
 #     gates binary-missing and exit 2, and the commit must be blocked (the
@@ -114,21 +120,27 @@ assert_gates_only_in_prefix() {
   node_dir=$(dirname "$(node -p 'require("fs").realpathSync(process.execPath)')")
   for gate in conductor dep-guard vault-guard intent-guard; do
     [ -x "$bin/$gate" ] || fail "$bin/$gate is missing after npm install -g"
-    for dir in /usr/bin /bin "$node_dir"; do
+    for dir in /usr/bin /bin "$node_dir" "$PRIVATE_NODE_DIR"; do
       if [ -e "$dir/$gate" ]; then
         fail "$dir/$gate exists, so the commit could find $gate without the recorded directory"
       fi
     done
   done
-  pass "conductor and the three gates are in $bin and in none of /usr/bin, /bin, $node_dir"
+  pass "conductor and the three gates are in $bin and in none of /usr/bin, /bin, $node_dir, $PRIVATE_NODE_DIR"
 }
 
 # init --hook --json from the prefix's own conductor, run by its absolute path
 # from a shell that has the prefix bin directory on PATH, as after
-# "export PATH=~/.npm-global/bin:\$PATH".
+# "export PATH=~/.npm-global/bin:\$PATH". With a fourth argument, that node
+# runs it (so it is the node init records); otherwise the conductor file's
+# own "#!/usr/bin/env node" finds the job's node.
 init_json() {
-  local bin=$1 repo=$2 out=$3 status=0
-  (cd "$repo" && PATH="$bin:$PATH" "$bin/conductor" init --hook --json) > "$out" || status=$?
+  local bin=$1 repo=$2 out=$3 node=${4:-} status=0
+  if [ -n "$node" ]; then
+    (cd "$repo" && PATH="$bin:$PATH" "$node" "$bin/conductor" init --hook --json) > "$out" || status=$?
+  else
+    (cd "$repo" && PATH="$bin:$PATH" "$bin/conductor" init --hook --json) > "$out" || status=$?
+  fi
   echo "conductor init --hook --json exit code: $status"
   echo "hookRuntime: $(node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(JSON.stringify(r.hookRuntime))' "$out")"
   [ "$status" -eq 0 ] || fail "init --hook --json exited $status"
@@ -166,6 +178,29 @@ commit_with_bare_path() {
   echo "git commit exit code: $COMMIT_STATUS"
 }
 
+# Fails when $1 or a directory above it is a symbolic link, is owned by a
+# user other than this one or root, or is writable by everyone without the
+# sticky bit: the rule the hook applies to each recorded path at every commit
+# (issue 242). Prints each entry with ls -ld.
+assert_chain_passes_hook_rule() {
+  local p=$1 me
+  me=$(id -u)
+  while :; do
+    ls -ld "$p"
+    [ -L "$p" ] && fail "$p is a symbolic link"
+    local owner perm
+    owner=$(stat -c '%u' "$p")
+    perm=$(stat -c '%A' "$p")
+    [ "$owner" = "$me" ] || [ "$owner" = 0 ] || fail "$p is owned by uid $owner"
+    if [ "${perm:8:1}" = "w" ] && [ "${perm:9:1}" != "t" ]; then
+      fail "$p is writable by everyone without the sticky bit ($perm)"
+    fi
+    [ "$p" = / ] && break
+    p=$(dirname "$p")
+  done
+  pass "$1 and every directory above it pass the hook's per-commit rule"
+}
+
 section "Account and umask"
 echo "umask (as the job started): $(umask)"
 id
@@ -182,6 +217,23 @@ git --version
 # account's own ~/.npmrc is never touched.
 export NPM_CONFIG_USERCONFIG="$WORK/npmrc"
 
+# The runner's own node is in /opt/hostedtoolcache, whose directories (and
+# /opt) are mode 0777 without the sticky bit, so since issue 242 the hook
+# refuses it at every commit. Case 1 records a copy of it in a 0755 directory
+# this user owns, in the home directory, the way a user's own node install
+# (nvm, a tarball under ~) sits. Case 1b records the tool-cache node to show
+# the refusal.
+TOOLCACHE_NODE=$(node -p 'require("fs").realpathSync(process.execPath)')
+PRIVATE_NODE_DIR="$HOME/.e2e-247-node"
+PRIVATE_NODE="$PRIVATE_NODE_DIR/node"
+[ -e "$PRIVATE_NODE_DIR" ] && fail "$PRIVATE_NODE_DIR already exists"
+mkdir "$PRIVATE_NODE_DIR"
+chmod 0755 "$PRIVATE_NODE_DIR"
+cp "$TOOLCACHE_NODE" "$PRIVATE_NODE"
+chmod 0755 "$PRIVATE_NODE"
+echo "tool-cache node: $TOOLCACHE_NODE"
+echo "private node copy: $PRIVATE_NODE ($("$PRIVATE_NODE" --version))"
+
 section "Case 1: this checkout, packed and installed into $PREFIX_MAIN"
 (cd "$REPO_DIR" && pnpm install --frozen-lockfile && pnpm build)
 mkdir "$WORK/pack"
@@ -192,9 +244,15 @@ install_into_prefix "$PREFIX_MAIN" "$TARBALL" "${GATES[@]}"
 MAIN_BIN=$(realpath "$PREFIX_MAIN/bin")
 "$MAIN_BIN/conductor" --version
 assert_gates_only_in_prefix "$MAIN_BIN"
+assert_chain_passes_hook_rule "$MAIN_BIN"
+assert_chain_passes_hook_rule "$PRIVATE_NODE"
 
 scratch_repo "$WORK/repo-main"
-init_json "$MAIN_BIN" "$WORK/repo-main" "$WORK/init-main.json"
+init_json "$MAIN_BIN" "$WORK/repo-main" "$WORK/init-main.json" "$PRIVATE_NODE"
+[ "$(json_field "$WORK/init-main.json" hookRuntime.node)" = "$PRIVATE_NODE" ] ||
+  fail "init did not record the node copy $PRIVATE_NODE"
+pass "main build recorded node = $PRIVATE_NODE"
+assert_chain_passes_hook_rule "$(json_field "$WORK/init-main.json" hookRuntime.entry)"
 MAIN_COMMAND_DIR=$(json_field "$WORK/init-main.json" hookRuntime.commandDir)
 echo "main build hookRuntime.commandDir: $MAIN_COMMAND_DIR"
 [ "$MAIN_COMMAND_DIR" = "$MAIN_BIN" ] || fail "commandDir is $MAIN_COMMAND_DIR, expected $MAIN_BIN"
@@ -214,6 +272,34 @@ for gate in dep-guard vault-guard; do
 done
 [ "$(git -C "$WORK/repo-main" rev-list --count HEAD)" -eq 2 ] || fail "main build: the commit was not made"
 pass "main build: commit exit 0, dep-guard and vault-guard ran, nothing binary-missing"
+
+section "Case 1b: the same install, with the runner's tool-cache node recorded"
+scratch_repo "$WORK/repo-toolcache"
+init_json "$MAIN_BIN" "$WORK/repo-toolcache" "$WORK/init-toolcache.json"
+[ "$(json_field "$WORK/init-toolcache.json" hookRuntime.node)" = "$TOOLCACHE_NODE" ] ||
+  fail "init did not record the tool-cache node $TOOLCACHE_NODE"
+[ "$(json_field "$WORK/init-toolcache.json" hookRuntime.commandDir)" = "$MAIN_BIN" ] ||
+  fail "tool-cache node: commandDir is not $MAIN_BIN"
+pass "tool-cache node: init recorded node $TOOLCACHE_NODE and commandDir $MAIN_BIN"
+commit_with_bare_path "$WORK/repo-toolcache"
+REFUSED_LINE=$(printf '%s\n' "$COMMIT_OUTPUT" | grep -F "the node recorded at init, $TOOLCACHE_NODE, is not used: " | head -n 1) ||
+  fail "tool-cache node: the hook does not say the recorded node is not used"
+REFUSED_DIR=${REFUSED_LINE#*is not used: }
+REFUSED_DIR=${REFUSED_DIR%% is a symbolic link*}
+echo "directory the hook named: $REFUSED_DIR"
+ls -ld "$REFUSED_DIR"
+REFUSED_PERM=$(stat -c '%A' "$REFUSED_DIR")
+if [ "${REFUSED_PERM:8:1}" != "w" ] || [ "${REFUSED_PERM:9:1}" = "t" ]; then
+  fail "tool-cache node: the directory named, $REFUSED_DIR ($REFUSED_PERM), is not writable by everyone without the sticky bit"
+fi
+case "$TOOLCACHE_NODE" in
+  "$REFUSED_DIR"/*) ;;
+  *) fail "tool-cache node: $REFUSED_DIR is not above $TOOLCACHE_NODE" ;;
+esac
+[ "$HOOK_STATUS" -ne 0 ] || fail "tool-cache node: the hook exited 0"
+[ "$COMMIT_STATUS" -ne 0 ] || fail "tool-cache node: git commit exited 0"
+[ "$(git -C "$WORK/repo-toolcache" rev-list --count HEAD)" -eq 1 ] || fail "tool-cache node: the commit was made"
+pass "tool-cache node: the hook names $REFUSED_DIR ($REFUSED_PERM) and does not use the node; hook exit $HOOK_STATUS, commit blocked"
 
 section "Case 2 (control): @vaultcompass/conductor@$CONTROL_VERSION from npm into $PREFIX_CONTROL"
 install_into_prefix "$PREFIX_CONTROL" "@vaultcompass/conductor@$CONTROL_VERSION" "${GATES[@]}"
@@ -248,7 +334,7 @@ if [ "${E2E_247_SHARED_GROUP:-}" = "1" ]; then
   getent group "$GROUP"
 
   scratch_repo "$WORK/repo-shared-json"
-  init_json "$MAIN_BIN" "$WORK/repo-shared-json" "$WORK/init-shared.json"
+  init_json "$MAIN_BIN" "$WORK/repo-shared-json" "$WORK/init-shared.json" "$PRIVATE_NODE"
   SHARED_COMMAND_DIR=$(json_field "$WORK/init-shared.json" hookRuntime.commandDir)
   echo "shared group hookRuntime.commandDir: $SHARED_COMMAND_DIR"
   [ "$SHARED_COMMAND_DIR" = "null" ] || fail "shared group: commandDir is $SHARED_COMMAND_DIR, expected null"
