@@ -226,10 +226,11 @@ declares `>=22` and vault-guard 1.15.0 `>=22.0.0`; intent-guard 1.11.0
 declares no `engines`. This repository's CI runs on Node 22.x, its release
 job and the recipes in this README pin 22.23.4. Under the Action the floor
 is also npm's: `action.yml` refuses an npm older than 10.5.2, which rules
-out Node 22.0.0 (it ships npm 10.5.1), so use 22.1.0 or later there. That
-check's error message also names Node 20.13.0 as a release whose npm can
-verify signatures; that is a statement about npm, not about conductor, and
-running conductor or the gates on Node 20 is not verified.
+out Node 22.0.0 (it ships npm 10.5.1), so use 22.1.0 or later there, which
+is what that check's error message names. Node 20.13.0 and later also carry
+an npm that passes the check, but that is a statement about npm, not about
+conductor: Node 20 is below the `engines` floor, and running conductor or
+the gates on it is not verified.
 
 **git.** No general minimum is enforced. On a pull-request run with the
 secrets-history gate (gitleaks) enabled, git 2.31 or later is required,
@@ -460,7 +461,7 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 1.2.0
+   conductor 1.2.1
    verdict-token: blocked (1)
    gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
    gate secrets (vault-guard 1.15.0): ran, exit 1, 1 blocking
@@ -942,10 +943,11 @@ jobs:
         with:
           # Not a bare major: Node 22.0.0 ships npm 10.5.1, which the action
           # refuses because that client reports a clean install as tampered
-          # with. 22.1.0 or later, or 20.13.0 or later, carries an npm that
-          # can verify. 22.23.4 is the patched release this repository's own
-          # release job pins after the 2026-10-21 Node security release; the
-          # gates run over pull-request content under whatever Node you pick.
+          # with. 22.1.0 or later carries an npm that can verify and meets
+          # conductor's engines field (>=22). 22.23.4 is the patched release
+          # this repository's own release job pins after the 2026-10-21 Node
+          # security release; the gates run over pull-request content under
+          # whatever Node you pick.
           node-version: '22.23.4'
       # NOTHING FROM THE PULL REQUEST RUNS BEFORE THE ACTION IN THIS JOB.
       # No `pnpm install`, `npm ci`, build or test step: an install runs the
@@ -1084,7 +1086,7 @@ above and below say more about each.
 | `spec` | empty | An explicit spec for the intent gate, outranking a `Spec:` line and the branch-name convention. |
 | `output` | `conductor.sarif` | Where to write the SARIF log, relative to `working-directory`. |
 | `working-directory` | `.` | The repository root, when the checkout is not at the workspace root. |
-| `conductor-version` | `1.2.0` | The exact umbrella version to install. Leave it unset. |
+| `conductor-version` | `1.2.1` | The exact umbrella version to install. Leave it unset. |
 | `dep-guard-version` | `0.22.1` | The exact dep-guard version to install. Leave it unset unless pinning forward. |
 | `vault-guard-version` | `1.15.0` | The exact vault-guard version to install. Same rule. |
 | `intent-guard-version` | `1.11.0` | The exact intent-guard version to install. Same rule. |

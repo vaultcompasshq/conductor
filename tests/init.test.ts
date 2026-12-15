@@ -5414,12 +5414,13 @@ describe('a manifest path through a symlink cannot escape the repository', () =>
 
 describe('what init prints', () => {
   it('says the policy has no effect until it is on the base branch', () => {
-    // The umbrella checks nothing until the policy file it just wrote is on
-    // this repository's base branch: a pull request is judged by the base
-    // branch's own copy, never by the one it proposes, so the first pull
-    // request after adoption is inert and reports could-not-run. Init says
-    // that once, here, rather than leaving it for somebody to discover from
-    // a could-not-run comment on their own first pull request.
+    // The umbrella enforces nothing on a pull request until the policy file
+    // it just wrote is on this repository's base branch: a pull request is
+    // judged by the base branch's own copy, never by the one it proposes, so
+    // the first pull request after adoption is inert. Into the default branch
+    // the Action reports it as a proposal; into any other branch it is
+    // could-not-run. Init says that once, here, rather than leaving it for
+    // somebody to discover from their own first pull request.
     const repo = gitRepo();
     const result = init(repo);
 
@@ -5427,8 +5428,9 @@ describe('what init prints', () => {
 
     expect(output).toContain(
       `Note: the pre-commit hook uses ${POLICY_FILE_NAME} from your working tree right away. ` +
-        'On a pull request conductor reads it from the base branch instead, so pull requests ' +
-        'report could-not-run until this file is merged there.'
+        'On a pull request conductor reads it from the base branch instead, so nothing is enforced ' +
+        'on a pull request until this file is merged there: the Action reports the first pull request ' +
+        'that adds it to the default branch as a proposal, and one into any other branch as could-not-run.'
     );
   });
 

@@ -340,11 +340,55 @@ conductor run --advisory
 
 - **0** every enabled gate ran and none blocked.
 - **1** every enabled gate ran and at least one blocked.
-- **2** an enabled gate could not run: its binary is missing, it exited with
-  its own could-not-run code, it exited 1 with nothing parseable on
-  stdout, which is what a rejected config file looks like from two of the
-  three family gates, or conductor stopped it at its time limit
-  (`timed-out`, see `timeout-seconds` in [the policy file](policy-file.md)).
+- **2** conductor could not give a result. Every case, from the code
+  (`composeExitCode` in `src/exit-codes.ts`, the reasons in
+  `CouldNotRunReason` in `src/gate-runner.ts`, and the `run` action in
+  `src/cli.ts`):
+  - an enforced gate could not run. Its binary is missing
+    (`binary-missing`), or a `command` the policy names is
+    (`configured-command-missing`); it could not be started
+    (`spawn-failed`); it exited with a code that is not one of its verdicts,
+    such as its own could-not-run code, or was killed by a signal, or an
+    external tool exited clean but logged an error (`gate-error`); its
+    output could not be read, such as exit 1 with nothing parseable on
+    stdout, which is what a rejected config file looks like from two of the
+    three family gates (`unparseable-output`), or a tool that writes a
+    report file wrote none (`report-missing`); conductor stopped it at its
+    time limit (`timed-out`, see `timeout-seconds` in
+    [the policy file](policy-file.md)); or conductor did not run it: the run
+    could not be prepared for it, such as a base ref that does not resolve
+    or a contract that would not import (`preparation-failed`), the
+    installed build is older than conductor supports
+    (`gate-version-unsupported`), the checkout is too shallow for a history
+    gate (`history-shallow`), the vulnerabilities gate cannot judge a
+    lockfile the head emptied or removed (`lockfile-emptied`,
+    `lockfile-emptied-unverified`), and, on a pull request or under the
+    Action's version pin, `trust-base-unverified`, `gate-program-refused`,
+    `version-skew` and `version-unverified`. A gate with `enforce: false`
+    that could not run does not raise the exit code, except for the
+    refusals listed under `enforce` in [the policy file](policy-file.md),
+    which are exit 2 whatever `enforce` says.
+  - a refused trust base, where no gate runs at all: the ref does not
+    resolve, is ambiguous, starts with a dash or is HEAD itself, the base
+    policy cannot be read or does not parse, or the base has no policy and
+    the run is not a [proposal](#a-proposal) (including every refused
+    proposal). In GitHub Actions, a pull-request job (`GITHUB_BASE_REF` set)
+    run without `--trust-base` is refused the same way.
+  - a usage error: an unknown option or value (`--gate`, `--stage`,
+    `--format`), `--adoption-proposal` with `--staged` or without
+    `--trust-base`, `--text-report` without `--format sarif`.
+  - no run could be set up: no `.guardrails.yaml` in the working tree on a
+    run without a trust base, or one that does not parse; the directory is
+    not in a git repository, or `--project` does not resolve to one; on a
+    trust-base run, the git conductor would pin, or the temporary directory
+    it would use, is inside the repository.
+  - the report could not be written: `--output` or `--text-report` names a
+    path that cannot be written, or a `--text-report` path that is a
+    symbolic link. A text report already written by that run is removed.
+  - any other error inside conductor itself, reported as one line on stderr.
+
+  `--advisory` never changes an exit 2. `conductor init` has its own two
+  codes: 0 when the result is ok and 2 when it is not (see `--json` above).
 
 A proposal run (below) is the one run whose exit 0 does not mean the first
 line: it exits 0 when the gates the proposed policy enforces all ran,
