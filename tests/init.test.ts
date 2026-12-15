@@ -5873,6 +5873,78 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
     expect(run.stderr).toContain(`the command directory recorded at init, ${commandDir}, was not there when this hook checked it`);
   });
 
+  /** A find first on PATH that runs `script` during the check, then the real find. */
+  function findThatAlsoRuns(dir: string, script: string[]): void {
+    const realFind = execFileSync('sh', ['-c', 'command -v find'], { encoding: 'utf8' }).trim();
+    shim(dir, 'find', ['#!/bin/sh', ...script, `exec ${realFind} "$@"`, ''].join('\n'));
+  }
+
+  it('does not put on PATH a recorded install that was not there when the decision to use it was made, and appeared during the check', () => {
+    const repo = gitRepo();
+    const recorded = chainUnder(cleanParent());
+    const open = path.join(cleanParent(), 'open');
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const bin = path.join(open, 'bin');
+    const dir = pathWithConductor();
+    findThatAlsoRuns(dir, [`mkdir -p '${bin}'`]);
+    const hook = installHook(repo, { ...recorded, bin, commandDir: null });
+
+    const run = runUnderSh(repo, hook, pathLedBy(dir));
+
+    expect(existsSync(bin)).toBe(true);
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain(`recorded node ran: ${recorded.entry} run`);
+    expect(pathSeen(run.stderr)).not.toContain(bin);
+  });
+
+  it("does not put on PATH a recorded install left unchecked because the checkout had a node_modules/.bin, when that is gone by the time PATH is built", () => {
+    const repo = gitRepo();
+    writeFileSync(path.join(repo, '.git', 'info', 'exclude'), 'node_modules\n');
+    const checkoutBin = path.join(repo, 'node_modules', '.bin');
+    mkdirSync(checkoutBin, { recursive: true });
+    const recorded = chainUnder(cleanParent());
+    const open = path.join(cleanParent(), 'open');
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const bin = path.join(open, 'bin');
+    mkdirSync(bin);
+    chmodSync(bin, 0o755);
+    const dir = pathWithConductor();
+    findThatAlsoRuns(dir, [`rm -rf '${path.join(repo, 'node_modules')}'`]);
+    const hook = installHook(repo, { ...recorded, bin, commandDir: null });
+
+    const run = runUnderSh(repo, hook, pathLedBy(dir));
+
+    expect(existsSync(checkoutBin)).toBe(false);
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain(`recorded node ran: ${recorded.entry} run`);
+    expect(pathSeen(run.stderr)).not.toContain(bin);
+  });
+
+  it("never runs a recorded entry left unchecked because the checkout had its own conductor, when that conductor is gone by the time one is chosen", () => {
+    const repo = gitRepo();
+    writeFileSync(path.join(repo, '.git', 'info', 'exclude'), 'node_modules\n');
+    const own = shim(path.join(repo, 'node_modules', '.bin'), 'conductor', '#!/bin/sh\necho "checkout conductor ran" >&2\nexit 0\n');
+    const recorded = chainUnder(cleanParent());
+    const open = path.join(cleanParent(), 'open');
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const entry = path.join(open, 'cli.js');
+    writeFileSync(entry, '// never checked\n');
+    const dir = pathWithConductor();
+    findThatAlsoRuns(dir, [`rm -f '${own}'`]);
+    const hook = installHook(repo, { node: recorded.node, entry, bin: null, commandDir: null });
+
+    const run = runUnderSh(repo, hook, pathLedBy(dir));
+
+    expect(existsSync(own)).toBe(false);
+    expect(run.stderr).not.toContain('recorded node ran');
+    expect(run.stderr).not.toContain('checkout conductor ran');
+    expect(run.stderr).toContain('conductor on PATH ran: run --staged --stage commit');
+    expect(run.status).toBe(0);
+  });
+
   it('names the directory where a gone node could be made when that directory fails the check', () => {
     const repo = gitRepo();
     const clean = chainUnder(cleanParent());
