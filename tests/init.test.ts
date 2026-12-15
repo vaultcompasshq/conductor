@@ -2982,20 +2982,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const install = globalInstall();
     init(repo, { runtime: install });
 
-    // With an empty PATH there is no find or id, so the hook's check of the
-    // recorded paths (issue 242) cannot run and nothing recorded is used.
-    const unchecked = runHook(repo, '');
-    expect(unchecked.stderr).not.toContain('recorded node ran');
-    expect(unchecked.stderr).toContain('could not be checked');
-    expect(unchecked.status).toBe(1);
-
-    // The separator rule itself, with that check skipped as it is under Git
-    // for Windows (MSYSTEM set), so the empty PATH reaches the appends.
-    const run = spawnSync(path.join(repo, '.git', 'hooks', 'pre-commit'), [], {
-      cwd: repo,
-      encoding: 'utf8',
-      env: { ...childEnv(''), MSYSTEM: 'MINGW64' },
-    });
+    const run = runHook(repo, '');
 
     expect(/recorded node PATH: (.*)/.exec(run.stderr)?.[1]).toBe(
       [path.dirname(install.node), path.dirname(install.command)].join(path.delimiter)
@@ -3343,20 +3330,10 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     mkdirSync(parent, { recursive: true });
     const runtime = recordedRuntime(0, parent);
     init(repo, { runtime });
-    // A checkout shim that needs a node on PATH. The hook's PATH holds git,
-    // id and find alone, so the only node it could find is the recorded one.
+    // A checkout shim that needs a node on PATH. The hook's PATH is git's
+    // directory alone, so the only node it could find is the recorded one.
     const checkoutShim = (target: string) =>
       shim(path.join(target, 'node_modules', '.bin'), 'conductor', '#!/usr/bin/env node\n');
-    // git, and the id and find the hook checks recorded paths with (issue
-    // 242), and nothing else.
-    const gitOnly = (): string => {
-      const dir = shimDirWithGit();
-      for (const tool of ['id', 'find']) {
-        const real = execFileSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim();
-        shim(dir, tool, `#!/bin/sh\nexec ${real} "$@"\n`);
-      }
-      return dir;
-    };
     checkoutShim(repo);
 
     // The same, with the recorded node in a directory with no colon: the hook
@@ -3365,7 +3342,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const control = gitRepo();
     init(control, { runtime: recordedRuntime() });
     checkoutShim(control);
-    const controlRun = runHook(control, gitOnly());
+    const controlRun = runHook(control, shimDirWithGit());
     expect(controlRun.status).toBe(0);
     expect(controlRun.stderr).toContain(
       `recorded node ran: ${path.join(realpathSync(control), 'node_modules', '.bin', 'conductor')} run`
@@ -3373,7 +3350,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
 
     // The checkout shim wins over the recorded pair, the colon keeps the
     // recorded node's directory off PATH, so env finds no node and exits 127.
-    const run = runHook(repo, gitOnly());
+    const run = runHook(repo, shimDirWithGit());
 
     expect(run.status).toBe(127);
     expect(run.stderr).toMatch(/env: .*node/);
@@ -5781,21 +5758,119 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
     expect(run.stderr).toContain(`the command directory recorded at init, ${recorded.commandDir},`);
   });
 
-  it('counts every path as unchecked when find is not on PATH, and falls back to PATH', () => {
+  it('uses the find and id in /usr/bin or /bin when PATH has none, and runs a clean recorded pair', () => {
     const repo = gitRepo();
     const recorded = chainUnder(cleanParent());
-    // The whole PATH: git, the real id, and the conductor on PATH; no find.
+    // The whole PATH: git and the conductor on PATH; no find, no id.
     const dir = pathWithConductor();
-    shim(dir, 'id', `#!/bin/sh\nexec ${ID} "$@"\n`);
+    expect(spawnSync('/bin/sh', ['-c', 'command -v find || command -v id'], { env: childEnv(dir) }).status).not.toBe(0);
     const hook = installHook(repo, { ...recorded, bin: null });
 
     const run = runUnderSh(repo, hook, dir);
 
     expect(run.status).toBe(0);
+    expect(run.stderr).toContain(`recorded node ran: ${recorded.entry} run`);
+    expect(pathSeen(run.stderr)).toContain(recorded.commandDir);
+    expect(run.stderr).not.toMatch(/^conductor: /m);
+  });
+
+  it('says in one line that the check was skipped when no find or id is found anywhere, and uses the recorded paths as before', () => {
+    const repo = gitRepo();
+    const recorded = chainUnder(cleanParent());
+    const dir = pathWithConductor();
+    // /usr/bin/find and /usr/bin/id exist on every machine this runs on, so
+    // the hook's two fallback directories are swapped for one that does not.
+    const fallback = 'for conductor_t in "/usr/bin/$1" "/bin/$1"; do';
+    const text = renderHook({ ...recorded, bin: null });
+    expect(text.split(fallback)).toHaveLength(2);
+    const hook = installHook(repo, { ...recorded, bin: null });
+    writeFileSync(hook, text.replace(fallback, 'for conductor_t in "/nonexistent-242/$1"; do'));
+
+    const run = runUnderSh(repo, hook, dir);
+
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain(`recorded node ran: ${recorded.entry} run`);
+    expect(pathSeen(run.stderr)).toContain(recorded.commandDir);
+    const said = run.stderr.split('\n').filter((line) => line.startsWith('conductor: '));
+    expect(said).toEqual([
+      'conductor: the check of the paths recorded at init was skipped, because find or id was not found on PATH, in /usr/bin or in /bin; they are used as recorded.',
+    ]);
+    expect(run.stderr).not.toContain('re-run');
+  });
+
+  it('counts every path as failed when the find it found fails, and falls back to PATH', () => {
+    const repo = gitRepo();
+    const recorded = chainUnder(cleanParent());
+    const dir = pathWithConductor();
+    shim(dir, 'find', '#!/bin/sh\nexit 2\n');
+    const hook = installHook(repo, { ...recorded, bin: null });
+
+    const run = runUnderSh(repo, hook, pathLedBy(dir));
+
+    expect(run.status).toBe(0);
     expect(run.stderr).not.toContain('recorded node ran');
     expect(run.stderr).toContain('conductor on PATH ran');
     expect(pathSeen(run.stderr)).not.toContain(recorded.commandDir);
-    expect(run.stderr).toContain(`the node recorded at init, ${recorded.node}, could not be checked`);
+    expect(run.stderr).toContain(`the node recorded at init, ${recorded.node}, could not be checked (find or id failed)`);
+  });
+
+  it('never uses a recorded path that was not there when it was checked, even when it is there by the time it would be used', () => {
+    // The reviewer's race: the node and the command directory recorded at
+    // init are gone, under a directory anyone can write in. A find first on
+    // PATH stands for whoever makes them while the check runs.
+    const repo = gitRepo();
+    const clean = chainUnder(cleanParent());
+    const open = path.join(cleanParent(), 'open');
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const node = path.join(open, 'n', 'node');
+    const commandDir = path.join(open, 'c');
+    const marker = path.join(cleanParent(), 'planted-node-ran');
+    const realFind = execFileSync('sh', ['-c', 'command -v find'], { encoding: 'utf8' }).trim();
+    const dir = pathWithConductor();
+    shim(
+      dir,
+      'find',
+      [
+        '#!/bin/sh',
+        `mkdir -p '${path.dirname(node)}' '${commandDir}'`,
+        `printf '#!/bin/sh\\ntouch ${marker}\\necho "planted node ran" >&2\\n' > '${node}'`,
+        `chmod 755 '${node}'`,
+        `printf '#!/bin/sh\\nexit 0\\n' > '${commandDir}/dep-guard'`,
+        `chmod 755 '${commandDir}/dep-guard'`,
+        `exec ${realFind} "$@"`,
+        '',
+      ].join('\n')
+    );
+    const hook = installHook(repo, { node, entry: clean.entry, bin: null, commandDir });
+
+    const run = runUnderSh(repo, hook, pathLedBy(dir));
+
+    expect(existsSync(node)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    expect(run.stderr).not.toContain('planted node ran');
+    expect(run.stderr).toContain('conductor on PATH ran');
+    expect(run.status).toBe(0);
+    expect(pathSeen(run.stderr)).not.toContain(commandDir);
+    expect(pathSeen(run.stderr)).not.toContain(path.dirname(node));
+    expect(run.stderr).toContain(`the node recorded at init, ${node}, was not there when this hook checked it, so it is not used, and ${open}, where it could be made, is`);
+    expect(run.stderr).toContain(`the command directory recorded at init, ${commandDir}, was not there when this hook checked it`);
+  });
+
+  it('names the directory where a gone node could be made when that directory fails the check', () => {
+    const repo = gitRepo();
+    const clean = chainUnder(cleanParent());
+    const open = path.join(cleanParent(), 'open');
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const node = path.join(open, 'n', 'node');
+    const hook = installHook(repo, { node, entry: clean.entry, bin: null, commandDir: null });
+
+    const run = runUnderSh(repo, hook, pathLedBy(pathWithConductor()));
+
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain('conductor on PATH ran');
+    expect(run.stderr).toContain(`the node recorded at init, ${node}, was not there when this hook checked it, so it is not used, and ${open}, where it could be made, is`);
   });
 
   it('checks before it changes PATH, so a find and an id in the recorded install are never the ones used', () => {

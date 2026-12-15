@@ -229,9 +229,16 @@ fi
 # (issue 255). A path that fails is not used: the install and the command
 # directory are not put on PATH, the node's directory is not either, and a
 # failed node or entry falls back to the conductor on PATH, as a gone one
-# does, naming the path. When the checks cannot run ("id" or "find"
-# missing or failing), every path counts as failed. One "id" and one
-# "find" for all of them. The entry and the install are not checked when
+# does, naming the path. Whether each path is there is decided once, when
+# the list is built: a path that was not there then is never used in this
+# run, even if it is there by the time it would be, and the nearest
+# directory above it that is there is checked instead, since that is where
+# it could be made; this narrows the window between check and use and does
+# not close it. "find" and "id" are the ones on PATH, else /usr/bin's, else
+# /bin's. When neither place has one of them, one line says the check was
+# skipped and the recorded paths are used as before this check existed;
+# when one is found and fails, every path counts as failed. One "id" and
+# one "find" for all of them. The entry and the install are not checked when
 # they would not be used: the checkout's own node_modules/.bin/conductor
 # runs, or the checkout has a node_modules/.bin of its own. Skipped under
 # Git for Windows, whose sh says so in OSTYPE or MSYSTEM.
@@ -265,49 +272,102 @@ conductor_prefixes() {
   done
   printf '%s\\n' /
 }
+# The "$1" this hook runs: the one on PATH, else /usr/bin's, else /bin's.
+# Fails, printing nothing, when there is none of them.
+conductor_tool() {
+  if conductor_t=$(command -v "$1" 2>/dev/null) && [ -n "$conductor_t" ]; then
+    printf '%s' "$conductor_t"
+    return 0
+  fi
+  for conductor_t in "/usr/bin/$1" "/bin/$1"; do
+    if [ -f "$conductor_t" ] && [ -x "$conductor_t" ]; then
+      printf '%s' "$conductor_t"
+      return 0
+    fi
+  done
+  return 1
+}
+# Adds the prefixes of the recorded path $1 to the list and succeeds when
+# it is there. When it is not, adds those of the nearest directory above it
+# that is, where it could be made, and fails: it is not used in this run.
 conductor_list=""
 conductor_add() {
+  if [ -z "$1" ]; then
+    return 1
+  fi
   if conductor_there "$1"; then
     conductor_list="$conductor_list$(conductor_prefixes "$1")
 "
+    return 0
   fi
+  conductor_a=$1
+  while [ -n "$conductor_a" ]; do
+    conductor_b=\${conductor_a%/*}
+    if [ "$conductor_b" = "$conductor_a" ]; then
+      break
+    fi
+    conductor_a=$conductor_b
+    if conductor_there "\${conductor_a:-/}"; then
+      conductor_list="$conductor_list$(conductor_prefixes "$conductor_a")
+"
+      break
+    fi
+  done
+  return 1
 }
 conductor_verified=0
 conductor_failed=""
+conductor_node_seen=0
+conductor_entry_seen=0
+conductor_bin_seen=0
+conductor_command_dir_seen=0
 if [ "$conductor_unchecked" -eq 0 ]; then
-  conductor_add "$conductor_node"
-  if [ "$conductor_own" -eq 0 ]; then
-    conductor_add "$conductor_entry"
+  if conductor_add "$conductor_node"; then
+    conductor_node_seen=1
   fi
-  if [ "$conductor_use_bin" -eq 1 ]; then
-    conductor_add "$conductor_bin"
+  if [ "$conductor_own" -eq 0 ] && conductor_add "$conductor_entry"; then
+    conductor_entry_seen=1
   fi
-  conductor_add "$conductor_command_dir"
-  if [ -n "$conductor_list" ] && conductor_uid=$(id -u 2>/dev/null); then
-    case "$conductor_uid" in
-      ''|*[!0-9]*) ;;
-      *)
-        if conductor_failed=$(
-          IFS='
+  if [ "$conductor_use_bin" -eq 1 ] && conductor_add "$conductor_bin"; then
+    conductor_bin_seen=1
+  fi
+  if conductor_add "$conductor_command_dir"; then
+    conductor_command_dir_seen=1
+  fi
+  if [ -z "$conductor_list" ]; then
+    :
+  elif conductor_find=$(conductor_tool find) && conductor_id=$(conductor_tool id); then
+    if conductor_uid=$("$conductor_id" -u 2>/dev/null); then
+      case "$conductor_uid" in
+        ''|*[!0-9]*) ;;
+        *)
+          if conductor_failed=$(
+            IFS='
 '
-          set -f
-          set -- $conductor_list
-          find "$@" -prune \\( -type l -o \\( ! -user "$conductor_uid" ! -user 0 \\) -o \\( -perm -0002 ! -perm -1000 \\) \\) -print 2>/dev/null
-        ); then
-          conductor_verified=1
-        fi
-        ;;
-    esac
+            set -f
+            set -- $conductor_list
+            "$conductor_find" "$@" -prune \\( -type l -o \\( ! -user "$conductor_uid" ! -user 0 \\) -o \\( -perm -0002 ! -perm -1000 \\) \\) -print 2>/dev/null
+          ); then
+            conductor_verified=1
+          fi
+          ;;
+      esac
+    fi
+  else
+    printf '%s\\n' "conductor: the check of the paths recorded at init was skipped, because find or id was not found on PATH, in /usr/bin or in /bin; they are used as recorded." >&2
+    conductor_unchecked=1
   fi
 fi
-# Why the recorded path $1 is not used, or nothing when it may be: the
-# prefix find printed that it is under, or that nothing could be checked.
+# Why the recorded path $1 is not used, or nothing when it may be: that it
+# could not be checked, that it was not there when it was checked ($2 is
+# not 1), or the prefix find printed that it, or the directory above it
+# where it could be made, is under.
 conductor_unsafe() {
-  if [ "$conductor_unchecked" -eq 1 ] || ! conductor_there "$1"; then
+  if [ "$conductor_unchecked" -eq 1 ] || [ -z "$1" ]; then
     return 0
   fi
   if [ "$conductor_verified" -ne 1 ]; then
-    printf '%s' "could not be checked (id or find is missing or failed), so it is not used"
+    printf '%s' "could not be checked (find or id failed), so it is not used"
     return 0
   fi
   IFS='
@@ -318,21 +378,28 @@ conductor_unsafe() {
       "$conductor_f"|"$conductor_f"/*) ;;
       *) [ "$conductor_f" = / ] || continue ;;
     esac
-    printf '%s' "is not used: $conductor_f is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit"
+    if [ "$2" -eq 1 ]; then
+      printf '%s' "is not used: $conductor_f is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit"
+    else
+      printf '%s' "was not there when this hook checked it, so it is not used, and $conductor_f, where it could be made, is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit"
+    fi
     return 0
   done
+  if [ "$2" -ne 1 ]; then
+    printf '%s' "was not there when this hook checked it, so it is not used"
+  fi
   return 0
 }
-conductor_node_unsafe=$(conductor_unsafe "$conductor_node")
+conductor_node_unsafe=$(conductor_unsafe "$conductor_node" "$conductor_node_seen")
 conductor_entry_unsafe=""
 if [ "$conductor_own" -eq 0 ]; then
-  conductor_entry_unsafe=$(conductor_unsafe "$conductor_entry")
+  conductor_entry_unsafe=$(conductor_unsafe "$conductor_entry" "$conductor_entry_seen")
 fi
 conductor_bin_unsafe=""
 if [ "$conductor_use_bin" -eq 1 ]; then
-  conductor_bin_unsafe=$(conductor_unsafe "$conductor_bin")
+  conductor_bin_unsafe=$(conductor_unsafe "$conductor_bin" "$conductor_bin_seen")
 fi
-conductor_command_dir_unsafe=$(conductor_unsafe "$conductor_command_dir")
+conductor_command_dir_unsafe=$(conductor_unsafe "$conductor_command_dir" "$conductor_command_dir_seen")
 
 # PATH, first match wins, in the order 1.0.0 had with two additions (issue
 # 215): this checkout's node_modules/.bin; else, only when the checkout has
@@ -380,6 +447,10 @@ if [ -n "$conductor_command_dir" ] && [ -d "$conductor_command_dir" ]; then
       *) PATH="\${PATH:+$PATH:}$conductor_command_dir" ;;
     esac
   fi
+else
+  case "$conductor_command_dir_unsafe" in
+    *'where it could be made'*) printf '%s\\n' "conductor: the command directory recorded at init, $conductor_command_dir, $conductor_command_dir_unsafe." >&2 ;;
+  esac
 fi
 export PATH
 
@@ -394,11 +465,17 @@ if [ -n "$conductor_root" ] && [ -x "$conductor_root/node_modules/.bin/conductor
   :
 elif [ -n "$conductor_node" ]; then
   if [ ! -e "$conductor_node" ]; then
-    conductor_gone="the node recorded at init, $conductor_node, is gone"
+    case "$conductor_node_unsafe" in
+      *'where it could be made'*) conductor_gone="the node recorded at init, $conductor_node, $conductor_node_unsafe" ;;
+      *) conductor_gone="the node recorded at init, $conductor_node, is gone" ;;
+    esac
   elif [ ! -x "$conductor_node" ]; then
     conductor_gone="the node recorded at init, $conductor_node, is not executable"
   elif [ ! -f "$conductor_entry" ]; then
-    conductor_gone="the conductor recorded at init, $conductor_entry, is gone"
+    case "$conductor_entry_unsafe" in
+      *'where it could be made'*) conductor_gone="the conductor recorded at init, $conductor_entry, $conductor_entry_unsafe" ;;
+      *) conductor_gone="the conductor recorded at init, $conductor_entry, is gone" ;;
+    esac
   elif [ -n "$conductor_node_unsafe" ]; then
     conductor_gone="the node recorded at init, $conductor_node, $conductor_node_unsafe"
   elif [ -n "$conductor_entry_unsafe" ]; then
