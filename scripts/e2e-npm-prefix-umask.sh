@@ -13,8 +13,9 @@
 #     directory, and the commit must run dep-guard and vault-guard (exit 0,
 #     nothing binary-missing);
 #  2. control: released @vaultcompass/conductor@1.2.0 the same way, into a
-#     second fresh prefix: commandDir must be null and the commit must report
-#     the gates binary-missing and exit 2 (the bug as reported);
+#     second fresh prefix: commandDir must be null, the hook must report the
+#     gates binary-missing and exit 2, and the commit must be blocked (the
+#     bug as reported; git itself exits 1 for any failing hook);
 #  3. only with E2E_247_SHARED_GROUP=1 (it needs passwordless sudo and edits
 #     /etc/group): another account is added to the user's primary group, so
 #     the group is no longer private, and init from case 1's prefix must leave
@@ -151,6 +152,12 @@ commit_with_bare_path() {
   fi
   printf 'e2e\n' > "$repo/e2e.txt"
   git -C "$repo" add -A
+  # git commit exits 1 for any failing pre-commit hook, so the hook's own
+  # exit code (2 for a gate that could not run) is read by running the hook
+  # file itself first, from the same shell, on the same staged files.
+  HOOK_STATUS=0
+  (cd "$repo" && env -i HOME="$HOME" PATH=/usr/bin:/bin sh .git/hooks/pre-commit) >/dev/null 2>&1 || HOOK_STATUS=$?
+  echo "pre-commit hook run directly, exit code: $HOOK_STATUS"
   COMMIT_STATUS=0
   COMMIT_OUTPUT=$(cd "$repo" && env -i HOME="$HOME" PATH=/usr/bin:/bin git commit -m "e2e 247" 2>&1) || COMMIT_STATUS=$?
   echo "---- hook output (git commit stdout and stderr) ----"
@@ -200,6 +207,7 @@ commit_with_bare_path "$WORK/repo-main"
 if printf '%s' "$COMMIT_OUTPUT" | grep -q 'binary-missing'; then
   fail "main build: the hook reports a gate binary-missing"
 fi
+[ "$HOOK_STATUS" -eq 0 ] || fail "main build: the hook exited $HOOK_STATUS, expected 0"
 [ "$COMMIT_STATUS" -eq 0 ] || fail "main build: git commit exited $COMMIT_STATUS, expected 0"
 for gate in dep-guard vault-guard; do
   printf '%s' "$COMMIT_OUTPUT" | grep -q "$gate" || fail "main build: the hook output does not mention $gate"
@@ -221,12 +229,14 @@ echo "$CONTROL_VERSION hookRuntime.commandDir: $CONTROL_COMMAND_DIR"
 pass "$CONTROL_VERSION left commandDir null"
 
 commit_with_bare_path "$WORK/repo-control"
-[ "$COMMIT_STATUS" -eq 2 ] || fail "$CONTROL_VERSION: git commit exited $COMMIT_STATUS, expected 2"
+[ "$HOOK_STATUS" -eq 2 ] || fail "$CONTROL_VERSION: the hook exited $HOOK_STATUS, expected 2"
+[ "$COMMIT_STATUS" -ne 0 ] || fail "$CONTROL_VERSION: git commit exited 0, expected the hook to block it"
+[ "$(git -C "$WORK/repo-control" rev-list --count HEAD)" -eq 1 ] || fail "$CONTROL_VERSION: the commit was made"
 for gate in dep-guard vault-guard; do
   printf '%s\n' "$COMMIT_OUTPUT" | grep "$gate" | grep -q 'binary-missing' ||
     fail "$CONTROL_VERSION: the hook output does not report $gate binary-missing"
 done
-pass "$CONTROL_VERSION: commit exit 2, dep-guard and vault-guard reported binary-missing (the bug as reported)"
+pass "$CONTROL_VERSION: hook exit 2, commit blocked (git exit $COMMIT_STATUS), dep-guard and vault-guard binary-missing (the bug as reported)"
 
 if [ "${E2E_247_SHARED_GROUP:-}" = "1" ]; then
   GROUP=$(id -gn)
