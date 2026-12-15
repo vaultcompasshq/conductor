@@ -69,18 +69,27 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   comes from the repository's own config file or the global config file
   itself (not an include, a worktree file, the system file, the command
   line or the environment), and git does not track what that path resolves
-  to. For any other hook entry left behind by a changed `core.hooksPath`,
-  the refusal prints, for a POSIX sh and git 2.31 or later, a command that
+  to. For a hook entry left behind in a working-tree directory by a
+  changed `core.hooksPath`, the refusal prints, for a POSIX sh and git 2.31 or later, a command that
   runs the revert once with `core.hooksPath` set to the former directory
   through the environment and changes no git config, for example
   `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0='hooks-a' conductor init --revert`;
   run it with `--dry-run` first. The command is printed only when the
   recorded file could be a hook init wrote (a regular, untracked file named
   `pre-commit`, not a link and not inside another repository or git
-  directory), it sits in the default hooks directory (named by its absolute
-  path) or in a working-tree directory outside every git directory, and
-  that directory's name is only letters, digits, `_`, `.`, `/` and `-`, not
-  starting with `-`; otherwise the same route is described in words. With
+  directory), it sits in a working-tree directory outside every git
+  directory, and that directory's name is only letters, digits, `_`, `.`,
+  `/` and `-`, not starting with `-`; otherwise the same route is
+  described in words. No command and no such route is given for the
+  default hooks directory, which every checkout without a `core.hooksPath`
+  of its own runs, nor for any directory in a linked worktree, with
+  `extensions.worktreeConfig` set, or with `core.hooksPath` from anywhere
+  but the repository config or a global config file itself (an include, a
+  worktree file, the system file, the command line or the environment): in
+  those cases the directory can be another checkout's live hooks. The
+  refusal says why, and to check which checkouts run that directory's
+  hooks (`git worktree list`, then `git config --show-scope --show-origin
+  --get-all core.hooksPath` in each) before deleting anything by hand. With
   no adopted hook recorded you can instead check that the recorded file is
   the hook init wrote and delete it and the manifest by hand, then remove
   `.guardrails.yaml` too, which that leaves behind, but that is offered
@@ -93,7 +102,7 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   manifest. The manifest is not tracked, so anyone who can write in the
   checkout can forge one: running the printed command on a forged manifest
   removes the marked `pre-commit` it names, and a forged one can get
-  conductor's own hook in the default hooks directory removed; see
+  conductor's own inactive hook in the default hooks directory removed; see
   docs/INVARIANTS.md, the NOT CLOSED residual on an untracked forged
   manifest, which this does not close); when the manifest has no `adopted`
   field, or one that is neither null nor an object (`manifest-unreadable`);
@@ -111,8 +120,8 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   so moving the blocking entry (including a directory) aside and running
   `--revert` again restores the adopted hook. A re-run before that reports the same conflict and
   changes nothing. `--revert` finds the repository from the directory it
-  runs in and ignores `GIT_DIR`, `GIT_WORK_TREE` and `GIT_COMMON_DIR`;
-  `GIT_CONFIG_COUNT` and its keys still apply.
+  runs in and ignores `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` and
+  `GIT_INDEX_FILE`; `GIT_CONFIG_COUNT` and its keys still apply.
 - `--adopt` replaces one gate's own pre-commit hook with the umbrella hook.
   Without it, init reports the collision and stops rather than stacking a
   second invocation of a gate that is already hooked. A hook the umbrella

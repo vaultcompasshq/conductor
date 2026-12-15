@@ -81,7 +81,11 @@ recorded path it is about to use (the node, the entry, the recorded install
 and the command directory): if any directory on the way is a symbolic
 link, is owned by someone other than you or root, or is writable by
 everyone without the sticky bit, that path is not used, the hook says so on
-stderr, and conductor and the gates are looked up on PATH instead. That
+stderr, and conductor and the gates are looked up on PATH instead. A
+recorded path that is not there when the check runs is not used in that
+commit either, even if it appears a moment later. If the hook can find no
+`find` or `id` (on PATH, in `/usr/bin` or in `/bin`), it says in one line
+that the check was skipped and uses the recorded paths as before. That
 catches a recorded directory under `/tmp` that was removed and made again
 by another user. It does not catch a directory writable by a shared group
 (issue 255), and a hook written by 1.2.0 or earlier gets it only when

@@ -3328,7 +3328,8 @@ directory, once: under a shared sticky directory such as `/tmp`, a
 recorded path removed since (a cleaner, a reboot) can be made again by
 another local user, and the node and the entry run the committer's
 commit directly. Before anything changes `PATH`, so `id` and `find` are the
-ones on the `PATH` the hook was given, one `id -u` and one `find ... -prune`
+ones on the `PATH` the hook was given (else `/usr/bin`'s, else `/bin`'s,
+never ones in a recorded directory), one `id -u` and one `find ... -prune`
 over every prefix of each path (the path itself, each directory above it,
 `/`) report any prefix that is a symbolic link, is owned by neither the
 current uid nor root, or is writable by everyone without the sticky bit
@@ -3337,8 +3338,17 @@ under it, so one failing chain is dropped on its own: the command
 directory and the recorded install (`bin`) are then not put on `PATH`, the
 node's directory is not either, and a failed node or entry falls back to
 the conductor on `PATH` as a gone one does, naming the path, with the
-same one-line exit 1 when there is none. When `id` or `find` is missing or
-fails, every path counts as failed. The entry and `bin` are not checked
+same one-line exit 1 when there is none. Whether each path is there is
+decided once, as the list is built: a path that was not there then is
+never used in that run, even if it is there by the time it would be (it
+counts as failed, saying it was not there when checked), and the nearest
+directory above it that is there is checked in its place, since that is
+where it could be made, and named when it fails. When `id` or `find` is
+found and fails, every path counts as failed. When neither `PATH`,
+`/usr/bin` nor `/bin` has one of them, the hook prints one line saying the
+check was skipped and uses the recorded paths as the hook did before this
+check existed; that line does not tell the reader to re-run init, since
+that would not help. The entry and `bin` are not checked
 when they would not be used (the checkout's own
 `node_modules/.bin/conductor` runs, or the checkout has a
 `node_modules/.bin`); the node and the command directory still are, since
@@ -3351,11 +3361,17 @@ still passes; modes are not otherwise re-checked; access control lists are
 not read; a path can still change between the check and its use, so this
 narrows the window to what changed hands, became a link or became
 world-writable, and does not close it; and a hook written by 1.2.0 or
-earlier has none of this until `conductor init --hook` is re-run. Tested
-under `/bin/sh` with BSD find (macOS) and GNU find (the ubuntu CI job);
+earlier has none of this until `conductor init --hook` is re-run. Run
+locally under `/bin/sh` with BSD find (macOS); the CI job runs the same
+tests on ubuntu, whose find is GNU find and whose `/bin/sh` is dash;
 busybox find is untested. Pinned by tests/init.test.ts (describe block "the hook re-checks each recorded path at every commit (issue 242)"),
-whose one stand-in for a system tool is a fake `id` that reports another
-uid, since a test cannot make a path owned by another user without root.
+whose stand-ins for system tools are a fake `id` that reports another uid,
+since a test cannot make a path owned by another user without root, a
+fake `find` that fails, and a fake `find` that makes the gone paths and
+then runs the real one, standing for whoever makes them during the check;
+the case with no `find` or `id` anywhere is tested on a hook whose two
+fallback directories are replaced by one that does not exist, since every
+machine it runs on has `/usr/bin/find`.
 
 `init --hook` from a linked worktree with no
 `core.hooksPath` is refused as `linked-worktree` (src/init.ts#planInit),
@@ -3948,16 +3964,28 @@ the whole operation on any of these:
   and tests/init.test.ts ("refuses a hook entry naming a nested repository's .git/hooks/pre-commit that carries the marker, even with --force"),
   which assert the guidance never tells the user to delete the named file
   and prints no command. Where the entry could be init's, its directory is
-  git's default hooks directory or a working-tree directory outside every
-  git directory, and no hook was adopted, the guidance prints, labelled
-  POSIX sh and git 2.31 or later, a command that runs the revert once with
-  `core.hooksPath` set to that directory through the environment
-  (`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath
-  GIT_CONFIG_VALUE_0='<dir>' conductor init --revert`, the default
-  directory by its absolute path), and never one that writes git config;
-  the directory is printed only when it is letters, digits, `_`, `.`, `/`
-  and `-`, not starting with `-`, and is otherwise described in prose
-  (src/init.ts#hookEntryWaysOut). Pinned by tests/init.test.ts ("refuses a hook entry at the former core.hooksPath even with --force, and the guidance names core.hooksPath (issue 236)"),
+  a working-tree directory outside every git directory, and no hook was
+  adopted, the guidance prints, labelled POSIX sh and git 2.31 or later, a
+  command that runs the revert once with `core.hooksPath` set to that
+  directory through the environment (`GIT_CONFIG_COUNT=1
+  GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0='<dir>' conductor init
+  --revert`), and never one that writes git config; the directory is
+  printed only when it is letters, digits, `_`, `.`, `/` and `-`, not
+  starting with `-`, and is otherwise described in prose
+  (src/init.ts#hookEntryWaysOut). No command, and no route through
+  `core.hooksPath` in prose either, is given for git's default hooks
+  directory, which every checkout without a `core.hooksPath` of its own
+  runs, nor for any directory while this is a linked worktree,
+  `extensions.worktreeConfig` is set, or `core.hooksPath` comes from
+  anywhere but the repository config or a global config file itself: the
+  printed command, run from a checkout with a per-worktree
+  `core.hooksPath`, deleted a linked worktree's live hook. The guidance
+  then says why, and to check which checkouts run that directory's hooks
+  (`git worktree list`, then `git config --show-scope --show-origin
+  --get-all core.hooksPath` in each) before deleting by hand. Pinned by
+  tests/init.test.ts ("prints no command, only why and what to inspect, from a checkout with a per-worktree core.hooksPath, where the command deleted a linked worktree's live hook"),
+  tests/init.test.ts ("prints no command for the default hooks directory when a global config includes core.hooksPath for this checkout alone")
+  and tests/init.test.ts ("prints no command for a former working-tree hooks directory while core.hooksPath comes from an included file") Pinned by tests/init.test.ts ("refuses a hook entry at the former core.hooksPath even with --force, and the guidance names core.hooksPath (issue 236)"),
   which asserts the exact command, and tests/init.test.ts (describe block "revert after core.hooksPath changed since init (issue 236)"),
   which runs the printed command through `sh` and finds the hook, the
   policy file and the manifest gone and `.git/config` byte for byte as it
@@ -3978,13 +4006,18 @@ the whole operation on any of these:
   command line or the environment (`git config --show-scope
   --show-origin`); and the entry sits and resolves there, is a regular file
   or nothing, and what it resolves to is untracked or, outside the working
-  tree, inside the common git directory. Otherwise it is refused as before.
+  tree, inside the common git directory; a directory there is refused,
+  pinned by tests/init.test.ts ("refuses, and leaves alone, a directory where the hook was in .git/hooks").
+  Otherwise it is refused as before.
   With per-worktree or conditional config the default hooks directory can
   be another checkout's live hook, which is why those cases refuse. The
   marker and digest rules below still decide removal. Every git call revert
   makes ignores `GIT_DIR`, `GIT_WORK_TREE` and `GIT_COMMON_DIR`, as
-  src/init.ts#workTreeAt does, so the repository is the one revert runs in
-  (src/init.ts#revertGitEnv); `GIT_CONFIG_COUNT` and its keys still apply.
+  src/init.ts#workTreeAt does, so the repository is the one revert runs in,
+  and `GIT_INDEX_FILE`, so whether a path is tracked is read from that
+  repository's own index (src/init.ts#revertGitEnv), pinned by
+  tests/init.test.ts ("does not read GIT_INDEX_FILE: an empty index does not make a tracked hook behind .git/hooks look untracked");
+  `GIT_CONFIG_COUNT` and its keys still apply.
   A manifest whose `adopted` is missing or neither null nor an object, or
   whose `files` is not a list, is refused as `manifest-unreadable`
   (src/init.ts#manifestShapeProblem); a missing `adopted` used to crash
@@ -4045,9 +4078,9 @@ the same kind: an untracked forged manifest can get conductor's own,
 inactive hook in git's default hooks directory deleted (with its digest,
 or with `--force`), and the command a refusal prints, if the operator runs
 it, deletes an untracked marked `pre-commit` the forged manifest names in a
-working-tree directory, or, where acceptance in the default hooks
-directory was refused (a linked worktree, `extensions.worktreeConfig`, a
-value from an include or the environment), conductor's hook there. The same holds when the installed conductor hook is there: an
+working-tree directory. No command is printed for the default hooks
+directory, or while the hooks directory can differ between checkouts or
+runs, so that route no longer reaches another checkout's live hook. The same holds when the installed conductor hook is there: an
 untracked forged manifest that records it with its matching digest has it
 removed and the adopted content restored in its place, which is exactly
 what a legitimate `--adopt` revert does. Whoever can write the untracked

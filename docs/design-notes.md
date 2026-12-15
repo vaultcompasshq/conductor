@@ -293,8 +293,14 @@ symbolic link, is owned by neither the current user nor root, or is
 writable by everyone without the sticky bit makes that path unused. The
 command directory and the install are then not put on `PATH`, nor is the
 node's directory, and a failed node or entry falls back to the conductor on
-`PATH`, naming the path on stderr; when `id` or `find` is missing or
-fails, nothing recorded is used. So a path under `/tmp` removed and made
+`PATH`, naming the path on stderr. A recorded path that is not there when
+the check runs is not used in that commit, even if it is there by the time
+it would be, and the nearest directory above it that is there is checked
+instead, since that is where it could be made. `find` and `id` are the ones
+on `PATH`, else `/usr/bin`'s, else `/bin`'s; when one of them is found and
+fails, nothing recorded is used, and when neither place has one of them
+the hook says in one line that the check was skipped and uses the recorded
+paths as before. So a path under `/tmp` removed and made
 again by another user is caught by its owner. What this does not catch:
 group write, which the hook cannot cheaply tell apart from a private group
 (issue 247), and which init never checks for the node, the entry and the
@@ -304,8 +310,9 @@ by a shared group still passes; a change between the check and the use
 A hook written by 1.2.0 or earlier has none of this until `conductor init
 --hook` is re-run. Do not install conductor into a shared temporary
 directory. The check is skipped under Git for Windows (`OSTYPE` or
-`MSYSTEM`), not verified there, and has been run with BSD find (macOS) and
-GNU find (Linux) only; busybox find (Alpine) is untested. A side effect:
+`MSYSTEM`), not verified there. Its tests run locally with BSD find
+(macOS), and the CI job runs them on ubuntu, with GNU find and dash as
+`/bin/sh`; busybox find (Alpine) is untested. A side effect:
 where a path on the way is owned by another account (multi-user Homebrew,
 root committing in a user's checkout, a second local user, a bind mount or
 NFS home mapped to another uid), the recorded paths are not used, and a
