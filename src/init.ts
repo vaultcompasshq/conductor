@@ -240,7 +240,10 @@ fi
 # one is found and fails. One "id" and
 # one "find" for all of them. The entry and the install are not checked when
 # they would not be used: the checkout's own node_modules/.bin/conductor
-# runs, or the checkout has a node_modules/.bin of its own. Skipped under
+# runs, or the checkout has a node_modules/.bin of its own, as decided here,
+# before the check; everything below acts on that decision and does not ask
+# again, so a recorded install or entry that was not checked because of it
+# is never used. Skipped under
 # Git for Windows, whose sh says so in OSTYPE or MSYSTEM.
 conductor_own=0
 if [ -n "$conductor_root" ] && [ -x "$conductor_root/node_modules/.bin/conductor" ]; then
@@ -422,7 +425,7 @@ conductor_command_dir_unsafe=$(conductor_unsafe "$conductor_command_dir" "$condu
 # node still runs by its absolute path below.
 if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
   PATH="$conductor_root/node_modules/.bin\${PATH:+:$PATH}"
-elif [ -n "$conductor_bin" ] && [ -d "$conductor_bin" ]; then
+elif [ "$conductor_use_bin" -eq 1 ] && [ -d "$conductor_bin" ]; then
   if [ -z "$conductor_bin_unsafe" ]; then
     PATH="$conductor_bin\${PATH:+:$PATH}"
   else
@@ -463,10 +466,13 @@ export PATH
 # as in 1.0.0: a repository's pinned devDependency is never overridden by a
 # runtime recorded elsewhere. The recorded pair runs only when the checkout
 # has no conductor of its own; otherwise, and when a recorded path is gone
-# or not executable, conductor is looked up on PATH.
+# or not executable, conductor is looked up on PATH. Whether the checkout
+# has one is what was decided before the check (conductor_own), not asked
+# again: the entry was not checked when it had one, so it is never used
+# when that conductor is gone since.
 conductor_recorded=0
 conductor_gone=""
-if [ -n "$conductor_root" ] && [ -x "$conductor_root/node_modules/.bin/conductor" ]; then
+if [ "$conductor_own" -eq 1 ]; then
   :
 elif [ -n "$conductor_node" ]; then
   if [ ! -e "$conductor_node" ]; then
