@@ -67,6 +67,26 @@ jobs:
         check-latest: true
         cache: 'pnpm'
 
+    - name: TEMPORARY diagnostic for PR 257 (remove before merge)
+      run: |
+        id
+        node -e 'console.log(process.execPath)'
+        node -e 'console.log(require("os").tmpdir())'
+        for start in "$(node -e 'console.log(process.execPath)')" "$(node -e 'console.log(require("fs").realpathSync(require("os").tmpdir()))')"; do
+          p="$start"
+          while [ -n "$p" ]; do
+            stat -c '%A %U(%u) %G %n' "$p"
+            p="${p%/*}"
+          done
+          stat -c '%A %U(%u) %G %n' /
+          echo ---
+        done
+        p="$(node -e 'console.log(process.execPath)')"
+        while [ -n "$p" ]; do
+          find "$p" -prune \( -type l -o \( ! -user "$(id -u)" ! -user 0 \) -o \( -perm -0002 ! -perm -1000 \) \) -printf 'FAILS: %p type=%y user=%u mode=%m\n'
+          p="${p%/*}"
+        done
+
     - name: Install dependencies
       run: pnpm install --frozen-lockfile
 
