@@ -299,8 +299,7 @@ it would be, and the nearest directory above it that is there is checked
 instead, since that is where it could be made. `find` and `id` are the ones
 on `PATH`, else `/usr/bin`'s, else `/bin`'s; when one of them is found and
 fails, nothing recorded is used, and when neither place has one of them
-the hook says in one line that the check was skipped and uses the recorded
-paths as before. So a path under `/tmp` removed and made
+the hook says so in one line and uses nothing recorded either. So a path under `/tmp` removed and made
 again by another user is caught by its owner. What this does not catch:
 group write, which the hook cannot cheaply tell apart from a private group
 (issue 247), and which init never checks for the node, the entry and the

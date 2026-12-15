@@ -5774,10 +5774,9 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
     expect(run.stderr).not.toMatch(/^conductor: /m);
   });
 
-  it('says in one line that the check was skipped when no find or id is found anywhere, and uses the recorded paths as before', () => {
+  it('says in one line that the recorded paths could not be checked when no find or id is found anywhere, uses none of them, and falls back to PATH', () => {
     const repo = gitRepo();
     const recorded = chainUnder(cleanParent());
-    const dir = pathWithConductor();
     // /usr/bin/find and /usr/bin/id exist on every machine this runs on, so
     // the hook's two fallback directories are swapped for one that does not.
     const fallback = 'for conductor_t in "/usr/bin/$1" "/bin/$1"; do';
@@ -5786,16 +5785,26 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
     const hook = installHook(repo, { ...recorded, bin: null });
     writeFileSync(hook, text.replace(fallback, 'for conductor_t in "/nonexistent-242/$1"; do'));
 
-    const run = runUnderSh(repo, hook, dir);
+    const run = runUnderSh(repo, hook, pathWithConductor());
 
     expect(run.status).toBe(0);
-    expect(run.stderr).toContain(`recorded node ran: ${recorded.entry} run`);
-    expect(pathSeen(run.stderr)).toContain(recorded.commandDir);
+    expect(run.stderr).not.toContain('recorded node ran');
+    expect(run.stderr).toContain('conductor on PATH ran: run --staged --stage commit');
+    expect(pathSeen(run.stderr)).not.toContain(recorded.commandDir);
+    expect(pathSeen(run.stderr)).not.toContain(path.dirname(recorded.node));
     const said = run.stderr.split('\n').filter((line) => line.startsWith('conductor: '));
     expect(said).toEqual([
-      'conductor: the check of the paths recorded at init was skipped, because find or id was not found on PATH, in /usr/bin or in /bin; they are used as recorded.',
+      'conductor: the paths recorded at init could not be checked, because find or id was not found on PATH, in /usr/bin or in /bin, so they are not used.',
     ]);
     expect(run.stderr).not.toContain('re-run');
+
+    // With no conductor on PATH either, the commit is blocked for that, and
+    // the last line names both and still does not say to re-run init.
+    const blocked = runUnderSh(repo, hook, shimDirWithGit());
+    expect(blocked.status).toBe(1);
+    expect(blocked.stderr).not.toContain('recorded node ran');
+    expect(lastLine(blocked.stderr)).toMatch(/^conductor: command not found, so this commit was NOT checked by any guardrail gate: the paths recorded at init could not be checked, because find or id was not found/);
+    expect(blocked.stderr).not.toContain('re-run');
   });
 
   it('counts every path as failed when the find it found fails, and falls back to PATH', () => {

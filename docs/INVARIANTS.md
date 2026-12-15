@@ -3345,10 +3345,12 @@ counts as failed, saying it was not there when checked), and the nearest
 directory above it that is there is checked in its place, since that is
 where it could be made, and named when it fails. When `id` or `find` is
 found and fails, every path counts as failed. When neither `PATH`,
-`/usr/bin` nor `/bin` has one of them, the hook prints one line saying the
-check was skipped and uses the recorded paths as the hook did before this
-check existed; that line does not tell the reader to re-run init, since
-that would not help. The entry and `bin` are not checked
+`/usr/bin` nor `/bin` has one of them, the hook prints one line saying
+the recorded paths could not be checked and are not used, every path
+counts as failed, and the hook falls back to the conductor on `PATH` as a
+failed check does, exiting 1 only when there is no conductor there either;
+it does not tell the reader to re-run init, since that would not help. A
+path that was not checked is never used. The entry and `bin` are not checked
 when they would not be used (the checkout's own
 `node_modules/.bin/conductor` runs, or the checkout has a
 `node_modules/.bin`); the node and the command directory still are, since

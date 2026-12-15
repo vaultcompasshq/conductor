@@ -85,7 +85,8 @@ stderr, and conductor and the gates are looked up on PATH instead. A
 recorded path that is not there when the check runs is not used in that
 commit either, even if it appears a moment later. If the hook can find no
 `find` or `id` (on PATH, in `/usr/bin` or in `/bin`), it says in one line
-that the check was skipped and uses the recorded paths as before. That
+that the recorded paths could not be checked, uses none of them, and looks
+conductor up on PATH, as when the check fails. That
 catches a recorded directory under `/tmp` that was removed and made again
 by another user. It does not catch a directory writable by a shared group
 (issue 255), and a hook written by 1.2.0 or earlier gets it only when

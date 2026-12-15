@@ -235,9 +235,9 @@ fi
 # directory above it that is there is checked instead, since that is where
 # it could be made; this narrows the window between check and use and does
 # not close it. "find" and "id" are the ones on PATH, else /usr/bin's, else
-# /bin's. When neither place has one of them, one line says the check was
-# skipped and the recorded paths are used as before this check existed;
-# when one is found and fails, every path counts as failed. One "id" and
+# /bin's. When neither place has one of them, one line says the recorded
+# paths could not be checked, and they count as failed, as they do when
+# one is found and fails. One "id" and
 # one "find" for all of them. The entry and the install are not checked when
 # they would not be used: the checkout's own node_modules/.bin/conductor
 # runs, or the checkout has a node_modules/.bin of its own. Skipped under
@@ -316,6 +316,7 @@ conductor_add() {
   return 1
 }
 conductor_verified=0
+conductor_no_tools=0
 conductor_failed=""
 conductor_node_seen=0
 conductor_entry_seen=0
@@ -354,8 +355,8 @@ if [ "$conductor_unchecked" -eq 0 ]; then
       esac
     fi
   else
-    printf '%s\\n' "conductor: the check of the paths recorded at init was skipped, because find or id was not found on PATH, in /usr/bin or in /bin; they are used as recorded." >&2
-    conductor_unchecked=1
+    printf '%s\\n' "conductor: the paths recorded at init could not be checked, because find or id was not found on PATH, in /usr/bin or in /bin, so they are not used." >&2
+    conductor_no_tools=1
   fi
 fi
 # Why the recorded path $1 is not used, or nothing when it may be: that it
@@ -364,6 +365,10 @@ fi
 # where it could be made, is under.
 conductor_unsafe() {
   if [ "$conductor_unchecked" -eq 1 ] || [ -z "$1" ]; then
+    return 0
+  fi
+  if [ "$conductor_no_tools" -eq 1 ]; then
+    printf '%s' "could not be checked, because find or id was not found, so it is not used"
     return 0
   fi
   if [ "$conductor_verified" -ne 1 ]; then
@@ -421,14 +426,14 @@ elif [ -n "$conductor_bin" ] && [ -d "$conductor_bin" ]; then
   if [ -z "$conductor_bin_unsafe" ]; then
     PATH="$conductor_bin\${PATH:+:$PATH}"
   else
-    printf '%s\\n' "conductor: the install recorded at init, $conductor_bin, $conductor_bin_unsafe, so it is not put on PATH." >&2
+    [ "$conductor_no_tools" -eq 1 ] || printf '%s\\n' "conductor: the install recorded at init, $conductor_bin, $conductor_bin_unsafe, so it is not put on PATH." >&2
   fi
 fi
 conductor_node_off_path=0
 if [ -n "$conductor_node" ] && [ -x "$conductor_node" ]; then
   if [ -n "$conductor_node_unsafe" ]; then
     if [ "$conductor_own" -eq 1 ]; then
-      printf '%s\\n' "conductor: the node recorded at init, $conductor_node, $conductor_node_unsafe, so its directory is not put on PATH." >&2
+      [ "$conductor_no_tools" -eq 1 ] || printf '%s\\n' "conductor: the node recorded at init, $conductor_node, $conductor_node_unsafe, so its directory is not put on PATH." >&2
     fi
   else
     conductor_node_dir=\${conductor_node%/*}
@@ -440,7 +445,7 @@ if [ -n "$conductor_node" ] && [ -x "$conductor_node" ]; then
 fi
 if [ -n "$conductor_command_dir" ] && [ -d "$conductor_command_dir" ]; then
   if [ -n "$conductor_command_dir_unsafe" ]; then
-    printf '%s\\n' "conductor: the command directory recorded at init, $conductor_command_dir, $conductor_command_dir_unsafe, so it is not put on PATH, and a gate found only there is reported missing." >&2
+    [ "$conductor_no_tools" -eq 1 ] || printf '%s\\n' "conductor: the command directory recorded at init, $conductor_command_dir, $conductor_command_dir_unsafe, so it is not put on PATH, and a gate found only there is reported missing." >&2
   else
     case "$conductor_command_dir" in
       *:*) ;;
@@ -491,7 +496,13 @@ fi
 # has it. It exits 1 and the commit is blocked: never 0, as if clean.
 if [ "$conductor_recorded" -eq 0 ]; then
   if ! command -v conductor >/dev/null 2>&1; then
-    if [ -n "$conductor_gone" ]; then
+    case "$conductor_gone" in
+      *'because find or id was not found'*) conductor_gone_unchecked=1 ;;
+      *) conductor_gone_unchecked=0 ;;
+    esac
+    if [ "$conductor_gone_unchecked" -eq 1 ]; then
+      printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: the paths recorded at init could not be checked, because find or id was not found on PATH, in /usr/bin or in /bin, and no conductor is in node_modules/.bin or on this hook's PATH; fix: put find and id, or conductor, on this hook's PATH." >&2
+    elif [ -n "$conductor_gone" ]; then
       printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: $conductor_gone, and no conductor is in node_modules/.bin or on this hook's PATH; fix: re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2
     elif [ "$conductor_no_git" -eq 1 ]; then
       printf '%s\\n' "conductor: git is not on this hook's PATH, so this commit was NOT checked by any guardrail gate: without git the repository's node_modules/.bin cannot be located, and no conductor is on PATH; fix: put git on that PATH, or re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2
@@ -504,9 +515,10 @@ if [ "$conductor_recorded" -eq 0 ]; then
     fi
     exit 1
   fi
-  if [ -n "$conductor_gone" ]; then
-    printf '%s\\n' "conductor: $conductor_gone, so this hook runs the conductor found on PATH instead; re-run 'conductor init --hook' to record the current one." >&2
-  fi
+  case "$conductor_gone" in
+    ''|*'because find or id was not found'*) ;;
+    *) printf '%s\\n' "conductor: $conductor_gone, so this hook runs the conductor found on PATH instead; re-run 'conductor init --hook' to record the current one." >&2 ;;
+  esac
 fi
 
 # --stage commit, not every stage. A pre-commit hook IS the commit stopping
