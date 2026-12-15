@@ -284,13 +284,38 @@ Ancestors matter because the link's directory and the entry are
 independent: whoever can write an ancestor can swap the recorded directory
 while the recorded node and entry stay intact. Any stat or git failure
 records nothing; so does a broken `.git` file met on the way up, where git
-stops before any working tree above it. The owner and mode rule is checked
-once, at init: the hook itself only checks that the recorded path is a
-directory and re-checks nothing. So under a sticky directory such as
-`/tmp`, if the recorded directory is later removed, another user can create
-that path again and the hook would use it; a directory whose ancestors the
-user owns and nobody else can write does not have this. Do not install
-conductor into a shared temporary directory. On Windows, where there is no
+stops before any working tree above it. The full owner and mode rule is
+checked once, at init. At every commit (issue 242) the hook checks again,
+before it changes `PATH`, each recorded path it is about to use (the
+command directory, the node, the entry and the recorded install), with one
+`id -u` and one `find -prune` over every prefix of each: a prefix that is a
+symbolic link, is owned by neither the current user nor root, or is
+writable by everyone without the sticky bit makes that path unused. The
+command directory and the install are then not put on `PATH`, nor is the
+node's directory, and a failed node or entry falls back to the conductor on
+`PATH`, naming the path on stderr. A recorded path that is not there when
+the check runs is not used in that commit, even if it is there by the time
+it would be, and the nearest directory above it that is there is checked
+instead, since that is where it could be made. `find` and `id` are the ones
+on `PATH`, else `/usr/bin`'s, else `/bin`'s; when one of them is found and
+fails, nothing recorded is used, and when neither place has one of them
+the hook says so in one line and uses nothing recorded either. So a path under `/tmp` removed and made
+again by another user is caught by its owner. What this does not catch:
+group write, which the hook cannot cheaply tell apart from a private group
+(issue 247), and which init never checks for the node, the entry and the
+install either (issue 255), so a prefix owned by you or root and writable
+by a shared group still passes; a change between the check and the use
+(this narrows the window, it does not close it); and access control lists.
+A hook written by 1.2.0 or earlier has none of this until `conductor init
+--hook` is re-run. Do not install conductor into a shared temporary
+directory. The check is skipped under Git for Windows (`OSTYPE` or
+`MSYSTEM`), not verified there. Its tests run locally with BSD find
+(macOS), and the CI job runs them on ubuntu, with GNU find and dash as
+`/bin/sh`; busybox find (Alpine) is untested. A side effect:
+where a path on the way is owned by another account (multi-user Homebrew,
+root committing in a user's checkout, a second local user, a bind mount or
+NFS home mapped to another uid), the recorded paths are not used, and a
+gate found only in the command directory is reported `binary-missing`. On Windows, where there is no
 uid, the owner tests are skipped, and a directory is not expected to be
 recorded at all: Node reports a directory's mode with write for everyone
 unless it has the read-only attribute, so the drive root and any such
