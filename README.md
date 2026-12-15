@@ -461,7 +461,7 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 1.2.0
+   conductor 1.2.1
    verdict-token: blocked (1)
    gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
    gate secrets (vault-guard 1.15.0): ran, exit 1, 1 blocking
@@ -1086,7 +1086,7 @@ above and below say more about each.
 | `spec` | empty | An explicit spec for the intent gate, outranking a `Spec:` line and the branch-name convention. |
 | `output` | `conductor.sarif` | Where to write the SARIF log, relative to `working-directory`. |
 | `working-directory` | `.` | The repository root, when the checkout is not at the workspace root. |
-| `conductor-version` | `1.2.0` | The exact umbrella version to install. Leave it unset. |
+| `conductor-version` | `1.2.1` | The exact umbrella version to install. Leave it unset. |
 | `dep-guard-version` | `0.22.1` | The exact dep-guard version to install. Leave it unset unless pinning forward. |
 | `vault-guard-version` | `1.15.0` | The exact vault-guard version to install. Same rule. |
 | `intent-guard-version` | `1.11.0` | The exact intent-guard version to install. Same rule. |

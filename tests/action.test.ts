@@ -2116,7 +2116,7 @@ describe('action.yml installs the gates without trusting them first', () => {
     // skips it and still exits 0.
     expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.15.0');
     expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.11.0');
-    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.2.0');
+    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.2.1');
     expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.22.1');
   });
 
@@ -2149,7 +2149,7 @@ describe('action.yml installs the gates outside the tree', () => {
     for (const input of VERSION_INPUTS) {
       expect(String(action.inputs?.[input]?.default ?? '')).toMatch(/^\d+\.\d+\.\d+$/);
     }
-    expect(action.inputs?.['conductor-version']?.default).toBe('1.2.0');
+    expect(action.inputs?.['conductor-version']?.default).toBe('1.2.1');
     expect(action.inputs?.['dep-guard-version']?.default).toBe('0.22.1');
     expect(action.inputs?.['vault-guard-version']?.default).toBe('1.15.0');
     expect(action.inputs?.['intent-guard-version']?.default).toBe('1.11.0');
@@ -2196,7 +2196,7 @@ describe('action.yml installs the gates outside the tree', () => {
       'install',
       '-g',
       '--ignore-scripts',
-      '@vaultcompass/conductor@1.2.0',
+      '@vaultcompass/conductor@1.2.1',
       '@vaultcompass/dep-guard@0.22.1',
       '@vaultcompass/vault-guard@1.15.0',
       '@vaultcompass/intent-guard@1.11.0',
@@ -2618,12 +2618,12 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // pin_not_backward's third arm: pin_major == tag_major, pin_minor ==
     // tag_minor, and pin_patch below tag_patch. Every case above this one
     // drives the major or minor comparison. As of this tag the TAG constants
-    // are 1.2.0 (conductor), 0.22.1 (dep-guard), 1.15.0 (vault-guard) and
+    // are 1.2.1 (conductor), 0.22.1 (dep-guard), 1.15.0 (vault-guard) and
     // 1.11.0 (intent-guard). Only an input whose shipped patch is above 0 has a
-    // lower patch to refuse on the UNMODIFIED step, and as of this tag only
-    // dep-guard does (0.22.0, a real published version), while conductor,
-    // vault-guard and intent-guard ship patch 0, so for those three the arm is
-    // reachable only on a copy. For all four it is driven on the same step
+    // lower patch to refuse on the UNMODIFIED step, and as of this tag
+    // conductor (1.2.0) and dep-guard (0.22.0) do, both real published
+    // versions, while vault-guard and intent-guard ship patch 0, so for those
+    // two the arm is reachable only on a copy. For all four it is driven on the same step
     // with one constant's patch advanced by one (the shipped version itself is
     // the lower patch), the way the minor arm is driven in the cases above,
     // and any input that does ship a patch above 0 is also driven on the
@@ -2701,8 +2701,8 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       ['DEP_GUARD_VERSION', '0.100.0'],
       ['VAULT_GUARD_VERSION', '1.15.0'],
       ['VAULT_GUARD_VERSION', '1.16.0'],
-      ['CONDUCTOR_VERSION', '1.2.0'],
       ['CONDUCTOR_VERSION', '1.2.1'],
+      ['CONDUCTOR_VERSION', '1.2.2'],
       ['CONDUCTOR_VERSION', '1.3.0'],
       ['CONDUCTOR_VERSION', '2.0.0'],
     ];
@@ -2733,6 +2733,7 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       ['conductor-version', '0.20.0'],
       ['conductor-version', '1.0.0'],
       ['conductor-version', '1.1.0'],
+      ['conductor-version', '1.2.0'],
       ['dep-guard-version', '0.21.0'],
       ['dep-guard-version', '0.22.0'],
       ['vault-guard-version', '1.13.6'],
