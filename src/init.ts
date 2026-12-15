@@ -2466,15 +2466,17 @@ export interface RevertResult {
 /**
  * The environment for every git call revert makes (issue 236): git finds
  * the repository from the directory revert runs in, as workTreeAt does,
- * and never from GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR. With GIT_DIR set
- * to a nested repository's git directory, the hook in that repository read
- * as init's own, and a forged manifest in the outer one got it removed.
+ * and never from GIT_DIR, GIT_WORK_TREE or GIT_COMMON_DIR, and reads no
+ * index but that repository's own (GIT_INDEX_FILE, which ls-files would
+ * read to say whether a path is tracked). With GIT_DIR set to a nested
+ * repository's git directory, the hook in that repository read as init's
+ * own, and a forged manifest in the outer one got it removed.
  * GIT_CONFIG_COUNT and its keys are kept: the command a refusal below
  * prints sets core.hooksPath for one run that way.
  */
 function revertGitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) {
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) {
     delete env[name];
   }
   return env;
@@ -2560,6 +2562,16 @@ function manifestShapeProblem(manifest: unknown): string | null {
 }
 
 /**
+ * Where a refused hook entry sits, as a core.hooksPath value for one run of
+ * revert (issue 236): see formerHooksPath in revertInit.
+ */
+interface FormerHooksDir {
+  value: string;
+  printable: boolean;
+  risk: string | null;
+}
+
+/**
  * The ways out of a refused hook entry that could be the hook init wrote
  * before core.hooksPath changed, with no adopted hook (issue 236). The
  * route through core.hooksPath sets it for ONE run through the environment
@@ -2570,13 +2582,23 @@ function manifestShapeProblem(manifest: unknown): string | null {
  * directory's hooks meanwhile for anything else polling the repository.
  * The command is printed only when the value is plain (formerHooksPath),
  * labelled as POSIX sh; otherwise the same route is described in prose.
+ * Neither is offered when `former.risk` says why the directory may be the
+ * one another checkout runs: then the guidance says what to inspect.
  */
-function hookEntryWaysOut(entry: string, former: { value: string; printable: boolean } | null): string {
+function hookEntryWaysOut(entry: string, former: FormerHooksDir | null): string {
   const byHand =
     `check that ${entry} is the hook init wrote and delete it and ${MANIFEST_RELATIVE_PATH} by hand ` +
     `(${POLICY_FILE_NAME} is left behind for you to remove too)`;
   if (former === null) {
     return `If so, ${byHand}. Otherwise repair or delete the manifest by hand.`;
+  }
+  if (former.risk !== null) {
+    return (
+      `If so, no command is printed for it, because ${former.risk}. Before removing anything, ` +
+      `check which checkouts run the hooks in ${former.value}: list them with git worktree list, and ` +
+      'in each one run git config --show-scope --show-origin --get-all core.hooksPath. If none of ' +
+      `them does, ${byHand}. Otherwise repair or delete the manifest by hand.`
+    );
   }
   if (!former.printable) {
     return (
@@ -2935,10 +2957,11 @@ export function revertInit(options: InitOptions): RevertResult {
       !location.hooks.configured ||
       location.hooks.isDefault ||
       location.hooks.linked ||
+      // linked is false when git did not give both directories, so they
+      // are tested here too.
       gitDirRaw === null ||
       commonDir === null ||
       defaultHooksDir === null ||
-      !samePath(path.resolve(options.cwd, gitDirRaw), commonDir) ||
       !gitConfigUnset(options.cwd, 'extensions.worktreeConfig', env) ||
       !hooksPathFromOwnConfig(options.cwd, root, commonDir, env)
     ) {
@@ -2969,16 +2992,58 @@ export function revertInit(options: InitOptions): RevertResult {
     }
     return { real, at };
   })();
+  // Why no one-run command may be printed for a refused hook entry, or null
+  // when one may (issue 236). Never for git's default hooks directory: every
+  // checkout of this repository without a core.hooksPath of its own runs
+  // the hook there, and the printed command, run from a checkout where
+  // acceptance D was refused for one of the reasons below, deleted a linked
+  // worktree's live hook. Nor, for any directory, while one of those
+  // reasons holds: a linked worktree, extensions.worktreeConfig, or a
+  // core.hooksPath from anywhere but the repository config or a global
+  // config file itself. Each can make the hooks directory differ from one
+  // checkout or one run to another.
+  const oneRunRisk = (dir: string): string | null => {
+    if (defaultHooksDir !== null && realOrResolved(dir) === realOrResolved(defaultHooksDir)) {
+      return (
+        "it is in git's default hooks directory, which every checkout of this repository without a " +
+        'core.hooksPath of its own runs'
+      );
+    }
+    if (gitDirRaw === null || commonDir === null || location.hooks.linked) {
+      return (
+        'this is a linked worktree, or git did not say where its git directory is, so that directory ' +
+        'can be the one another checkout of this repository runs'
+      );
+    }
+    if (!gitConfigUnset(options.cwd, 'extensions.worktreeConfig', env)) {
+      return (
+        'extensions.worktreeConfig is set, so each checkout of this repository can have a core.hooksPath ' +
+        'of its own, and that directory can be the one another checkout runs'
+      );
+    }
+    if (
+      !gitConfigUnset(options.cwd, 'core.hooksPath', env) &&
+      !hooksPathFromOwnConfig(options.cwd, root, commonDir, env)
+    ) {
+      return (
+        'core.hooksPath comes from somewhere other than the repository config or a global config file ' +
+        'itself (an included file, a worktree config, the system file, the command line or the ' +
+        'environment), so the hooks directory can differ from one checkout or one run to another'
+      );
+    }
+    return null;
+  };
   // The core.hooksPath value for one run of revert that would find a
   // refused hook entry where init wrote it (issue 236): its directory,
-  // when that is git's default hooks directory (as an absolute path) or a
-  // directory in the working tree outside every git directory (relative to
-  // the root, as core.hooksPath reads it). `printable` only when the value
-  // is plain enough to print as a command for any POSIX sh: letters,
-  // digits, `_`, `.`, `/` and `-`, not starting with `-`. Null when the
-  // entry is in neither place, so no route through core.hooksPath is
-  // offered. Asked only of an entry notInitsHook passed.
-  const formerHooksPath = (candidate: string): { value: string; printable: boolean } | null => {
+  // when that is in the working tree outside every git directory (relative
+  // to the root, as core.hooksPath reads it). `printable` only when the
+  // value is plain enough to print as a command for any POSIX sh: letters,
+  // digits, `_`, `.`, `/` and `-`, not starting with `-`. `risk` is why no
+  // route through core.hooksPath is offered at all (oneRunRisk); it is
+  // always set for git's default hooks directory. Null when the entry is
+  // in neither place, so no such route is offered. Asked only of an entry
+  // notInitsHook passed.
+  const formerHooksPath = (candidate: string): FormerHooksDir | null => {
     const at = located(candidate);
     if (at === null) {
       return null;
@@ -2992,7 +3057,11 @@ export function revertInit(options: InitOptions): RevertResult {
     } else {
       return null;
     }
-    return { value, printable: /^[A-Za-z0-9_./-]+$/.test(value) && !value.startsWith('-') };
+    return {
+      value,
+      printable: /^[A-Za-z0-9_./-]+$/.test(value) && !value.startsWith('-'),
+      risk: oneRunRisk(dir),
+    };
   };
   const oneRunRoute =
     'through the environment (GIT_CONFIG_COUNT=1, GIT_CONFIG_KEY_0=core.hooksPath and GIT_CONFIG_VALUE_0 ' +
