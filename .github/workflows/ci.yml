@@ -81,3 +81,36 @@ jobs:
 
     - name: Run tests
       run: pnpm test
+
+  # Issue 247, end to end on a real Ubuntu 24.04: umask 0002, an npm global
+  # install into a custom prefix in the home directory, init --hook, and a
+  # commit from a shell whose PATH lacks the prefix, for this checkout and,
+  # as a control, for the last release without the fix. It installs the
+  # gates and the control release from the npm registry, so a registry
+  # outage fails it. See scripts/e2e-npm-prefix-umask.sh.
+  e2e-npm-prefix-umask:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Setup pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22.x
+        check-latest: true
+        cache: 'pnpm'
+
+    - name: npm prefix under umask 0002, then a commit with a bare PATH
+      env:
+        # Adds the account nobody to the runner's primary group for the last
+        # case, and removes it again; the runner is thrown away after the job.
+        E2E_247_SHARED_GROUP: '1'
+      run: bash scripts/e2e-npm-prefix-umask.sh
