@@ -165,7 +165,9 @@ wherever they meet it. An ambiguous branch, one two specs match equally,
 lands in the same advisory state under its own `intent-guard/spec-ambiguous`
 id, and never reaches the exit code either. A gate with a contract that ran on
 no changed paths gets `intent-guard/empty-change-set`, with the verdict's own
-sentence, and that never reaches the exit code either.
+sentence, and that never reaches the exit code either. Each of these ids,
+and every other id conductor writes, is described in
+[Rule ids](rule-ids.md).
 
 **A repository that does not use the intent gate** can switch it off rather
 than live with the no-contract line on every pull request: set `enabled: false`
@@ -184,7 +186,9 @@ on.** The next step, if you want this gate to have an
 opinion here, is the one intent-guard's own documentation describes: draft a
 contract naming the paths worth protecting, then freeze it, and keep the
 frozen file committed so rule 2 above finds it on every pull request from
-then on. Until you do that, a project rule that lives only in `AGENTS.md`
+then on. The commands are under
+[Writing and freezing a contract](#writing-and-freezing-a-contract) at the
+end of this page. Until you do that, a project rule that lives only in `AGENTS.md`
 never blocks anything through this gate. intent-guard does read prose rules
 files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, cursor rules) as constraint
 sources, but by its own design a constraint from that source is advisory
@@ -224,3 +228,122 @@ that blocks on scope creep alone still carries that capped finding in its
 report, and it is rendered as a non-blocking, lower-severity line in the text
 report and with `properties.blocking: false` in SARIF, rather than inheriting
 the run's own blocking flag the way every other drift finding does.
+
+## Writing and freezing a contract
+
+Out of the box the intent gate has nothing to check against. The policy
+`conductor init` writes has `enforce: false` and `require-frozen: false`
+on the intent gate while no frozen contract exists, so a run reports the
+gate as having checked nothing (`intent-guard/no-contract` in the SARIF
+log, and `verdict-token: nothing-checked` when nothing else ran). These
+are the steps that give it a contract, using intent-guard's own CLI.
+Every command and flag below is from `intent-guard --help` and each
+command's `--help` on intent-guard 1.11.0, the version the Action pins by
+default, and the sequence was run end to end in a scratch repository with
+conductor 1.2.0. intent-guard's own documentation is the reference:
+[intent-guard on GitHub](https://github.com/vaultcompasshq/intent-guard),
+and its [CLI reference](https://github.com/vaultcompasshq/intent-guard/blob/main/docs/cli-reference.md).
+
+1. **Create the project directory**, from the repository root:
+
+   ```sh
+   intent-guard init --project .
+   ```
+
+   This writes `.intent-guard/config.yaml`, `.intent-guard/index.md` and an
+   empty `.intent-guard/contracts/`. Its own output says to commit
+   `.intent-guard/` and to add `.intent-guard/drift-log.jsonl` to
+   `.gitignore`.
+
+2. **Draft a contract.** Either from a sentence describing the work, with
+   the paths that change must not touch:
+
+   ```sh
+   intent-guard extract --project . \
+     --text "Add a CSV export to src. Do not touch the policy file." \
+     --protected-path ".guardrails.yaml" \
+     --protected-path ".github/**"
+   ```
+
+   or from a spec you already have, with
+   `intent-guard import-spec --project . --from superpowers` (also
+   `spec-kit` or `kiro`; see `intent-guard import-spec --help` for
+   `--spec`, `--plan` and `--spec-dir`). Either writes an unfrozen draft at
+   `.intent-guard/intent-contract.yaml`. `--dry-run` prints the draft
+   without writing it.
+
+   `--protected-path` (repeatable) is what gives the draft a
+   `budget.protected_paths` block. With no `--protected-path`, `extract`
+   writes no budget block at all, and budget breaches are the thing this
+   gate blocks on; drift alone is reported and not blocked (see "What
+   blocks is unchanged" above). `extract` may also print a suggestion such
+   as `budget.allowed_paths could be src/**`, which it does not write: add
+   it to the draft by hand before freezing if you want it.
+
+3. **Review the draft, then freeze it.** Read
+   `.intent-guard/intent-contract.yaml`, edit it if needed, then:
+
+   ```sh
+   intent-guard freeze --project . --approved-by <your-name>
+   ```
+
+   Outside an interactive terminal `--approved-by` is required; `--yes`
+   approves as the git user without prompting. intent-guard records the
+   name as given and does not verify who typed it, so an agent that can
+   run this command can approve its own contract: its own help says to
+   keep approval a human step. Freezing also writes a copy under
+   `.intent-guard/contracts/`.
+
+   **Only the approval on the base branch counts, and only on a
+   trust-base run.** An approval made in the same change as the code it
+   governs proves nothing, because whoever writes the change can re-draft
+   and re-freeze the contract too. Measured in a scratch repository: main
+   carried a frozen contract protecting `.github/**` and the intent gate at
+   `enforce: true`; a branch re-ran `intent-guard extract` with no
+   `--protected-path`, re-froze it under another name, and added
+   `.github/ci.yml`. With `--base main --trust-base main` the run read the
+   contract from main, reported the head's copy as a proposed control
+   change (`contract changed in this pull request`), and blocked on
+   `intent-guard/budget.protected_paths`, exit 1. With `--base main` alone
+   the head's re-frozen copy was the judge, and the run was clean, exit 0.
+   A local `conductor run --staged --stage ci` on that branch was clean the
+   same way, while the same staged change on main blocked, exit 1. The
+   pre-commit hook runs `--staged` too, and with the policy init writes it
+   does not run the intent gate at all (its stage is `ci`). The Action
+   passes `--trust-base` itself on every `pull_request` event, so on a
+   pull request under the Action only the base's copy judges; a local run,
+   the hook and a `--base`-only run judge with the copy in the working
+   tree.
+
+4. **Commit the contract** so rule 2 above finds it on every pull request:
+
+   ```sh
+   git add .intent-guard
+   git commit -m "Add the intent contract"
+   ```
+
+5. **Let the gate block.** Set `enforce: true` on the `intent` gate in
+   `.guardrails.yaml`; `conductor init` never rewrites that file once it
+   exists, and its own comment there says to make this edit by hand once a
+   contract is frozen. On a pull request both the policy and the contract
+   are read from the base branch, so the pull request that adds them is
+   judged without them, and the next one is judged by them.
+
+   If the contract is frozen before `conductor init` first runs, init sees
+   it and writes the intent gate with `enforce: true` and no
+   `require-frozen` option, so this step is already done (checked on
+   conductor 1.2.0).
+
+What that gave, measured in the scratch repository with the contract
+above and `enforce: true`, on two branches cut from it and run with
+`conductor run --gate intent --stage ci --base main --trust-base main`: a
+branch that added `src/csv.js` was clean, exit 0; a branch that added
+`.github/ci.yml` printed
+`finding: BLOCKING intent-guard intent-guard/budget.protected_paths .github/ci.yml: Touched protected path(s): .github/ci.yml`
+with `verdict-token: blocked (1)`, exit 1.
+
+To check a contract on its own, without conductor, intent-guard's own
+gate is `intent-guard check --project . --staged` for staged paths and
+`intent-guard check --project . --base <ref>` for a branch;
+`intent-guard doctor --project .` diagnoses the setup. Every id conductor
+writes about the intent gate is in [Rule ids](rule-ids.md).
