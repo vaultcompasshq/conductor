@@ -14,6 +14,33 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Changed
+
+- The Action's `vault-guard-version` default and its `TAG_VAULT_GUARD_*`
+  constants move to vault-guard 1.15.2 (from 1.15.0). No exit status, JSON
+  key or config key changes in the gate. What an adopter who takes the
+  default gets:
+  - 1.15.2 is a security fix (vault-guard issue 293): a private key folded
+    narrower than 40 columns whose base64 body happened to spell a
+    placeholder marker such as `fake` or `example` was declined as
+    documentation and not reported. A body that decodes to a complete
+    private-key structure for its PEM label is now reported. So the secrets
+    gate can newly block on such a key, including a real key with a marker
+    written over part of it. It stops blocking nothing. Two misses remain
+    and are not addressed by 1.15.2: an EC key with explicit curve
+    parameters folded under 40 columns, and a body folded under 14 columns
+    with no END footer.
+  - 1.15.1 is wording only: the pre-commit hook no longer suggests
+    `git commit --no-verify` when it blocks a commit, a plain `vault-guard
+    scan` that fails no longer says a commit was blocked, and `vault-guard
+    fix` no longer prints `All files clean!` after a path it could not find.
+  - The baseline format is as in 1.15.0 (`vg-fp-v3` fingerprints,
+    `vg-fd-v2` file digests), so no re-baseline is needed.
+- A pull request that pins `vault-guard-version` to 1.15.0 or 1.15.1 is now
+  refused by the backward-pin rule on a pull-request run; remove the input
+  or raise it to 1.15.2 or later. The `TRUST_BASE_MIN_VERSION` floor for
+  vault-guard stays 1.9.1.
+
 ## [1.2.1] - 2026-12-14
 
 **A patch release: fixes to the pre-commit hook and to `conductor init
