@@ -680,7 +680,7 @@ blocking` (when none blocks the count line stands alone). Each field of a
 `finding: BLOCKING` line (product, rule, place, message) is one line of
 printable ASCII, capped in length with a `...` marker: a backtick prints
 as a plain apostrophe (since 1.2.2, issue 262; before, as the six
-characters ```), an angle bracket, an ampersand and every character
+characters `\u0060`), an angle bracket, an ampersand and every character
 outside printable ASCII as a `\uXXXX` escape, and `::` and `##[` are
 broken up with a space. The gate's own section of the report keeps the
 gate's text. The Action
