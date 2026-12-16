@@ -86,7 +86,12 @@ recorded path that is not there when the check runs is not used in that
 commit either, even if it appears a moment later. If the hook can find no
 `find` or `id` (on PATH, in `/usr/bin` or in `/bin`), it says in one line
 that the recorded paths could not be checked, uses none of them, and looks
-conductor up on PATH, as when the check fails. That
+conductor up on PATH, as when the check fails. A directory the hook puts on
+PATH (the node's own directory, the recorded install, the command
+directory) is refused when it is writable by everyone even with the sticky
+bit, since anyone could add a program named like a gate there; so a node
+sitting directly in a shared sticky directory such as `/tmp` is not used
+by a hook written after 1.2.1, and is not recorded by init either. That
 catches a recorded directory under `/tmp` that was removed and made again
 by another user. It does not test group write: that is checked once, by
 `conductor init --hook`, which since issue 255 applies the same owner and
@@ -107,11 +112,12 @@ runners `/opt` and `/opt/hostedtoolcache` are mode 0777 without the sticky
 bit): a hook that recorded that node prints `conductor: the node recorded
 at init, <path>, is not used: <directory> is a symbolic link, is owned by a
 user other than you or root, or is writable by everyone without the sticky
-bit, so this hook runs the conductor found on PATH instead` and does so,
+bit (or at all, for a directory this hook puts on PATH), so this hook runs
+the conductor found on PATH instead` and does so,
 and when there is no conductor on PATH it blocks the commit with exit 1, on
 one last line naming that node. A release after 1.2.1 does not record that node in the first place:
 `conductor init --hook` run by it says the node is under a directory
-writable by everyone without the sticky bit, records no runtime, and the
+writable by everyone, records no runtime, and the
 hook looks conductor up on PATH, with the same exit 1 when it is not there. Do not install conductor under a shared temporary directory
 such as `/tmp`. On Windows the directory is not expected to be recorded
 (not verified there). A hook

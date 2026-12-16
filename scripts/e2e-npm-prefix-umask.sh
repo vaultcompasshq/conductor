@@ -303,11 +303,11 @@ init_json "$MAIN_BIN" "$WORK/repo-toolcache-init" "$WORK/init-toolcache.json"
 TOOLCACHE_REASON=$(json_field "$WORK/init-toolcache.json" hookRuntime.reason)
 echo "hookRuntime.reason: $TOOLCACHE_REASON"
 case "$TOOLCACHE_REASON" in
-  "the node running init, $TOOLCACHE_NODE, is under "*", which is writable by everyone without the sticky bit, "*) ;;
+  "the node running init, $TOOLCACHE_NODE, is under "*", which is writable by everyone, "*) ;;
   *) fail "tool-cache node: the reason does not name a directory above the node writable by everyone" ;;
 esac
 INIT_DIR=${TOOLCACHE_REASON#*, is under }
-INIT_DIR=${INIT_DIR%%, which is writable by everyone*}
+INIT_DIR=${INIT_DIR%%, which is writable by everyone,*}
 assert_world_writable_above_toolcache_node "$INIT_DIR" "init"
 grep -q "^conductor_node=''\$" "$WORK/repo-toolcache-init/.git/hooks/pre-commit" ||
   fail "tool-cache node: the hook file records a node"
@@ -375,12 +375,35 @@ if [ "${E2E_247_SHARED_GROUP:-}" = "1" ]; then
   SHARED_REASON=$(json_field "$WORK/init-shared.json" hookRuntime.reason)
   echo "shared group hookRuntime.reason: $SHARED_REASON"
   case "$SHARED_REASON" in
-    "the node running init, $PRIVATE_NODE, "*"writable by a group other accounts may belong to"*"chmod go-w "*) ;;
-    "the conductor entry point running init, $PREFIX_MAIN/"*"writable by a group other accounts may belong to"*"chmod go-w "*) ;;
-    "the conductor entry point running init, $(realpath "$PREFIX_MAIN")/"*"writable by a group other accounts may belong to"*"chmod go-w "*) ;;
-    *) fail "shared group: the reason does not name the node or the entry, a group-writable entry, and the chmod go-w advice" ;;
+    "the node running init, $PRIVATE_NODE, "*) SHARED_PATH=$PRIVATE_NODE ;;
+    "the conductor entry point running init, "*) SHARED_PATH=${SHARED_REASON#the conductor entry point running init, }; SHARED_PATH=${SHARED_PATH%%, is *} ;;
+    *) fail "shared group: the reason names neither the node nor the entry" ;;
   esac
-  pass "shared group: no runtime recorded, and the reason says which path and why"
+  case "$SHARED_REASON" in
+    *", is under "*", which is writable by a group other accounts may belong to, "*)
+      SHARED_DIR=${SHARED_REASON#*, is under }
+      SHARED_DIR=${SHARED_DIR%%, which is writable by a group*} ;;
+    *", is writable by a group other accounts may belong to, "*) SHARED_DIR=$SHARED_PATH ;;
+    *) fail "shared group: the reason does not say the cause is write by a group" ;;
+  esac
+  echo "shared group: path $SHARED_PATH, directory named $SHARED_DIR"
+  ls -ld "$SHARED_DIR"
+  case "$SHARED_PATH" in
+    "$SHARED_DIR"|"$SHARED_DIR"/*) ;;
+    *) fail "shared group: $SHARED_DIR is not $SHARED_PATH or above it" ;;
+  esac
+  case "$SHARED_PATH" in
+    "$PRIVATE_NODE"|"$(realpath "$PREFIX_MAIN")"/*) ;;
+    *) fail "shared group: $SHARED_PATH is neither the node copy nor under $PREFIX_MAIN" ;;
+  esac
+  SHARED_PERM=$(stat -c '%A' "$SHARED_DIR")
+  [ "${SHARED_PERM:5:1}" = "w" ] || fail "shared group: $SHARED_DIR ($SHARED_PERM) is not group-writable"
+  [ "${SHARED_PERM:8:1}" != "w" ] || fail "shared group: $SHARED_DIR ($SHARED_PERM) is writable by everyone, so the cause is not the group"
+  [ "$(stat -c '%u' "$SHARED_DIR")" = "$(id -u)" ] || fail "shared group: $SHARED_DIR is not owned by this user"
+  [ "$(stat -c '%G' "$SHARED_DIR")" = "$GROUP" ] || fail "shared group: $SHARED_DIR is not in group $GROUP"
+  printf '%s' "$SHARED_REASON" | grep -qF "chmod go-w $SHARED_DIR" ||
+    fail "shared group: the reason does not give chmod go-w on $SHARED_DIR"
+  pass "shared group: no runtime recorded; $SHARED_DIR ($SHARED_PERM, yours, group $GROUP) above $SHARED_PATH named, with the chmod go-w advice"
 
   scratch_repo "$WORK/repo-shared-text"
   SHARED_STATUS=0
@@ -393,7 +416,7 @@ if [ "${E2E_247_SHARED_GROUP:-}" = "1" ]; then
     fail "shared group: init does not say the runtime was not recorded"
   printf '%s' "$SHARED_TEXT" | grep -qF "writable by a group other accounts may belong to" ||
     fail "shared group: init does not say a group can write there"
-  printf '%s' "$SHARED_TEXT" | grep -qF "chmod go-w " ||
+  printf '%s' "$SHARED_TEXT" | grep -qF "chmod go-w $SHARED_DIR" ||
     fail "shared group: init does not give the chmod go-w advice"
   pass "shared group: init says the runtime was not recorded and why"
 else

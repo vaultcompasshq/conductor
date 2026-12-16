@@ -3289,29 +3289,43 @@ Containment is a real parent segment, never a string prefix
 
 THE NODE, THE ENTRY AND THE INSTALL PASS THE OWNER AND MODE RULE AT INIT
 (issue 255), the rule the command directory below has: the resolved path
-and every directory above it are owned by the current user or root, the
-path itself is not writable by everyone, a directory above it is writable
-by everyone only with the sticky bit, and group write is accepted only on
+and every directory above it are owned by the current user or root; the
+path itself, and for the node also its own directory, which the hook puts
+on `PATH`, are not writable by everyone, sticky bit or not, because the
+sticky bit stops a file being replaced but not a new one, such as a gate
+found by name, being added beside it; a directory above those is writable
+by everyone only with the sticky bit; and group write is accepted only on
 darwin for gid 0 or gid 80 and on linux for the user's private group as
 getent proves it, looked up only when it could change the verdict
-(src/init.ts#recordedPathRefusal, src/init.ts#recordRuntime). That is the
-hook's per-commit check below plus group write, so a path init records is
-one the hook accepts at the next commit, all else equal, and a path the
-hook would refuse is not recorded at all. A node or an entry that fails
+(src/init.ts#recordedPathRefusal, src/init.ts#recordedPathVerdict,
+src/init.ts#recordRuntime). That is the hook's per-commit check below plus
+group write, so a path init records is one the hook accepts at the next
+commit, all else equal, and a path the hook would refuse is not recorded
+at all. A node or an entry that fails
 records nothing (`recorded: false`), and the reason names the path, the
 nearest entry that failed, why and what to do; the hook then finds
 conductor through `node_modules/.bin` and `PATH`, as it does at commit
 with a node or entry it refuses, and init still exits 0, so on a hosted
 runner whose tool cache is mode 0777 without the sticky bit init records
 no runtime for that node and is otherwise unchanged. A stat that fails
-records nothing. An install that fails is left out alone (`bin` null)
-and `binRefused` says which entry and why; the node and the entry stay
-recorded. Not applied on Windows, where the hook skips its own check.
+records nothing and says the owner and mode could not be read. An install
+that fails is left out alone (`bin` null) and `binRefused` says which
+entry and why, or `binUnreadable` names it when a stat failed, and either
+is printed; the node and the entry stay recorded. The chmod advice is
+given only for an entry the user owns, with the caveat that a second run
+may name another directory and that a directory shared on purpose should
+not be changed; for root's or another user's entry it says so instead.
+The command directory is never the install's path, whether or not the
+install was recorded. Not applied on Windows, where the hook skips its own check.
 Group write is checked once, at init: a group changed since is not seen
 at commit. Pinned by tests/init.test.ts (describe block "recordedPathRefusal, the owner and mode rule for the recorded node, entry and install (issue 255)"),
 tests/init.test.ts ("records nothing when the directory of the %s is writable by everyone without the sticky bit, says which, and the hook refuses the same path at commit (issue 255)"),
 tests/init.test.ts ("records nothing when the node file itself is writable by everyone, and says so (issue 255)"),
-tests/init.test.ts ("records no install whose node_modules/.bin is writable by everyone, keeps the node and the entry, and says which (issue 255)")
+tests/init.test.ts ("records no install whose node_modules/.bin is writable by everyone, keeps the node and the entry, and says which (issue 255)"),
+tests/init.test.ts ("records nothing when the node sits directly in a sticky directory writable by everyone, where another account could add a gate the hook would find (issue 255)"),
+tests/init.test.ts ("records no command directory that is the install, even when the install itself was refused (issue 255)"),
+tests/init.test.ts ("gives the chmod way out only for an entry you own, and says so for root and for another user (issue 255)"),
+tests/init.test.ts ("says so when the owner and mode of the install could not be read, rather than leaving it out silently (issue 255)")
 and tests/init.test.ts ("init through the real CLI with a node under a world-writable directory exits 0, records nothing, and says why (issue 255)").
 
 What the hook runs, first match wins: the checkout's own
@@ -3360,7 +3374,13 @@ never ones in a recorded directory), one `id -u` and one `find ... -prune`
 over every prefix of each path (the path itself, each directory above it,
 `/`) report any prefix that is a symbolic link, is owned by neither the
 current uid nor root, or is writable by everyone without the sticky bit
-(src/init.ts#renderHook). Each printed prefix is mapped back to the chains
+(src/init.ts#renderHook). A second `find -prune` over the directories the
+hook puts on `PATH` alone (the node's own directory, the recorded install,
+the command directory) reports any that is writable by everyone, sticky
+bit or not (issue 255): the sticky bit stops another account replacing a
+file there, not adding one, and a gate is found by name. Pinned by
+tests/init.test.ts ("does not put the recorded %s directory on PATH once it is writable by everyone, sticky bit or not (issue 255)")
+and tests/init.test.ts ("still accepts a sticky directory writable by everyone above a recorded path, as /tmp is (issue 255)"). Each printed prefix is mapped back to the chains
 under it, so one failing chain is dropped on its own: the command
 directory and the recorded install (`bin`) are then not put on `PATH`, the
 node's directory is not either, and a failed node or entry falls back to

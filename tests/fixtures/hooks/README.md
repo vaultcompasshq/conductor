@@ -66,8 +66,9 @@ last body before the hook re-checked its recorded paths (issue 242).
 from a checkout whose `src/` does not differ from the tag and called with
 no runtime. It is compared the same way as 1.2.0's, its four recorded
 lines emptied. It is the last body before init applied the owner and mode
-rule to the node, the entry and the install (issue 255), which changed
-only a comment in the hook.
+rule to the node, the entry and the install, and before the hook refused
+a directory it puts on PATH that is writable by everyone, sticky bit or
+not (issue 255).
 
 ## lefthook 2.1.12 and 1.7.18
 
