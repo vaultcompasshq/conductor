@@ -219,14 +219,16 @@ fi
 # EVERY RECORDED PATH THIS HOOK WILL USE IS CHECKED AGAIN HERE, AT EACH
 # COMMIT (issue 242), before anything below changes PATH, so the "id" and
 # "find" used are the ones on the PATH the hook was given and never ones in
-# a recorded directory. init checked the command directory's owner and
-# mode once; a path removed since (a cleaner under a shared /tmp) can be
-# made again by another local user, and so can the node and the entry. So
+# a recorded directory. init checked the owner and mode of each path it
+# recorded once; a path removed since (a cleaner under a shared /tmp) can
+# be made again by another local user. So
 # every prefix of each path, the path itself up to "/", must not be a
 # symbolic link, must be owned by the user running this hook or by root,
-# and must not be writable by everyone without the sticky bit. Group write
-# is NOT tested here, nor at init for the node, the entry and the install
-# (issue 255). A path that fails is not used: the install and the command
+# and must not be writable by everyone without the sticky bit; a directory
+# this hook puts on PATH (the node's own, the install, the command
+# directory) must not be writable by everyone at all, which a second
+# "find" over those alone tests (issue 255). Group write is NOT tested
+# here; init tested it once, on every path it recorded (issue 255). A path that fails is not used: the install and the command
 # directory are not put on PATH, the node's directory is not either, and a
 # failed node or entry falls back to the conductor on PATH, as a gone one
 # does, naming the path. Whether each path is there is decided once, when
@@ -338,6 +340,24 @@ if [ "$conductor_unchecked" -eq 0 ]; then
   if conductor_add "$conductor_command_dir"; then
     conductor_command_dir_seen=1
   fi
+  # The directories among them this hook puts on PATH: the node's own, the
+  # install and the command directory. The sticky bit stops a file in one
+  # being replaced by another account, not a new one being added, and a
+  # gate is found by name, so these must not be writable by everyone at all
+  # (issue 255).
+  conductor_path_dirs=""
+  if [ "$conductor_node_seen" -eq 1 ] && [ -n "\${conductor_node%/*}" ]; then
+    conductor_path_dirs="\${conductor_node%/*}
+"
+  fi
+  if [ "$conductor_bin_seen" -eq 1 ]; then
+    conductor_path_dirs="$conductor_path_dirs$conductor_bin
+"
+  fi
+  if [ "$conductor_command_dir_seen" -eq 1 ]; then
+    conductor_path_dirs="$conductor_path_dirs$conductor_command_dir
+"
+  fi
   if [ -z "$conductor_list" ]; then
     :
   elif conductor_find=$(conductor_tool find) && conductor_id=$(conductor_tool id); then
@@ -351,7 +371,15 @@ if [ "$conductor_unchecked" -eq 0 ]; then
             set -f
             set -- $conductor_list
             "$conductor_find" "$@" -prune \\( -type l -o \\( ! -user "$conductor_uid" ! -user 0 \\) -o \\( -perm -0002 ! -perm -1000 \\) \\) -print 2>/dev/null
+          ) && conductor_open=$(
+            IFS='
+'
+            set -f
+            set -- $conductor_path_dirs
+            [ "$#" -eq 0 ] || "$conductor_find" "$@" -prune -perm -0002 -print 2>/dev/null
           ); then
+            conductor_failed="$conductor_failed
+$conductor_open"
             conductor_verified=1
           fi
           ;;
@@ -387,7 +415,7 @@ conductor_unsafe() {
       *) [ "$conductor_f" = / ] || continue ;;
     esac
     if [ "$2" -eq 1 ]; then
-      printf '%s' "is not used: $conductor_f is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit"
+      printf '%s' "is not used: $conductor_f is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit (or at all, for a directory this hook puts on PATH)"
     else
       printf '%s' "was not there when this hook checked it, so it is not used, and $conductor_f, where it could be made, is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit"
     fi
@@ -611,6 +639,11 @@ const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
   // the last body before the hook re-checked its recorded paths (issue 242).
   // Compared the same way, its four recorded lines emptied.
   '65a47d534a675080bb258f504b9efb10c313188cd3292413daa04efe5735d219',
+  // 1.2.1, with nothing recorded: tests/fixtures/hooks/conductor-1.2.1-pre-commit.sh,
+  // the last body before init applied the owner and mode rule to the node,
+  // the entry and the install (issue 255). Compared with its four recorded
+  // lines emptied, as 1.2.0's is.
+  '2194a714a3644578e50a4585609c66cf4bdf46e4decdf78dd0df6a11d3137c6e',
 ]);
 
 type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir';
@@ -840,11 +873,22 @@ export interface InitResult {
    * writable by a group or by others, with every entry owned by the user or
    * root (issue 247; commandDirRefusal). `owner` is 'root' when root owns
    * `writable`, so only root could change it; `commandDir` is then null.
+   * `binRefused` is present only when the install's node_modules/.bin
+   * passed every other check and the owner and mode rule refused it (issue
+   * 255; recordedPathRefusal): `dir` is that directory, `writable` the
+   * nearest refused entry, `cause` and `owner` why and whose; `bin` is then
+   * null. `binUnreadable` is that directory instead when the owner and
+   * mode of it or of a directory above it could not be read; `bin` is null
+   * then too. A node or entry the rule refuses, or whose owner and mode
+   * cannot be read, records nothing, and `reason` says which path, which
+   * entry and why.
    */
   hookRuntime?:
     | ({
         recorded: true;
         commandDirRefused?: { dir: string; writable: string; owner: 'you' | 'root' };
+        binRefused?: { dir: string } & RecordedPathRefusal;
+        binUnreadable?: string;
       } & RecordedRuntime)
     | { recorded: false; reason: string };
   repoRoot: string;
@@ -1171,17 +1215,22 @@ export interface CommandDirViewer {
 /**
  * Every entry of `chain` commandDirTrusted refuses, nearest first, by
  * index, with what refused it: its owner, write for others (world), or
- * write for a group that is not admitted (group).
+ * write for a group that is not admitted (group). The sticky bit excuses
+ * write by others only on an entry past index `strictThrough`: the entries
+ * up to it are the path itself and, for the node, the directory the hook
+ * puts on PATH, where the sticky bit stops a file being replaced but not a
+ * new one being added (issue 255).
  */
 function untrustedEntries(
   chain: readonly DirectoryStat[],
-  who: CommandDirViewer
+  who: CommandDirViewer,
+  strictThrough = 0
 ): Array<{ index: number; cause: 'owner' | 'world' | 'group' }> {
   const refused: Array<{ index: number; cause: 'owner' | 'world' | 'group' }> = [];
   for (const [index, stat] of chain.entries()) {
     if (who.uid !== undefined && stat.uid !== who.uid && stat.uid !== 0) {
       refused.push({ index, cause: 'owner' });
-    } else if (index > 0 && (stat.mode & 0o1000) !== 0) {
+    } else if (index > strictThrough && (stat.mode & 0o1000) !== 0) {
       continue;
     } else if ((stat.mode & 0o002) !== 0) {
       refused.push({ index, cause: 'world' });
@@ -1210,12 +1259,13 @@ function groupAdmitsNobodyElse(gid: number, who: CommandDirViewer): boolean {
 export function privateGroupCouldHelp(
   chain: readonly DirectoryStat[],
   who: CommandDirViewer,
-  candidateGid: number | undefined
+  candidateGid: number | undefined,
+  strictThrough = 0
 ): boolean {
   if (who.platform !== 'linux' || candidateGid === undefined || candidateGid === 0) {
     return false;
   }
-  const refused = untrustedEntries(chain, { uid: who.uid, platform: who.platform });
+  const refused = untrustedEntries(chain, { uid: who.uid, platform: who.platform }, strictThrough);
   return (
     refused.length > 0 &&
     refused.every((entry) => entry.cause === 'group' && (chain[entry.index] as DirectoryStat).gid === candidateGid)
@@ -1270,6 +1320,108 @@ export function commandDirRefusal(
     writable = path.dirname(writable);
   }
   return { writable, owner: rootOwned === undefined ? 'you' : 'root' };
+}
+
+/**
+ * Why the owner and mode rule refuses to record `target`, the node, the
+ * entry or the install's node_modules/.bin (issue 255), or null when it
+ * passes. The rule is commandDirTrusted's, on `chain`: the stat of `target`
+ * itself first (a file for the node and the entry), then of every
+ * directory above it up to the root. So every entry is owned by the user or
+ * root; the entries up to index `strictThrough` (`target` itself, and for
+ * the node 1, its own directory, which the hook puts on PATH) are never
+ * world-writable, sticky bit or not; a directory above them is
+ * world-writable only with the sticky bit; and group write is accepted
+ * only for a group that admits nobody else (gid 0 or 80 on darwin, the
+ * proved private group on linux). That is the hook's check at every commit
+ * (renderHook), which also refuses a world-writable directory it puts on
+ * PATH whatever its sticky bit, plus group write, which the hook does not
+ * test (issue 247), so a path recorded under it is one the hook accepts at
+ * the next commit, all else equal.
+ *
+ * Names the nearest refused entry, as a path: `cause` is what refused it
+ * (another owner, write for everyone, write for a group not admitted) and
+ * `owner` who owns it ('other' for a user other than the current one and
+ * root, and wherever there is no uid). Only one entry is named, so after
+ * it is fixed a second run may name another.
+ */
+export function recordedPathRefusal(
+  target: string,
+  chain: readonly [DirectoryStat, ...DirectoryStat[]],
+  who: CommandDirViewer,
+  strictThrough = 0
+): RecordedPathRefusal | null {
+  const nearest = untrustedEntries(chain, who, strictThrough)[0];
+  if (nearest === undefined) {
+    return null;
+  }
+  let writable = target;
+  for (let up = 0; up < nearest.index; up += 1) {
+    writable = path.dirname(writable);
+  }
+  const owned = (chain[nearest.index] as DirectoryStat).uid;
+  const owner = who.uid !== undefined && owned === who.uid ? 'you' : owned === 0 ? 'root' : 'other';
+  return { writable, cause: nearest.cause, owner };
+}
+
+/**
+ * recordedPathRefusal on `real` as the file system has it: the stat of
+ * `real`, then of every directory above it, read with `stat`. 'unknown'
+ * when any of them cannot be read, which callers treat as a refusal.
+ * `viewerFor` picks who judges the chain (recordRuntime looks the private
+ * group up there, only when it could change the verdict).
+ */
+export function recordedPathVerdict(
+  real: string,
+  strictThrough: number,
+  viewerFor: (chain: readonly DirectoryStat[], strictThrough: number) => CommandDirViewer,
+  stat: (candidate: string) => DirectoryStat = statSync
+): RecordedPathRefusal | 'unknown' | null {
+  let chain: [DirectoryStat, ...DirectoryStat[]];
+  try {
+    const own = stat(real);
+    chain = [{ uid: own.uid, gid: own.gid, mode: own.mode }];
+    for (let current = real; path.dirname(current) !== current; ) {
+      current = path.dirname(current);
+      const { uid, gid, mode } = stat(current);
+      chain.push({ uid, gid, mode });
+    }
+  } catch {
+    return 'unknown';
+  }
+  return recordedPathRefusal(real, chain, viewerFor(chain, strictThrough), strictThrough);
+}
+
+/** What recordedPathRefusal names: the entry, why, and who owns it. */
+export interface RecordedPathRefusal {
+  writable: string;
+  cause: 'owner' | 'world' | 'group';
+  owner: 'you' | 'root' | 'other';
+}
+
+/**
+ * One clause saying why `real`, the recorded `label` (as "the node running
+ * init"), is not recorded, and what to do (issue 255): for the reason line
+ * of an unrecorded runtime and for the line about an unrecorded install.
+ * `noun` is what to install elsewhere when the entry is not the user's to
+ * change.
+ */
+function recordedPathRefusalText(label: string, real: string, refusal: RecordedPathRefusal, noun: string): string {
+  const { writable, cause, owner } = refusal;
+  const same = writable === real;
+  const what =
+    cause === 'owner'
+      ? 'owned by a user other than you or root'
+      : cause === 'world'
+        ? 'writable by everyone'
+        : 'writable by a group other accounts may belong to';
+  const where = same ? `${label}, ${real}, is ${what}` : `${label}, ${real}, is under ${writable}, which is ${what}`;
+  const fix =
+    cause !== 'owner' && owner === 'you'
+      ? `remove group and other write from it (chmod go-w ${displayWord(writable)}) and re-run "conductor init --hook" ` +
+        '(a second run may name another directory, and do not change a directory that is shared on purpose)'
+      : `${cause === 'owner' ? 'that is not yours to change' : `only ${owner === 'root' ? 'root' : 'its owner'} can change that`}, so to have it recorded, run "conductor init --hook" with a ${noun} installed where only you or root can write`;
+  return `${where}, so another account could change what the hook runs; ${fix}`;
 }
 
 /**
@@ -1517,6 +1669,15 @@ function resolveThroughLinks(candidate: string): string | null {
  *     already searches; any other file there a checkout could change.
  *  3. ONLY A PATH THAT IS THERE, given as an absolute path with no control
  *     character, quoted as one shell word by renderHook.
+ *  4. ONLY A PATH NO OTHER ACCOUNT CAN CHANGE (issue 255): the node, the
+ *     entry and the install pass recordedPathRefusal, the owner and mode
+ *     rule of the command directory, on the path and every directory above
+ *     it, with the node's own directory judged as the path itself is,
+ *     since the hook puts it on PATH. It is the hook's per-commit check plus group write, so a path
+ *     recorded is one the hook accepts at the next commit, all else equal,
+ *     and a path the hook would refuse is not recorded at all. A node or an
+ *     entry it refuses records nothing, and the hook finds conductor on
+ *     PATH, as it would at commit; an install it refuses is left out alone.
  */
 function recordRuntime(
   cwd: string,
@@ -1571,6 +1732,27 @@ function recordRuntime(
     !isWithin(realRoot, real) || isWithin(path.join(realRoot, 'node_modules'), real);
   // eslint-disable-next-line no-control-regex
   const controlCharacter = /[\u0000-\u001f\u007f]/;
+  // Issue 255: the owner and mode rule on the node, the entry and the
+  // install, as recordedPathRefusal states it, with the private group looked
+  // up only when it could change the verdict and at most once per run. Not
+  // applied on Windows, where the hook skips its own check and Node reports
+  // modes that are not the file system's (see commandDirTrusted). A stat
+  // that fails is a refusal, of the whole runtime for the node or the entry
+  // and of the install alone for it.
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  let privateGid: { value: number | undefined } | undefined;
+  const viewerFor = (chain: readonly DirectoryStat[], strictThrough: number): CommandDirViewer => {
+    const plain: CommandDirViewer = { uid, platform: process.platform };
+    if (!privateGroupCouldHelp(chain, plain, primaryGid(uid), strictThrough)) {
+      return plain;
+    }
+    privateGid ??= { value: privateGroupGid(uid) };
+    return { ...plain, privateGid: privateGid.value };
+  };
+  // strictThrough: the node's own directory goes on PATH, so it is judged as
+  // the path itself is (issue 255 review); the entry's does not.
+  const refusalOf = (real: string, strictThrough: number): RecordedPathRefusal | 'unknown' | null =>
+    process.platform === 'win32' ? null : recordedPathVerdict(real, strictThrough, viewerFor);
   const resolved: string[] = [];
   for (const [label, candidate] of [
     ['node', runtime.node],
@@ -1595,16 +1777,45 @@ function recordRuntime(
           'and a checkout could change what it runs',
       };
     }
+    const refusal = refusalOf(real, label === 'node' ? 1 : 0);
+    if (refusal === 'unknown') {
+      return {
+        recorded: false,
+        reason: `the owner and mode of the ${label} running init, ${real}, or of a directory above it, could not be read`,
+      };
+    }
+    if (refusal !== null) {
+      return {
+        recorded: false,
+        reason: recordedPathRefusalText(`the ${label} running init`, real, refusal, label === 'node' ? 'node' : 'conductor'),
+      };
+    }
     resolved.push(real);
   }
   // The install a worktree with no node_modules/.bin of its own falls back
-  // to: by the same rules, or not at all.
+  // to: by the same rules, or not at all. The owner and mode rule (issue
+  // 255) refusing it leaves the node and the entry recorded, and binRefused
+  // says which entry and why; `install` is the path either way, so the
+  // command directory below is still never the install.
   let bin: string | null = null;
+  let install: string | null = null;
+  let binRefused: ({ dir: string } & RecordedPathRefusal) | undefined;
+  let binUnreadable: string | undefined;
   try {
     const real = realpathSync.native(path.join(root, 'node_modules', '.bin'));
-    bin = allowed(real) && !controlCharacter.test(real) ? real : null;
+    install = allowed(real) && !controlCharacter.test(real) ? real : null;
   } catch {
-    bin = null;
+    install = null;
+  }
+  if (install !== null) {
+    const refusal = refusalOf(install, 0);
+    if (refusal === null) {
+      bin = install;
+    } else if (refusal === 'unknown') {
+      binUnreadable = install;
+    } else {
+      binRefused = { dir: install, ...refusal };
+    }
   }
   // Issue 229: the directory of the conductor command that ran init, the
   // bin directory of links an npm-style global install keeps the gates in,
@@ -1646,13 +1857,12 @@ function recordRuntime(
   if (command !== undefined && path.isAbsolute(command) && !controlCharacter.test(command)) {
     try {
       const real = realpathSync.native(path.dirname(command));
-      const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
       if (
         realpathSync.native(command) === entry &&
         statSync(real).isDirectory() &&
         real !== path.dirname(entry) &&
         !isWithin(realRoot, real) &&
-        real !== bin &&
+        real !== install &&
         !controlCharacter.test(real)
       ) {
         const chain = directoryChain(real);
@@ -1681,6 +1891,8 @@ function recordRuntime(
     bin,
     commandDir,
     ...(commandDirRefused === undefined ? {} : { commandDirRefused }),
+    ...(binRefused === undefined ? {} : { binRefused }),
+    ...(binUnreadable === undefined ? {} : { binUnreadable }),
   };
 }
 
@@ -3576,6 +3788,21 @@ export function renderInitHuman(result: InitResult): string {
           ? `${why}Either remove group and other write from ${writable} (chmod go-w ${displayWord(writable)}) and ` +
               `re-run "conductor init --hook", or put ${dir} on the PATH of the shell that makes the commit.`
           : `${why}${writable} is owned by root, so put ${dir} on the PATH of the shell that makes the commit.`
+      );
+    }
+    if (result.hookRuntime.binRefused !== undefined) {
+      // Issue 255: the install a worktree with no node_modules of its own
+      // falls back to, left out, and why.
+      const { dir, ...refusal } = result.hookRuntime.binRefused;
+      lines.push(
+        `The install in this checkout, ${dir}, was not recorded, so a worktree with no node_modules/.bin of its own ` +
+          `finds the gates on PATH only: ${recordedPathRefusalText('the install', dir, refusal, 'node_modules/.bin')}.`
+      );
+    }
+    if (result.hookRuntime.binUnreadable !== undefined) {
+      lines.push(
+        `The install in this checkout, ${result.hookRuntime.binUnreadable}, was not recorded: the owner and mode of it ` +
+          'or of a directory above it could not be read, so a worktree with no node_modules/.bin of its own finds the gates on PATH only.'
       );
     }
   } else if (result.hookRuntime?.recorded === false) {

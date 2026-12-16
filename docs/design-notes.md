@@ -285,12 +285,34 @@ independent: whoever can write an ancestor can swap the recorded directory
 while the recorded node and entry stay intact. Any stat or git failure
 records nothing; so does a broken `.git` file met on the way up, where git
 stops before any working tree above it. The full owner and mode rule is
-checked once, at init. At every commit (issue 242) the hook checks again,
+checked once, at init, and since issue 255 it is applied to the node, the
+conductor entry point and the install's `node_modules/.bin` as well, on
+each resolved path and every directory above it (src/init.ts
+recordedPathRefusal). The path itself is never world-writable, and
+neither is the node's own directory, sticky bit or not, because the hook
+puts that directory on `PATH`: the sticky bit stops another account
+replacing node there but not adding a file beside it, and a gate is found
+by name. Other directories on the way may be world-writable with the
+sticky bit, as the hook allows. A node or
+an entry that fails is not recorded and nothing is: init says which path,
+which directory and why, with `chmod go-w` when that directory is yours,
+and the hook finds conductor through `node_modules/.bin` and `PATH`, which
+is what the hook would do at the next commit with that node or entry
+anyway. init still exits 0, so on a GitHub hosted runner, whose tool cache
+is mode 0777 without the sticky bit, init records no runtime for the
+runner's node rather than recording one the hook would refuse. An install
+that fails is left out alone, and `--json` says why as
+`hookRuntime.binRefused`. The rule is not applied on Windows, where the
+hook skips its own check. At every commit (issue 242) the hook checks again,
 before it changes `PATH`, each recorded path it is about to use (the
 command directory, the node, the entry and the recorded install), with one
 `id -u` and one `find -prune` over every prefix of each: a prefix that is a
 symbolic link, is owned by neither the current user nor root, or is
-writable by everyone without the sticky bit makes that path unused. The
+writable by everyone without the sticky bit makes that path unused. A
+second `find -prune` over the directories the hook puts on `PATH` (the
+node's own directory, the recorded install, the command directory) makes
+the path unused when one of them is writable by everyone at all, sticky
+bit or not (issue 255). The
 command directory and the install are then not put on `PATH`, nor is the
 node's directory, and a failed node or entry falls back to the conductor on
 `PATH`, naming the path on stderr. A recorded path that is not there when
@@ -302,9 +324,8 @@ fails, nothing recorded is used, and when neither place has one of them
 the hook says so in one line and uses nothing recorded either. So a path under `/tmp` removed and made
 again by another user is caught by its owner. What this does not catch:
 group write, which the hook cannot cheaply tell apart from a private group
-(issue 247), and which init never checks for the node, the entry and the
-install either (issue 255), so a prefix owned by you or root and writable
-by a shared group still passes; a change between the check and the use
+(issue 247) and which init checks only once (issue 255), so a prefix made
+writable by a shared group after init still passes; a change between the check and the use
 (this narrows the window, it does not close it); and access control lists.
 A hook written by 1.2.0 or earlier has none of this until `conductor init
 --hook` is re-run. Do not install conductor into a shared temporary

@@ -61,6 +61,15 @@ exactly. A 1.2.0 hook records into four lines, the three above and
 `conductor_command_dir=`, and is compared with all four emptied. It is the
 last body before the hook re-checked its recorded paths (issue 242).
 
+`conductor-1.2.1-pre-commit.sh` is 1.2.1's hook body with nothing recorded,
+`renderHook(null)` as the v1.2.1 tag's source has it, byte for byte: built
+from a checkout whose `src/` does not differ from the tag and called with
+no runtime. It is compared the same way as 1.2.0's, its four recorded
+lines emptied. It is the last body before init applied the owner and mode
+rule to the node, the entry and the install, and before the hook refused
+a directory it puts on PATH that is writable by everyone, sticky bit or
+not (issue 255).
+
 ## lefthook 2.1.12 and 1.7.18
 
     pnpm add -D lefthook@<version>

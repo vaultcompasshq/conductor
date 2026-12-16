@@ -153,7 +153,36 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   that nobody but root or, on macOS, an admin, or on Linux you through your
   private group, can write or swap; see
   [The hook](design-notes.md#the-hook)), or `recorded: false` with
-  a `reason`. `recorded: true` also carries `commandDirRefused` exactly
+  a `reason`. The node, the entry and `bin` are recorded only when no
+  account but you or root can change them (issue 255): the path and every
+  directory above it are owned by you or root; the path itself, and the
+  node's own directory, which the hook puts on PATH, are not writable by
+  everyone, sticky bit or not (the sticky bit does not stop another
+  account adding a file there, and a gate is found by name); a directory
+  above those is writable by everyone only with the sticky bit; and group
+  write is accepted only on macOS for group wheel or admin and on Linux for
+  your private group, the rule `commandDir` already had. That is what the
+  hook checks again at every commit, plus group write, so a path init
+  records is one the hook uses at the next commit, all else equal. A node or an entry that fails it is
+  `recorded: false`, and `reason` names that path, the nearest entry that
+  failed (the path itself or a directory above it), why, and what to do:
+  `chmod go-w` on that entry and a re-run when you own it (a second run
+  may name another directory, and a directory shared on purpose should not
+  be changed), otherwise a node or conductor installed where only you or
+  root can write. A path whose owner and mode cannot be read is not
+  recorded either, and `reason` says so. The hook
+  then finds conductor through `node_modules/.bin` and `PATH`, which is
+  what the hook does at commit with a node or entry it refuses; init still
+  exits 0. On a GitHub hosted runner, whose tool cache keeps node under
+  directories mode 0777 without the sticky bit, that is the result for
+  the runner's own node. A `bin` that fails it is left out (`bin: null`)
+  and `recorded: true` carries `binRefused`: `dir`, the install's
+  `node_modules/.bin`; `writable`, the nearest entry that failed; `cause`,
+  `owner` (another user owns it), `world` or `group`; and `owner`, `you`,
+  `root` or `other`, who owns `writable`. When the owner and mode of the
+  install or a directory above it cannot be read, `bin` is null and
+  `binUnreadable` names the install instead; both are printed. The rule is not applied on
+  Windows, where the hook skips its own check. `recorded: true` also carries `commandDirRefused` exactly
   when the directory of the conductor command passed every other condition
   for `commandDir`, being outside every git working tree included, the
   platform has uids (so never on Windows), every directory from it up to

@@ -15,18 +15,23 @@
 #     0755 directory in the home directory, since the hook refuses a node
 #     under the runner's world-writable tool cache at every commit (issue
 #     242);
-#  1b. the same install with the tool-cache node recorded: the hook must say
-#     that node is not used, naming a directory above it that is writable by
-#     everyone without the sticky bit, and the commit must be blocked;
+#  1b. the same install run by the tool-cache node: init must record no
+#     runtime and say why, naming a directory above that node that is
+#     writable by everyone without the sticky bit (issue 255); and a hook
+#     that records that node anyway, as 1.2.1 wrote it, must say at commit
+#     that the node is not used, naming such a directory, and the commit
+#     must be blocked;
 #  2. control: released @vaultcompass/conductor@1.2.0 the same way, into a
 #     second fresh prefix: commandDir must be null, the hook must report the
 #     gates binary-missing and exit 2, and the commit must be blocked (the
 #     bug as reported; git itself exits 1 for any failing hook);
 #  3. only with E2E_247_SHARED_GROUP=1 (it needs passwordless sudo and edits
 #     /etc/group): another account is added to the user's primary group, so
-#     the group is no longer private, and init from case 1's prefix must leave
-#     commandDir null and say why (hookRuntime.commandDirRefused, and the
-#     chmod go-w advice in the text output). The account is removed again on
+#     the group is no longer private, and init from case 1's prefix must
+#     record no runtime and say why: a path it would record (the entry, under
+#     the group-writable prefix, or the node) is writable by a group other
+#     accounts may belong to (issue 255; hookRuntime.reason, and the chmod
+#     go-w advice in the text output). The account is removed again on
 #     exit.
 #
 # It changes the user's npm configuration and installs into the home
@@ -273,29 +278,55 @@ done
 [ "$(git -C "$WORK/repo-main" rev-list --count HEAD)" -eq 2 ] || fail "main build: the commit was not made"
 pass "main build: commit exit 0, dep-guard and vault-guard ran, nothing binary-missing"
 
-section "Case 1b: the same install, with the runner's tool-cache node recorded"
+# A directory the caller names must be writable by everyone without the
+# sticky bit and above the tool-cache node.
+assert_world_writable_above_toolcache_node() {
+  local dir=$1 who=$2 perm
+  echo "directory $who named: $dir"
+  ls -ld "$dir"
+  perm=$(stat -c '%A' "$dir")
+  if [ "${perm:8:1}" != "w" ] || [ "${perm:9:1}" = "t" ]; then
+    fail "tool-cache node: the directory $who named, $dir ($perm), is not writable by everyone without the sticky bit"
+  fi
+  case "$TOOLCACHE_NODE" in
+    "$dir"/*) ;;
+    *) fail "tool-cache node: $dir is not above $TOOLCACHE_NODE" ;;
+  esac
+  REFUSED_PERM=$perm
+}
+
+section "Case 1b: the same install, run by the runner's tool-cache node"
+scratch_repo "$WORK/repo-toolcache-init"
+init_json "$MAIN_BIN" "$WORK/repo-toolcache-init" "$WORK/init-toolcache.json"
+[ "$(json_field "$WORK/init-toolcache.json" hookRuntime.recorded)" = "false" ] ||
+  fail "tool-cache node: init recorded a runtime, expected none (issue 255)"
+TOOLCACHE_REASON=$(json_field "$WORK/init-toolcache.json" hookRuntime.reason)
+echo "hookRuntime.reason: $TOOLCACHE_REASON"
+case "$TOOLCACHE_REASON" in
+  "the node running init, $TOOLCACHE_NODE, is under "*", which is writable by everyone, "*) ;;
+  *) fail "tool-cache node: the reason does not name a directory above the node writable by everyone" ;;
+esac
+INIT_DIR=${TOOLCACHE_REASON#*, is under }
+INIT_DIR=${INIT_DIR%%, which is writable by everyone,*}
+assert_world_writable_above_toolcache_node "$INIT_DIR" "init"
+grep -q "^conductor_node=''\$" "$WORK/repo-toolcache-init/.git/hooks/pre-commit" ||
+  fail "tool-cache node: the hook file records a node"
+pass "tool-cache node: init recorded no runtime and named $INIT_DIR ($REFUSED_PERM)"
+
+# The hook 1.2.1 wrote from the same run recorded that node; the hook from
+# case 1 with its node line changed to it stands for one.
 scratch_repo "$WORK/repo-toolcache"
-init_json "$MAIN_BIN" "$WORK/repo-toolcache" "$WORK/init-toolcache.json"
-[ "$(json_field "$WORK/init-toolcache.json" hookRuntime.node)" = "$TOOLCACHE_NODE" ] ||
-  fail "init did not record the tool-cache node $TOOLCACHE_NODE"
-[ "$(json_field "$WORK/init-toolcache.json" hookRuntime.commandDir)" = "$MAIN_BIN" ] ||
-  fail "tool-cache node: commandDir is not $MAIN_BIN"
-pass "tool-cache node: init recorded node $TOOLCACHE_NODE and commandDir $MAIN_BIN"
+sed "s|^conductor_node='$PRIVATE_NODE'\$|conductor_node='$TOOLCACHE_NODE'|" \
+  "$WORK/repo-main/.git/hooks/pre-commit" > "$WORK/repo-toolcache/.git/hooks/pre-commit"
+chmod 0755 "$WORK/repo-toolcache/.git/hooks/pre-commit"
+grep -q "^conductor_node='$TOOLCACHE_NODE'\$" "$WORK/repo-toolcache/.git/hooks/pre-commit" ||
+  fail "tool-cache node: the hook written by hand does not record $TOOLCACHE_NODE"
 commit_with_bare_path "$WORK/repo-toolcache"
 REFUSED_LINE=$(printf '%s\n' "$COMMIT_OUTPUT" | grep -F "the node recorded at init, $TOOLCACHE_NODE, is not used: " | head -n 1) ||
   fail "tool-cache node: the hook does not say the recorded node is not used"
 REFUSED_DIR=${REFUSED_LINE#*is not used: }
 REFUSED_DIR=${REFUSED_DIR%% is a symbolic link*}
-echo "directory the hook named: $REFUSED_DIR"
-ls -ld "$REFUSED_DIR"
-REFUSED_PERM=$(stat -c '%A' "$REFUSED_DIR")
-if [ "${REFUSED_PERM:8:1}" != "w" ] || [ "${REFUSED_PERM:9:1}" = "t" ]; then
-  fail "tool-cache node: the directory named, $REFUSED_DIR ($REFUSED_PERM), is not writable by everyone without the sticky bit"
-fi
-case "$TOOLCACHE_NODE" in
-  "$REFUSED_DIR"/*) ;;
-  *) fail "tool-cache node: $REFUSED_DIR is not above $TOOLCACHE_NODE" ;;
-esac
+assert_world_writable_above_toolcache_node "$REFUSED_DIR" "the hook"
 [ "$HOOK_STATUS" -ne 0 ] || fail "tool-cache node: the hook exited 0"
 [ "$COMMIT_STATUS" -ne 0 ] || fail "tool-cache node: git commit exited 0"
 [ "$(git -C "$WORK/repo-toolcache" rev-list --count HEAD)" -eq 1 ] || fail "tool-cache node: the commit was made"
@@ -333,31 +364,61 @@ if [ "${E2E_247_SHARED_GROUP:-}" = "1" ]; then
   echo "getent group $GROUP (what init reads; no new login is needed):"
   getent group "$GROUP"
 
+  # The entry sits under the same group-writable prefix as the command
+  # directory, so since issue 255 init records no runtime at all, and says
+  # which path and which directory (the node, under the home directory, may
+  # be named first when the home directory is group-writable too).
   scratch_repo "$WORK/repo-shared-json"
   init_json "$MAIN_BIN" "$WORK/repo-shared-json" "$WORK/init-shared.json" "$PRIVATE_NODE"
-  SHARED_COMMAND_DIR=$(json_field "$WORK/init-shared.json" hookRuntime.commandDir)
-  echo "shared group hookRuntime.commandDir: $SHARED_COMMAND_DIR"
-  [ "$SHARED_COMMAND_DIR" = "null" ] || fail "shared group: commandDir is $SHARED_COMMAND_DIR, expected null"
-  [ "$(json_field "$WORK/init-shared.json" hookRuntime.commandDirRefused.dir)" = "$MAIN_BIN" ] ||
-    fail "shared group: commandDirRefused.dir is not $MAIN_BIN"
-  [ "$(json_field "$WORK/init-shared.json" hookRuntime.commandDirRefused.writable)" = "$MAIN_BIN" ] ||
-    fail "shared group: commandDirRefused.writable is not $MAIN_BIN"
-  [ "$(json_field "$WORK/init-shared.json" hookRuntime.commandDirRefused.owner)" = "you" ] ||
-    fail "shared group: commandDirRefused.owner is not you"
-  pass "shared group: commandDir null, commandDirRefused names $MAIN_BIN, owner you"
+  [ "$(json_field "$WORK/init-shared.json" hookRuntime.recorded)" = "false" ] ||
+    fail "shared group: init recorded a runtime, expected none (issue 255)"
+  SHARED_REASON=$(json_field "$WORK/init-shared.json" hookRuntime.reason)
+  echo "shared group hookRuntime.reason: $SHARED_REASON"
+  case "$SHARED_REASON" in
+    "the node running init, $PRIVATE_NODE, "*) SHARED_PATH=$PRIVATE_NODE ;;
+    "the conductor entry point running init, "*) SHARED_PATH=${SHARED_REASON#the conductor entry point running init, }; SHARED_PATH=${SHARED_PATH%%, is *} ;;
+    *) fail "shared group: the reason names neither the node nor the entry" ;;
+  esac
+  case "$SHARED_REASON" in
+    *", is under "*", which is writable by a group other accounts may belong to, "*)
+      SHARED_DIR=${SHARED_REASON#*, is under }
+      SHARED_DIR=${SHARED_DIR%%, which is writable by a group*} ;;
+    *", is writable by a group other accounts may belong to, "*) SHARED_DIR=$SHARED_PATH ;;
+    *) fail "shared group: the reason does not say the cause is write by a group" ;;
+  esac
+  echo "shared group: path $SHARED_PATH, directory named $SHARED_DIR"
+  ls -ld "$SHARED_DIR"
+  case "$SHARED_PATH" in
+    "$SHARED_DIR"|"$SHARED_DIR"/*) ;;
+    *) fail "shared group: $SHARED_DIR is not $SHARED_PATH or above it" ;;
+  esac
+  case "$SHARED_PATH" in
+    "$PRIVATE_NODE"|"$(realpath "$PREFIX_MAIN")"/*) ;;
+    *) fail "shared group: $SHARED_PATH is neither the node copy nor under $PREFIX_MAIN" ;;
+  esac
+  SHARED_PERM=$(stat -c '%A' "$SHARED_DIR")
+  [ "${SHARED_PERM:5:1}" = "w" ] || fail "shared group: $SHARED_DIR ($SHARED_PERM) is not group-writable"
+  [ "${SHARED_PERM:8:1}" != "w" ] || fail "shared group: $SHARED_DIR ($SHARED_PERM) is writable by everyone, so the cause is not the group"
+  [ "$(stat -c '%u' "$SHARED_DIR")" = "$(id -u)" ] || fail "shared group: $SHARED_DIR is not owned by this user"
+  [ "$(stat -c '%G' "$SHARED_DIR")" = "$GROUP" ] || fail "shared group: $SHARED_DIR is not in group $GROUP"
+  printf '%s' "$SHARED_REASON" | grep -qF "chmod go-w $SHARED_DIR" ||
+    fail "shared group: the reason does not give chmod go-w on $SHARED_DIR"
+  pass "shared group: no runtime recorded; $SHARED_DIR ($SHARED_PERM, yours, group $GROUP) above $SHARED_PATH named, with the chmod go-w advice"
 
   scratch_repo "$WORK/repo-shared-text"
   SHARED_STATUS=0
-  SHARED_TEXT=$(cd "$WORK/repo-shared-text" && PATH="$MAIN_BIN:$PATH" "$MAIN_BIN/conductor" init --hook 2>&1) || SHARED_STATUS=$?
+  SHARED_TEXT=$(cd "$WORK/repo-shared-text" && PATH="$MAIN_BIN:$PATH" "$PRIVATE_NODE" "$MAIN_BIN/conductor" init --hook 2>&1) || SHARED_STATUS=$?
   echo "---- conductor init --hook output ----"
   printf '%s\n' "$SHARED_TEXT"
   echo "---- end (exit code $SHARED_STATUS) ----"
   [ "$SHARED_STATUS" -eq 0 ] || fail "shared group: init --hook exited $SHARED_STATUS"
-  printf '%s' "$SHARED_TEXT" | grep -qF "${MAIN_BIN}, was not recorded" ||
-    fail "shared group: init does not say the directory was not recorded"
-  printf '%s' "$SHARED_TEXT" | grep -qF "chmod go-w $MAIN_BIN" ||
+  printf '%s' "$SHARED_TEXT" | grep -qF "because the runtime was not recorded: " ||
+    fail "shared group: init does not say the runtime was not recorded"
+  printf '%s' "$SHARED_TEXT" | grep -qF "writable by a group other accounts may belong to" ||
+    fail "shared group: init does not say a group can write there"
+  printf '%s' "$SHARED_TEXT" | grep -qF "chmod go-w $SHARED_DIR" ||
     fail "shared group: init does not give the chmod go-w advice"
-  pass "shared group: init says $MAIN_BIN was not recorded and why"
+  pass "shared group: init says the runtime was not recorded and why"
 else
   section "Case 3 skipped (set E2E_247_SHARED_GROUP=1 to run it)"
 fi
