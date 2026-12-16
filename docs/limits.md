@@ -100,8 +100,11 @@ conductor runs them from `PATH` and does not install them. If either is not
 installed, conductor reports the gate as missing and the run as could-not-run
 when that gate is enforced. osv-scanner finds only vulnerabilities that
 already have a published advisory; a lockfile it is not handed is not
-scanned, and the report says which tracked dependency files were not handed
-to it.
+scanned, and the report says which tracked files were not handed to it,
+each under its kind: manifests, lockfiles in a format it cannot read,
+requirements files that failed the pin check, container files and workflow
+files (`conductor/manifests-not-handed`, see
+[rule ids](rule-ids.md#conductormanifests-not-handed)).
 
 osv-scanner's report names the package, its version, the fixed version and
 the lockfile. It does not say whether your own manifest names the package or
