@@ -7231,7 +7231,11 @@ RULE TWO, ESCAPED AND CAPPED: the named findings
 rule one keeps out. Every field goes through `summaryField`
 (src/escape.ts#summaryField) and nothing else writes one: the result is one
 line of printable ASCII with no backtick, angle bracket or ampersand, with
-`::` and `##[` broken up, cut at a fixed length. Each line starts with the
+`::` and `##[` broken up, cut at a fixed length. A backtick comes back as a
+plain apostrophe, so an advisory title that quotes code still reads as it
+was meant (issue 262; before, it came back as the six characters of its
+`\u0060` escape); an angle bracket and an ampersand come back as `\uXXXX`
+escapes. The gate's section of the full report keeps the gate's own text. Each line starts with the
 fixed words `finding: BLOCKING `, so it is never a per-gate line or a
 verdict. ONLY WHAT BLOCKS IS NAMED: the count line counts every finding of
 the gates that ran (`findings: T (B blocking)`), the lines under it are the
@@ -7249,8 +7253,12 @@ code fence, only inside the block the count line opens, at most 25 of them,
 and replaces a line that holds a backtick or anything outside printable
 ASCII. Pinned by tests/escape.test.ts (one case per injection class:
 newline and control characters, backtick, HTML, workflow command, non-ASCII,
-length), tests/summary-line.test.ts ("keeps every hostile field on one
-printable line with no backtick, tag or workflow command"),
+length; and "holds every protection at once against a hostile field:
+backticks, pipes, HTML and newlines" for all of them in one field),
+tests/summary-line.test.ts ("keeps every hostile field on one
+printable line with no backtick, tag or workflow command", "prints an
+advisory title quoting code with apostrophes in the job log and the comment
+lead"),
 tests/action.test.ts ("keeps a hostile finding inside the fence: no
 backtick, tag, workflow command or second line", "replaces a finding line
 that holds a backtick or anything unprintable, and never copies it") and

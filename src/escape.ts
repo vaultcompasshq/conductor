@@ -57,10 +57,15 @@ export function oneLine(text: string): string {
  *  - every character outside printable ASCII is a \uXXXX escape: a newline,
  *    a carriage return and a tab cannot start a second line, and a bidi
  *    override or a zero-width character is visible;
- *  - a backtick, an angle bracket and an ampersand are escaped the same way.
- *    The lines are printed inside a fenced code block, where a backtick run
- *    is the only thing that could end the fence, and no HTML tag, comment or
- *    entity survives outside one either;
+ *  - a backtick becomes a plain apostrophe. The lines are printed inside a
+ *    fenced code block, where a backtick run is the only thing that could
+ *    end the fence, so no backtick may come back; an apostrophe is inert
+ *    there and in markdown outside one, and reads as the quote mark an
+ *    advisory title meant by it (issue 262: the \u0060 escape used here
+ *    before made a reader see \u0060_.template\u0060). The full report
+ *    keeps the gate's own text;
+ *  - an angle bracket and an ampersand are \uXXXX escapes, so no HTML tag,
+ *    comment or entity survives outside a fence either;
  *  - "::" and "##[" are broken up with a space, so a job log reader sees no
  *    workflow command;
  *  - runs of spaces are collapsed and the result is trimmed and cut at `max`
@@ -73,7 +78,8 @@ export function oneLine(text: string): string {
  */
 export function summaryField(raw: string, max: number): string {
   const flat = escapeNonAscii(raw)
-    .replace(/[`<>&]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .replace(/`/g, "'")
+    .replace(/[<>&]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
     .replace(/:(?=:)/g, ': ')
     .replace(/#(?=#\[)/g, '# ')
     .replace(/ {2,}/g, ' ')

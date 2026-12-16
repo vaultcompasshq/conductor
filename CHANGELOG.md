@@ -41,6 +41,21 @@ likely to be a version bump someone forgot to commit than a deliberate one.
   or raise it to 1.15.2 or later. The `TRUST_BASE_MIN_VERSION` floor for
   vault-guard stays 1.9.1.
 
+### Fixed
+
+- A backtick in a named-finding line now prints as a plain apostrophe
+  instead of the six characters `\u0060` (issue 262). An osv-scanner
+  advisory title that quotes code, such as ``Code Injection via
+  `_.template` ``, read in the job log, the step summary and the lead of
+  the pull request comment as `Code Injection via \u0060_.template\u0060`;
+  it now reads `Code Injection via '_.template'`. The protection is
+  unchanged: these lines still never hold a backtick, so a field still
+  cannot close the code fence they are printed in, and an angle bracket and
+  an ampersand are still `\uXXXX` escapes. The same applies to the one-line
+  policy parse error of a refusal. The full report keeps the gate's own
+  text. **Changes text adopters may parse:** a `conductor: finding:` job
+  log line and a `finding: BLOCKING` line of the text report's head block
+  carry `'` where they carried `\u0060`.
 ## [1.2.1] - 2026-12-14
 
 **A patch release: fixes to the pre-commit hook and to `conductor init

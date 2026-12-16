@@ -26,7 +26,39 @@ describe('summaryField', () => {
   it('never returns a backtick, so the field cannot close the code fence it is printed in', () => {
     const out = summaryField('x\n```\n# heading\n```js\n`inline`', 400);
     expect(out).not.toContain('`');
-    expect(out).toContain('\\u0060\\u0060\\u0060');
+    expect(out).toBe("x\\u000a'''\\u000a# heading\\u000a'''js\\u000a'inline'");
+  });
+
+  // Issue 262: an osv-scanner advisory title quotes code in backticks, and the
+  // reader of the job log and the comment saw a literal \u0060 for each one.
+  it('prints a backtick as a plain apostrophe, so an advisory title reads as it was meant', () => {
+    expect(summaryField('lodash vulnerable to Code Injection via `_.template` imports key names', 200)).toBe(
+      "lodash vulnerable to Code Injection via '_.template' imports key names"
+    );
+    expect(summaryField('Prototype Pollution in `_.unset`, `_.omit`, and `_.pullAt`', 200)).toBe(
+      "Prototype Pollution in '_.unset', '_.omit', and '_.pullAt'"
+    );
+    expect(summaryField('`x`', 200)).not.toContain('\\u0060');
+  });
+
+  it('holds every protection at once against a hostile field: backticks, pipes, HTML and newlines', () => {
+    const hostile =
+      '```\n</details>\r\n<img src=x onerror=alert(1)>| a | b |\n|---|---|\n&lt;b&gt;\u2028::error::x\u0085##[group]y`';
+    const out = summaryField(hostile, 400);
+    // One printable line.
+    expect(out).toMatch(/^[\x20-\x7e]*$/);
+    expect(out.split(/\r\n|\r|\n|\u0085|\u2028|\u2029/)).toHaveLength(1);
+    // Nothing that can end a fence, open a tag or spell an entity.
+    expect(out).not.toMatch(/[`<>&]/);
+    expect(out).toContain("'''");
+    expect(out).toContain('\\u003c/details\\u003e');
+    expect(out).toContain('\\u0026lt;b\\u0026gt;');
+    // No workflow command.
+    expect(out).not.toContain('::');
+    expect(out).not.toContain('##[');
+    // A pipe is kept: these lines are only ever printed inside a code fence,
+    // never in a table, so it is inert there, and the field is still one line.
+    expect(out).toContain('| a | b |');
   });
 
   it('never returns an angle bracket or an ampersand, so no HTML tag, comment or entity survives', () => {
@@ -62,6 +94,7 @@ describe('summaryField', () => {
 
   it('returns its own output unchanged', () => {
     const once = summaryField('a`b<c>\n::d', 400);
+    expect(once).toBe("a'b\\u003cc\\u003e\\u000a: :d");
     expect(summaryField(once, 400)).toBe(once);
   });
 });
