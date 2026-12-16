@@ -1453,7 +1453,14 @@ base was refused and no gate ran at all, the report under the gate rows
 shrinks to the version, the verdict, and the refusal reason (with its
 remedy, when one applies) and starts open, so a refused run
 does not get a full sticky comment whose only content is "refused, nothing
-checked" on every push.
+checked" on every push. The collapsed report is the text report file with
+one line left out: the `control-changes: count at report line A; ...`
+pointer that ends the head block on a trust-base run, which tells the
+gates step where to read and is not for a reviewer (since 1.2.2, issue
+264). The text report file itself still carries it. A finding line in the
+comment, the job summary and the job log shows a backtick in the gate's
+text as a plain apostrophe (since 1.2.2, issue 262); the gate's own
+section of the report keeps the gate's text as it was.
 
 **It is a no-op on a pull request from a fork.** The default `GITHUB_TOKEN`
 there is read-only regardless of the `pull-requests: write` permission you
