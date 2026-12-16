@@ -270,11 +270,12 @@ Action on a macOS or Windows runner is not verified.
 **Operating systems.**
 
 - **Linux:** this repository's CI runs on GitHub's `ubuntu-latest`.
-- **macOS:** the CLI and the hook were run on macOS for this page. The
-  hook's handling of a group-writable directory on the way to a path init
-  records (the command directory, the node, the conductor entry point and
-  the install) has a macOS rule (group wheel or admin) and a Linux rule
-  (your private group); see the
+- **macOS:** the CLI and the hook were run on macOS for this page.
+  `conductor init --hook` decides, once, whether a group-writable directory
+  on the way to a path it records (the command directory, the node, the
+  conductor entry point and the install) is acceptable, with a macOS rule
+  (group wheel or admin) and a Linux rule (your private group); the hook
+  itself does not test group write at commit. See the
   [adopter runbook](docs/adopter-runbook.md).
 - **Windows: not verified.** The pre-commit hook is a POSIX `sh` script
   (`#!/bin/sh`), the Action's steps are `bash`, and nothing in this
