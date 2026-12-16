@@ -121,7 +121,8 @@ const NOTHING_SCANNED_LINE =
   /^nothing-scanned: (?:nothing is staged, so [0-9]+ gate\(s\) run on the staged set had nothing to scan|[0-9]+ gate\(s\) reported 0 files scanned)$/;
 // The pointer line on a run that read its rules from a trust base
 // (src/output-text.ts#controlChangesPointer). Never copied here; it is
-// matched only so the nothing-scanned lines under it can be reached.
+// matched so the nothing-scanned lines under it can be reached, and so the
+// comment can leave it out of the report it collapses (issue 264).
 const POINTER_NUMBER = '[1-9][0-9]{0,6}';
 const POINTER_LINE = new RegExp(
   `^control-changes: count at report line ${POINTER_NUMBER}; ` +
@@ -197,10 +198,21 @@ const FINDING_LINES_MAX = 25;
  * look like any of these, is never lifted out of the fenced report.
  */
 export function headBlock(reportText) {
+  return readHead(reportText).head;
+}
+
+/**
+ * headBlock's reading, plus where the pointer line it passed over sits: the
+ * index of that line in the report's lines, or -1 when there is none. The
+ * pointer is the one the head block names, at the one place the gates step
+ * reads it (directly under the named findings), never a line of that shape
+ * anywhere else.
+ */
+function readHead(reportText) {
   const lines = String(reportText).split('\n');
   const token = TOKEN_LINE.exec(lines[1] ?? '');
   if (!VERSION_LINE.test(lines[0] ?? '') || token === null) {
-    return null;
+    return { head: null, pointerAt: -1 };
   }
   // A PROPOSAL TOKEN IS READ ONLY WITH ITS LINE, as the gates step reads it:
   // line 3 must be the fixed proposal line, carrying the token's own number.
@@ -210,11 +222,12 @@ export function headBlock(reportText) {
   if (token[1].startsWith('proposal')) {
     const line = PROPOSAL_LINE.exec(lines[2] ?? '');
     if (line === null || (token[1] !== 'proposal-nothing-checked' && token[1] !== `proposal (${line[1]})`)) {
-      return null;
+      return { head: null, pointerAt: -1 };
     }
   }
   const head = { token: token[1], runLevel: [], gates: [], findings: [] };
   let named = 0;
+  let pointerAt = -1;
   // The first line the loop below did not take.
   let next = lines.length;
   for (let i = 2; i < lines.length && i < HEAD_LINES_MAX; i += 1) {
@@ -266,6 +279,7 @@ export function headBlock(reportText) {
   // (between two gate rows, in a gate's own output) is never read.
   if (head.gates.length > 0) {
     if (next < HEAD_LINES_MAX && POINTER_LINE.test(lines[next] ?? '')) {
+      pointerAt = next;
       next += 1;
     }
     for (let steps = 0; steps < NEXT_STEP_MAX && next < HEAD_LINES_MAX && NEXT_STEP_LINE.test(lines[next] ?? ''); steps += 1) {
@@ -280,7 +294,7 @@ export function headBlock(reportText) {
       head.runLevel.push(...pending);
     }
   }
-  return head;
+  return { head, pointerAt };
 }
 
 /**
@@ -319,14 +333,15 @@ function headLines(head) {
  *
  * A report with a head block gets the verdict line, one row per gate and the
  * named findings above the report, and the report itself collapsed under
- * them: still whole, still fenced, one click away. Any other body (a note
+ * them: still whole but for the control-changes pointer line, which is for
+ * the Action (issue 264), still fenced, one click away. Any other body (a note
  * that conductor could not run, a report with no per-gate line) is posted
  * as it always was. The room the
  * head takes comes out of the report's limit, so the body stays under what
  * GitHub accepts.
  */
 export function buildCommentBody(reportText, marker = MARKER) {
-  const block = headBlock(reportText);
+  const { head: block, pointerAt } = readHead(reportText);
   const head = headLines(block);
   // No gate row, no new layout: a report from a conductor older than the head
   // block has the version and the token and nothing else to lead with, and
@@ -335,6 +350,20 @@ export function buildCommentBody(reportText, marker = MARKER) {
     return [marker, '### Conductor report', '', fenceReport(truncateReport(reportText)), ''].join('\n');
   }
   const room = Math.max(1000, COMMENT_LIMIT - head.join('\n').length);
+  // THE POINTER LINE IS FOR THE ACTION (issue 264). It tells the gates step
+  // at which lines of the report FILE the control changes and the verdict
+  // are; a reviewer reading the comment has no use for it, and its numbers
+  // do not count the comment's lines. So the one line the head block names
+  // as the pointer is left out of the report collapsed here, and nothing
+  // else is: the file the Action parses is not touched, and a line of the
+  // same shape anywhere else in the report is shown as written.
+  const shown =
+    pointerAt < 0
+      ? reportText
+      : String(reportText)
+          .split('\n')
+          .filter((_, i) => i !== pointerAt)
+          .join('\n');
   return [
     marker,
     '### Conductor report',
@@ -346,7 +375,7 @@ export function buildCommentBody(reportText, marker = MARKER) {
     block.runLevel.some((line) => TRUST_BASE_LINE.test(line)) ? '<details open>' : '<details>',
     '<summary>Full report</summary>',
     '',
-    fenceReport(truncateReport(reportText, room)),
+    fenceReport(truncateReport(shown, room)),
     '',
     '</details>',
     '',

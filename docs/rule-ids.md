@@ -211,10 +211,18 @@ None of these counts toward the exit code.
 
 ### conductor/manifests-not-handed
 
-- **Means:** the repository tracks dependency files the vulnerabilities
-  gate was not handed: for example `pyproject.toml`, `go.sum`,
-  `Podfile.lock`, a `Dockerfile` or a workflow file, or a `package.json`
-  with no JavaScript lockfile above it. At most 12 are listed.
+- **Means:** the repository tracks files the vulnerabilities gate was not
+  handed, so its verdict does not cover them. osv-scanner is handed
+  lockfiles only, and the note names each file under what kind of file it
+  is: manifests, whose dependencies it sees only through a lockfile
+  (`pyproject.toml`, `mix.exs`, a `package.json` with no JavaScript
+  lockfile above it); lockfiles in a format it cannot read (`go.sum`,
+  `Podfile.lock`, `deno.lock`, `Gopkg.lock`); requirements files that
+  failed the pin check; container files, which can name base images (a
+  `Dockerfile`, a compose file); and workflow files, which can pin actions.
+  Not a scanning failure: nothing in the run was set to scan these. At most
+  12 files are listed. For example:
+  `Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: workflow files, which can pin actions (.github/workflows/gates.yml).`
 - **Raised when:** a vulnerabilities gate run that was handed at least one
   lockfile. A gate run note: it prints in the text report under the gate
   and is not in the SARIF log. With no lockfile handed, the same list is
