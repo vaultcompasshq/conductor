@@ -222,7 +222,7 @@ Node 22.23.4 and git 2.39.5. Anything else is marked as not verified.
 
 **Node 22 or later.** `package.json` declares `"node": ">=22"` in
 `engines`. Of the gate versions the Action pins by default, dep-guard 0.22.1
-declares `>=22` and vault-guard 1.15.0 `>=22.0.0`; intent-guard 1.11.0
+declares `>=22` and vault-guard 1.15.2 `>=22.0.0`; intent-guard 1.11.0
 declares no `engines`. This repository's CI runs on Node 22.x, its release
 job and the recipes in this README pin 22.23.4. Under the Action the floor
 is also npm's: `action.yml` refuses an npm older than 10.5.2, which rules
@@ -466,7 +466,7 @@ required.
    conductor 1.2.1
    verdict-token: blocked (1)
    gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
-   gate secrets (vault-guard 1.15.0): ran, exit 1, 1 blocking
+   gate secrets (vault-guard 1.15.2): ran, exit 1, 1 blocking
    gate intent (intent-guard): skipped (deferred to stage ci)
    findings: 1 (1 blocking):
    finding: BLOCKING vault-guard vault-guard/anthropic jest.config.mjs:14: Possible secret of type 'anthropic'
@@ -477,7 +477,7 @@ required.
      threshold medium   suppressed 0   ignored 0
      mode staged   corpusBuiltAt 2026-09-20T06:16:40.340Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
 
-   secrets  vault-guard 1.15.0  exit 1  105ms  via vault-guard on path
+   secrets  vault-guard 1.15.2  exit 1  105ms  via vault-guard on path
      BLOCKING  critical  vault-guard/anthropic  jest.config.mjs:14:12
          Possible secret of type 'anthropic'
      threshold medium   suppressed 0   ignored not reported
@@ -1090,7 +1090,7 @@ above and below say more about each.
 | `working-directory` | `.` | The repository root, when the checkout is not at the workspace root. |
 | `conductor-version` | `1.2.1` | The exact umbrella version to install. Leave it unset. |
 | `dep-guard-version` | `0.22.1` | The exact dep-guard version to install. Leave it unset unless pinning forward. |
-| `vault-guard-version` | `1.15.0` | The exact vault-guard version to install. Same rule. |
+| `vault-guard-version` | `1.15.2` | The exact vault-guard version to install. Same rule. |
 | `intent-guard-version` | `1.11.0` | The exact intent-guard version to install. Same rule. |
 | `pr-comment` | `false` | Exactly `true` posts the text report as a sticky pull request comment. Needs `pull-requests: write`. |
 | `pr-comment-marker` | empty | A distinct marker per invocation when the Action runs more than once on one pull request. |
@@ -1422,7 +1422,7 @@ them, one click away:
 conductor verdict: blocked (1)
 
 gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
-gate secrets (vault-guard 1.15.0): ran, exit 1, 1 blocking
+gate secrets (vault-guard 1.15.2): ran, exit 1, 1 blocking
 gate vulnerabilities (osv-scanner version unknown): did not run (binary-missing)
 
 findings: 14 (12 blocking), the first 10:

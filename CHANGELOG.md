@@ -17,6 +17,30 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 ### Changed
 
 - `conductor init --hook` now applies the owner and mode rule it already applied to the command directory to the node, the conductor entry point and the checkout's `node_modules/.bin` before it records them (issue 255): the resolved path and every directory above it must be owned by the user or root, the path itself must not be writable by everyone, a directory above it may be writable by everyone only with the sticky bit, and group write is accepted only on macOS for gid 0 (wheel) or gid 80 (admin) and on Linux for the user's private group as getent proves it (issue 247). That is the check the hook makes again at every commit (issue 242) plus group write, which the hook does not test, so a path init records is one the hook accepts at the next commit, all else equal, and a path the hook would refuse is no longer recorded. Before, those three paths were recorded with no owner or mode check, so a prefix owned by the user or root and writable by a shared group (a root:staff 2775 directory) passed at init and at every commit. A node or an entry that fails records no runtime (`hookRuntime.recorded: false`), and the reason, printed and in `--json`, names the path, the nearest directory on the way that failed (or the path itself), why, and what to do: `chmod go-w` on it and a re-run when the user owns it, otherwise a node or conductor installed where only the user or root can write. The hook then finds conductor through `node_modules/.bin` and PATH, which is what the hook does at commit with a node or an entry it refuses; init still exits 0. A `node_modules/.bin` that fails is left out alone (`bin: null`), the node and the entry stay recorded, and `--json` carries an optional `hookRuntime.binRefused` (`dir`, `writable`, `cause`: `owner`, `world` or `group`, and `owner`: `you`, `root` or `other`). On a GitHub hosted runner, whose tool cache keeps node under directories mode 0777 without the sticky bit, `conductor init --hook` run by that node now records no runtime and says why, rather than recording a node the hook refuses at every commit. The rule is not applied on Windows, where the hook skips its own check. Group write is still checked once, at init: a group made shared after init is not seen at commit. The hook text changes only in a comment; an unedited hook written by 1.2.1 is recognised and updated in place by re-running `conductor init --hook`, and an existing hook keeps the paths it recorded until then. Not verified: which real installs fail the rule beyond those in the tests and the CI end-to-end job (an npm prefix under umask 0002 on Ubuntu, with the user's private group and with a shared one, and the runner's tool cache).
+- The Action's `vault-guard-version` default and its `TAG_VAULT_GUARD_*`
+  constants move to vault-guard 1.15.2 (from 1.15.0). No exit status, JSON
+  key or config key changes in the gate. What an adopter who takes the
+  default gets:
+  - 1.15.2 is a security fix (vault-guard issue 293): a private key folded
+    narrower than 40 columns whose base64 body happened to spell a
+    placeholder marker such as `fake` or `example` was declined as
+    documentation and not reported. A body that decodes to a complete
+    private-key structure for its PEM label is now reported. So the secrets
+    gate can newly block on such a key, including a real key with a marker
+    written over part of it. It stops blocking nothing. Two misses remain
+    and are not addressed by 1.15.2: an EC key with explicit curve
+    parameters folded under 40 columns, and a body folded under 14 columns
+    with no END footer.
+  - 1.15.1 is wording only: the pre-commit hook no longer suggests
+    `git commit --no-verify` when it blocks a commit, a plain `vault-guard
+    scan` that fails no longer says a commit was blocked, and `vault-guard
+    fix` no longer prints `All files clean!` after a path it could not find.
+  - The baseline format is as in 1.15.0 (`vg-fp-v3` fingerprints,
+    `vg-fd-v2` file digests), so no re-baseline is needed.
+- A pull request that pins `vault-guard-version` to 1.15.0 or 1.15.1 is now
+  refused by the backward-pin rule on a pull-request run; remove the input
+  or raise it to 1.15.2 or later. The `TRUST_BASE_MIN_VERSION` floor for
+  vault-guard stays 1.9.1.
 
 ## [1.2.1] - 2026-12-14
 
