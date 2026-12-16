@@ -270,11 +270,12 @@ Action on a macOS or Windows runner is not verified.
 **Operating systems.**
 
 - **Linux:** this repository's CI runs on GitHub's `ubuntu-latest`.
-- **macOS:** the CLI and the hook were run on macOS for this page. The
-  hook's handling of a group-writable directory on the way to a path init
-  records (the command directory, the node, the conductor entry point and
-  the install) has a macOS rule (group wheel or admin) and a Linux rule
-  (your private group); see the
+- **macOS:** the CLI and the hook were run on macOS for this page.
+  `conductor init --hook` decides, once, whether a group-writable directory
+  on the way to a path it records (the command directory, the node, the
+  conductor entry point and the install) is acceptable, with a macOS rule
+  (group wheel or admin) and a Linux rule (your private group); the hook
+  itself does not test group write at commit. See the
   [adopter runbook](docs/adopter-runbook.md).
 - **Windows: not verified.** The pre-commit hook is a POSIX `sh` script
   (`#!/bin/sh`), the Action's steps are `bash`, and nothing in this
@@ -463,7 +464,7 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 1.2.1
+   conductor 1.2.2
    verdict-token: blocked (1)
    gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
    gate secrets (vault-guard 1.15.2): ran, exit 1, 1 blocking
@@ -1088,7 +1089,7 @@ above and below say more about each.
 | `spec` | empty | An explicit spec for the intent gate, outranking a `Spec:` line and the branch-name convention. |
 | `output` | `conductor.sarif` | Where to write the SARIF log, relative to `working-directory`. |
 | `working-directory` | `.` | The repository root, when the checkout is not at the workspace root. |
-| `conductor-version` | `1.2.1` | The exact umbrella version to install. Leave it unset. |
+| `conductor-version` | `1.2.2` | The exact umbrella version to install. Leave it unset. |
 | `dep-guard-version` | `0.22.1` | The exact dep-guard version to install. Leave it unset unless pinning forward. |
 | `vault-guard-version` | `1.15.2` | The exact vault-guard version to install. Same rule. |
 | `intent-guard-version` | `1.11.0` | The exact intent-guard version to install. Same rule. |
@@ -1453,7 +1454,14 @@ base was refused and no gate ran at all, the report under the gate rows
 shrinks to the version, the verdict, and the refusal reason (with its
 remedy, when one applies) and starts open, so a refused run
 does not get a full sticky comment whose only content is "refused, nothing
-checked" on every push.
+checked" on every push. The collapsed report is the text report file with
+one line left out: the `control-changes: count at report line A; ...`
+pointer that ends the head block on a trust-base run, which tells the
+gates step where to read and is not for a reviewer (since 1.2.2, issue
+264). The text report file itself still carries it. A finding line in the
+comment, the job summary and the job log shows a backtick in the gate's
+text as a plain apostrophe (since 1.2.2, issue 262); the gate's own
+section of the report keeps the gate's text as it was.
 
 **It is a no-op on a pull request from a fork.** The default `GITHUB_TOKEN`
 there is read-only regardless of the `pull-requests: write` permission you

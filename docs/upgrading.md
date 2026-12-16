@@ -47,6 +47,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
+| v1.2.2 | package | 1.2.2 | vault-guard 1.15.2 (from 1.15.0); dep-guard 0.22.1 and intent-guard 1.11.0 unchanged. What to do: [Upgrading to v1.2.2](#upgrading-to-v122) |
 | v1.2.1 | package | 1.2.1 | none (gate defaults unchanged: dep-guard 0.22.1, vault-guard 1.15.0, intent-guard 1.11.0) |
 | v1.2.0 | package | 1.2.0 | none (gate defaults unchanged: dep-guard 0.22.1, vault-guard 1.15.0, intent-guard 1.11.0) |
 | v1.1.0 | package | 1.1.0 | none (gate defaults unchanged: dep-guard 0.22.1, vault-guard 1.15.0, intent-guard 1.11.0) |
@@ -75,6 +76,48 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.5.1 | action-only | 0.5.0 | dep-guard 0.8.0 (from 0.7.0), intent-guard 1.6.0 (from 1.5.2) |
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
+
+## Upgrading to v1.2.2
+
+Three things can need action. CHANGELOG.md, section 1.2.2, has the detail.
+
+- **The vault-guard pin.** The default moves to vault-guard 1.15.2, a
+  security fix that can newly block a folded private key whose body spelled
+  a placeholder marker; it stops blocking nothing, and the baseline format
+  is unchanged, so no re-baseline is needed. On a pull request a
+  `vault-guard-version` of 1.15.0 or 1.15.1, or a `conductor-version` of
+  1.2.1 or lower, is refused by the backward-pin rule: remove the input, or
+  raise it to at least the default, in the same pull request that moves the
+  action ref.
+- **The pre-commit hook.** Re-run `conductor init --hook` from the main
+  checkout of each repository that has one, to get the hook and the init
+  rule of this release. An unedited hook written by 1.0.0, 1.1.0, 1.2.0 or
+  1.2.1 is recognised and updated in place; a hook somebody edited is
+  refused, as before. Until you re-run it, an existing 1.2.1 hook keeps
+  working as it did: it uses the paths it recorded, which init never
+  checked for group write, and still accepts a directory it puts on PATH
+  that is writable by everyone with the sticky bit. After
+  the re-run, a node sitting directly in a shared sticky directory such as
+  `/tmp`, or a node, entry or install under a directory owned by another
+  account or writable by a shared group, is not recorded: init says which
+  directory and why (with `chmod go-w <dir>` when you own it), exits 0, and
+  the hook looks conductor up in `node_modules/.bin` and on PATH. If neither
+  has it, a commit is blocked with exit 1, and an enforced gate it cannot
+  find is reported `binary-missing` (exit 2), so put conductor and the
+  gates on the PATH of the shell that commits, or make them
+  devDependencies.
+  `conductor init --json` can now carry `hookRuntime.binRefused` or
+  `hookRuntime.binUnreadable`. See the
+  [adopter runbook](adopter-runbook.md).
+- **Text you may parse.** A backtick in a `finding: BLOCKING` line (the text
+  report's head block, the job log, the step summary, the pull request
+  comment) prints as `'`, not `\u0060`. The `conductor/manifests-not-handed`
+  note, and the list at the end of `conductor/nothing-to-scan`, have new
+  wording that names each file under its kind. The pull request comment no
+  longer shows the `control-changes:` pointer line; the text report file
+  still has it. Rule ids, exit codes and the verdict token are unchanged;
+  in the SARIF log only the message of the `conductor/nothing-to-scan`
+  notification changes.
 
 ## Upgrading to v1.0.0: vault-guard baselines
 
