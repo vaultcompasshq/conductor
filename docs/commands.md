@@ -676,7 +676,14 @@ gate, `gate <role> (<product> <version>): ran, exit N, M blocking` or `did
 not run (<reason>)` or `skipped (<why>)` or `disabled (enabled: false)`,
 then `findings: T (B blocking)` and under it the first ten findings that
 block, by name, each starting `finding: BLOCKING `, then `and N more
-blocking` (when none blocks the count line stands alone). The Action
+blocking` (when none blocks the count line stands alone). Each field of a
+`finding: BLOCKING` line (product, rule, place, message) is one line of
+printable ASCII, capped in length with a `...` marker: a backtick prints
+as a plain apostrophe (since 1.2.2, issue 262; before, as the six
+characters ```), an angle bracket, an ampersand and every character
+outside printable ASCII as a `\uXXXX` escape, and `::` and `##[` are
+broken up with a space. The gate's own section of the report keeps the
+gate's text. The Action
 copies those lines to the job summary and the pull request comment leads
 with them. On a run that read its rules from a trust base the head block
 ends with one more line,
