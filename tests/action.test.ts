@@ -3756,7 +3756,15 @@ describe('action.yml: the verdict token from the gates step', () => {
     expect(lines[10]).not.toMatch(/[`<>]/);
     expect(run.summary).not.toContain('::error::');
     expect(run.summary).not.toContain('##[');
-    expect(run.summary).not.toContain('ran, exit 0');
+    // The forged gate line and token are never a line of their own. Their
+    // words may survive INSIDE the one finding line, escaped and on one line
+    // with it, depending only on how much of the field the cap lets through
+    // (issue 262: a backtick now costs one character of it, not six).
+    expect(lines.filter((line) => line.includes('ran, exit 0'))).toEqual(
+      lines[10]?.includes('ran, exit 0') ? [lines[10]] : []
+    );
+    expect(lines.filter((line) => /^gate /.test(line))).toEqual(['gate secrets (vault-guard 1.13.3): ran, exit 1, 1 blocking']);
+    expect(lines.filter((line) => /verdict-token/.test(line) && !line.startsWith('finding: BLOCKING '))).toEqual([]);
     expect(run.summary.match(/```/g)).toHaveLength(4);
     expect(run.stdout.split(/\r\n|\r|\n/).filter((line) => line.startsWith('::'))).toHaveLength(0);
   });

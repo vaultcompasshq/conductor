@@ -209,8 +209,8 @@ describe('coverage wording (test 5)', () => {
     expect(out.diagnostics[2]!.message).toBe(
       'osv-scanner had nothing it could scan: 2 requirements file(s) not pinned (requirements.txt, ' +
         'web/requirements-dev.txt). The verdict is clean because there was nothing to read, not because ' +
-        'a scan found nothing. Tracked dependency files not handed to osv-scanner: requirements.txt, ' +
-        'web/requirements-dev.txt.'
+        'a scan found nothing. Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: ' +
+        'requirements files that failed the pin check (requirements.txt, web/requirements-dev.txt).'
     );
   });
 
@@ -296,16 +296,16 @@ describe('a package.json no handed lockfile could have resolved', () => {
         'services/b/package.json': '{}\n',
       })
     );
-    expect(note).toContain('Tracked dependency files not handed to osv-scanner: services/b/package.json.');
+    expect(note).toContain('Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: manifests, whose dependencies it sees only through a lockfile (services/b/package.json).');
     expect(note).not.toContain('services/a/package.json');
   });
 
   it('names it when the only thing handed belongs to another ecosystem', () => {
     const note = noted(repoWith({ 'requirements.txt': PINNED, 'frontend/package.json': '{}\n' }));
-    expect(note).toContain('Tracked dependency files not handed to osv-scanner: frontend/package.json.');
+    expect(note).toContain('Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: manifests, whose dependencies it sees only through a lockfile (frontend/package.json).');
 
     const beside = noted(repoWith({ 'poetry.lock': '# empty\n', 'package.json': '{}\n' }));
-    expect(beside).toContain('Tracked dependency files not handed to osv-scanner: package.json.');
+    expect(beside).toContain('Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: manifests, whose dependencies it sees only through a lockfile (package.json).');
   });
 
   it('stays quiet about a workspace member under a root lockfile', () => {

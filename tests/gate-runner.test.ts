@@ -1297,8 +1297,11 @@ describe('external gate exit semantics', () => {
     const note = out.diagnostics.find((d) => d.code === 'conductor/nothing-to-scan');
     expect(note?.message).not.toMatch(/no tracked lockfile; treated as clean/);
     expect(note?.message).toMatch(/read no lockfile/);
-    expect(note?.message).toMatch(
-      /Tracked dependency files not handed to osv-scanner: \.github\/workflows\/ci\.yml, Dockerfile, go\.sum, pyproject\.toml, svc\/Dockerfile\.prod\./
+    expect(note?.message).toContain(
+      'Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: ' +
+        'manifests, whose dependencies it sees only through a lockfile (pyproject.toml); lockfiles in a format it cannot read (go.sum); ' +
+        'container files, which can name base images (Dockerfile, svc/Dockerfile.prod); ' +
+        'workflow files, which can pin actions (.github/workflows/ci.yml).'
     );
     expect(note?.message).not.toMatch(/no gate read/);
     expect(note?.message).not.toMatch(/node_modules|vendor|testdata/);
@@ -1347,8 +1350,9 @@ describe('external gate exit semantics', () => {
     stubGate(bin, 'osv-scanner', { versionLine: 'osv-scanner version: 2.4.0', exit: 1, stdout: '' });
     const out = runGate(osv(), { repoRoot: repo, staged: false, pathValue: bin, tempRoot: tempDir() });
     const note = out.diagnostics.find((d) => d.code === 'conductor/nothing-to-scan');
-    expect(note?.message).toMatch(
-      /Tracked dependency files not handed to osv-scanner: app\/pubspec\.yaml, deno\.lock, ios\/Podfile\.lock, mix\.exs\./
+    expect(note?.message).toContain(
+      'Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: ' +
+        'manifests, whose dependencies it sees only through a lockfile (app/pubspec.yaml, mix.exs); lockfiles in a format it cannot read (deno.lock, ios/Podfile.lock).'
     );
   });
 
@@ -1360,7 +1364,7 @@ describe('external gate exit semantics', () => {
     const out = runGate(osv(), { repoRoot: repo, staged: false, pathValue: bin, tempRoot: tempDir() });
     expect(out.argv).not.toContain('Gopkg.lock');
     const note = out.diagnostics.find((d) => d.code === 'conductor/nothing-to-scan');
-    expect(note?.message).toContain('Tracked dependency files not handed to osv-scanner: Gopkg.lock.');
+    expect(note?.message).toContain('Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: lockfiles in a format it cannot read (Gopkg.lock).');
   });
 
   it('names unread manifests even when other lockfiles were handed over, as a note (review of 1b.2, item 5)', () => {
@@ -1388,7 +1392,7 @@ describe('external gate exit semantics', () => {
       const note = out.run.diagnostics.find((d) => d.code === 'conductor/manifests-not-handed');
       expect([exit, note?.message]).toEqual([
         exit,
-        'Tracked dependency files not handed to osv-scanner: deno.lock, ios/Podfile.lock.',
+        'Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: lockfiles in a format it cannot read (deno.lock, ios/Podfile.lock).',
       ]);
       // A note, never a gate diagnostic: it does not by itself push a clean
       // run off the one-line summary.
@@ -1404,7 +1408,7 @@ describe('external gate exit semantics', () => {
     const out = runGate(osv(), { repoRoot: repo, staged: false, pathValue: bin, tempRoot: tempDir() });
     const note = out.diagnostics.find((d) => d.code === 'conductor/nothing-to-scan');
     expect(note?.message).toMatch(/read no lockfile/);
-    expect(note?.message).not.toMatch(/Tracked dependency files/);
+    expect(note?.message).not.toMatch(/Tracked files not handed/);
   });
 
   it('is could-not-run when the tracked lockfiles cannot be listed', () => {
@@ -2122,7 +2126,7 @@ describe('the preview under the proposed rules, one gate at a time', () => {
 describe('the note on tracked dependency files not handed to osv-scanner', () => {
   const osv = () => gate({ role: 'vulnerabilities', product: 'osv-scanner', stage: 'ci' });
 
-  it('names package.json and a workflow when the repository has no lockfile, calls neither a manifest, and stays clean', () => {
+  it('names package.json as a manifest and a workflow as a workflow file when the repository has no lockfile, and stays clean', () => {
     const repo = tempGitRepo();
     commitFiles(repo, { 'package.json': '{"dependencies":{"x":"1.0.0"}}\n', '.github/workflows/ci.yml': 'on: push\n' }, 'no lockfile');
     const bin = tempDir();
@@ -2132,8 +2136,12 @@ describe('the note on tracked dependency files not handed to osv-scanner', () =>
     expect(out.exitCode).toBe(0);
     expect(out.findings).toEqual([]);
     const note = out.diagnostics.find((d) => d.code === 'conductor/nothing-to-scan')?.message;
-    expect(note).toContain('Tracked dependency files not handed to osv-scanner: .github/workflows/ci.yml, package.json.');
-    expect(note).not.toMatch(/manifests/);
+    expect(note).toContain(
+      'Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: manifests, whose dependencies it sees only through a lockfile (package.json); workflow files, which can pin actions (.github/workflows/ci.yml).'
+    );
+    // A workflow is never called a manifest or a dependency file.
+    expect(note).not.toMatch(/manifests[^;]*ci\.yml/);
+    expect(note).not.toMatch(/dependency files/);
   });
 
   it('does not name a package.json beside a lockfile the gate was handed', () => {

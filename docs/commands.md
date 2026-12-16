@@ -523,8 +523,9 @@ requirements file that is pinned on the base stays scanned even when the
 pull request adds an unpinned line to it. When the repository tracks none
 of these, osv-scanner is not spawned at all and the gate is reported clean
 with a `conductor/nothing-to-scan` note, so a docs-only repository is not
-red on every pull request. The note says that nothing was scanned and names
-the tracked dependency files that were not handed to osv-scanner (a
+red on every pull request. The note says that nothing was scanned and names,
+each under its kind of file, the tracked files that were not handed to
+osv-scanner, which is handed lockfiles only (a
 `pyproject.toml`, a `go.sum`, a `Dockerfile`, a workflow, a `package.json` with
 no handed JavaScript lockfile in its directory or an ancestor, or a requirements
 file the pin check left out), so a green gate is not read as a scan of
@@ -653,7 +654,12 @@ ends with one more line,
 `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`,
 which says where in this report the control-change count line, the
 `proposed` lines and the closing verdict sentence are; the Action reads
-those lines by number for the job summary instead of looking for them. On
+those lines by number for the job summary instead of looking for them.
+The pointer is for the Action, not for a reviewer: it stays in the text
+report, which is what the Action reads, the job summary never shows it,
+and the pull request comment leaves that one line out of the full report it
+collapses (since issue 264), so the line numbers it names count lines of
+the report file, not of the comment. On
 a blocked run (exit 1, or exit 1 that `--advisory` turned into 0) the head
 block then ends with one line per gate that blocked,
 `next-step: <role> (<product>) blocked. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.

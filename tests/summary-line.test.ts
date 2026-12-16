@@ -628,6 +628,44 @@ describe('the comment poster reads the head block the renderer writes', () => {
     expect(findingSummaryLines(runs[0] as RunResult).at(-1)).toBe('and 3 more blocking');
     expect(findingSummaryLines(runs[4] as RunResult)).toEqual(['findings: 2 (0 blocking)']);
   });
+
+  // Issue 262, end to end: the advisory titles of the public demo, through the
+  // renderer, the job log and the comment poster's lead. A backtick reads as
+  // an apostrophe in every one-line form, and the full report keeps the gate's
+  // own text exactly as it was.
+  it('prints an advisory title quoting code with apostrophes in the job log and the comment lead', async () => {
+    const title = 'Lodash has Prototype Pollution Vulnerability in `_.unset`, `_.omit`, and `_.pullAt` functions';
+    const expected =
+      "finding: BLOCKING osv-scanner osv-scanner/GHSA-xxjr-mmjv-4gpg lodash@4.17.20 (pnpm-lock.yaml) fix 4.17.23: " +
+      "Lodash has Prototype Pollution Vulnerability in '_.unset', '_.omit', and '_.pullAt' functions";
+    const run = result(
+      [
+        outcome({
+          role: 'vulnerabilities',
+          product: 'osv-scanner',
+          exitCode: 1,
+          findings: [
+            finding({
+              product: 'osv-scanner',
+              ruleId: 'osv-scanner/GHSA-xxjr-mmjv-4gpg',
+              message: title,
+              subject: { kind: 'package', name: 'lodash', manifest: 'pnpm-lock.yaml' },
+              details: { version: '4.17.20', fixedVersion: '4.17.23' },
+            }),
+          ],
+        }),
+      ],
+      1
+    );
+    expect(findingSummaryLines(run)).toEqual(['findings: 1 (1 blocking):', expected]);
+    expect(findingLogLines(run)).toEqual(['conductor: findings: 1 (1 blocking):', `conductor: ${expected}`]);
+    const text = renderText(run, { version: '9.9.9', verbose: true });
+    const { headBlock } = await load();
+    expect(headBlock(text)?.findings).toEqual(['findings: 1 (1 blocking):', expected]);
+    expect(text).not.toContain('\\u0060');
+    // The gate's section still carries the title as the gate wrote it.
+    expect(text).toContain(`      ${title}`);
+  });
 });
 
 describe('a refused trust base (issue 105, and the two wording defects)', () => {
