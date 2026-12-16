@@ -14,6 +14,68 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-16
+
+**A patch release with a security fix to the pre-commit hook and to
+`conductor init --hook` (issue 255), a vault-guard default moved to the
+1.15.2 security fix, and three changes to report text (issues 262, 263 and
+264).** Before, init recorded the node, the conductor entry point and the
+checkout's `node_modules/.bin` with no owner or mode check, so a prefix
+owned by the user or root and writable by a shared group passed at init and
+at every commit, and the hook accepted a directory it puts on PATH that was
+writable by everyone with the sticky bit, where another account could add a
+program named like a gate beside node. Init now applies to those three
+paths the owner and mode rule the command directory already had, and a
+directory the hook puts on PATH (the node's own directory, the recorded
+install, the command directory) is refused, at init and at every commit,
+when it is writable by everyone, sticky bit or not. It adds no flag,
+policy-file key, Action input, rule id or notification, and no exit code
+changes meaning; the new output is two optional fields in `conductor init
+--json`, `hookRuntime.binRefused` and `hookRuntime.binUnreadable`, which
+are not part of the surface the stability policy lists, so it is a patch.
+One gate default moves: vault-guard 1.15.2 (from 1.15.0); dep-guard 0.22.1
+and intent-guard 1.11.0 stay, and the `conductor-version` default and its
+tag constant move to 1.2.2.
+
+Behaviour changes, stated plainly:
+
+- If your node sits directly in a shared sticky directory such as `/tmp`,
+  a hook written by this release does not use it: it says so on stderr and
+  looks conductor up on PATH, and blocks the commit with exit 1 when there
+  is none; `conductor init --hook` does not record it either. A node, entry
+  or install that is, or sits under, a directory owned by another account,
+  writable by everyone without the sticky bit, or writable by a group other
+  than your private group (Linux) or wheel or admin (macOS), is no longer
+  recorded: init records no runtime (or, for the install, leaves
+  `bin` null), says which directory and why, and still exits 0. On a GitHub
+  hosted runner, init run by the tool-cache node records no runtime.
+- A pull request that pins `vault-guard-version` to 1.15.0 or 1.15.1 is now
+  refused by the backward-pin rule; remove the input or raise it to 1.15.2.
+  A pull request that pins `conductor-version` to 1.2.1 is refused the same
+  way. vault-guard 1.15.2 can newly block a folded private key whose body
+  spelled a placeholder marker; it stops blocking nothing.
+- Text adopters may parse: a backtick in a `finding: BLOCKING` line (text
+  report head block, job log, step summary, comment) prints as `'` instead
+  of `\u0060` (issue 262); the `conductor/manifests-not-handed` note and
+  the list at the end of `conductor/nothing-to-scan` name each file under
+  its kind, with new wording (issue 263); and the pull request comment
+  leaves the `control-changes:` pointer line out of the report it
+  collapses, while the text report file keeps it (issue 264).
+
+On upgrade: to get the hook change, re-run `conductor init --hook` from the
+main checkout of each repository that has one. An unedited hook written by
+1.0.0, 1.1.0, 1.2.0 or 1.2.1 is updated in place, and a hook somebody
+edited is still refused. Until then an existing hook keeps the paths it
+recorded and its own per-commit check: a 1.2.1 hook still accepts a sticky
+directory writable by everyone on PATH, and the paths an earlier init
+recorded were never judged for group write. Leave
+the four `*-version` inputs unset, or raise an explicit pin to at least the
+defaults. docs/upgrading.md has the table row. Also merged, and not part of
+the published package: semver moved past GHSA-rfgr-cjwv-66j6 in the
+lockfile (development only), the CodeQL action in this repository's own
+workflow moved to 4.39.6, and the README and runbook `uses:` pins moved to
+v1.2.1.
+
 ### Changed
 
 - `conductor init --hook` now applies the owner and mode rule it already applied to the command directory to the node, the conductor entry point and the checkout's `node_modules/.bin` before it records them (issue 255): the resolved path and every directory above it must be owned by the user or root; the path itself, and the node's own directory, which the hook puts on PATH, must not be writable by everyone, sticky bit or not; a directory above those may be writable by everyone only with the sticky bit; and group write is accepted only on macOS for gid 0 (wheel) or gid 80 (admin) and on Linux for the user's private group as getent proves it (issue 247). That is the check the hook makes again at every commit (issue 242) plus group write, which the hook does not test, so a path init records is one the hook accepts at the next commit, all else equal, and a path the hook would refuse is no longer recorded. Before, those three paths were recorded with no owner or mode check, so a prefix owned by the user or root and writable by a shared group (a root:staff 2775 directory) passed at init and at every commit. A node or an entry that fails records no runtime (`hookRuntime.recorded: false`), and the reason, printed and in `--json`, names the path, the nearest directory on the way that failed (or the path itself), why, and what to do: `chmod go-w` on it and a re-run when the user owns it, with the caveat that a second run may name another directory and that a directory shared on purpose should not be changed, otherwise a node or conductor installed where only the user or root can write. A path whose owner and mode cannot be read is not recorded either, and the reason says so. The hook then finds conductor through `node_modules/.bin` and PATH, which is what the hook does at commit with a node or an entry it refuses; init still exits 0. A `node_modules/.bin` that fails is left out alone (`bin: null`), the node and the entry stay recorded, and `--json` carries an optional `hookRuntime.binRefused` (`dir`, `writable`, `cause`: `owner`, `world` or `group`, and `owner`: `you`, `root` or `other`), or `hookRuntime.binUnreadable` when its owner and mode could not be read; both are printed. On a GitHub hosted runner, whose tool cache keeps node under directories mode 0777 without the sticky bit, `conductor init --hook` run by that node now records no runtime and says why, rather than recording a node the hook refuses at every commit. The rule is not applied on Windows, where the hook skips its own check. Group write is still checked once, at init: a group made shared after init is not seen at commit.
@@ -42,6 +104,16 @@ likely to be a version bump someone forgot to commit than a deliberate one.
   refused by the backward-pin rule on a pull-request run; remove the input
   or raise it to 1.15.2 or later. The `TRUST_BASE_MIN_VERSION` floor for
   vault-guard stays 1.9.1.
+- Documentation only: the README's "What the comment looks like" says the
+  comment leaves out the `control-changes:` pointer line and that a finding
+  line shows a backtick as an apostrophe; the README's platform list says
+  that group write on a recorded path is judged once by `conductor init
+  --hook`, not by the hook; docs/commands.md says how each field of a
+  `finding: BLOCKING` line is escaped and capped; docs/adopter-runbook.md
+  names 1.2.2 as the release whose hook and init refuse a node in a shared
+  sticky directory, and says a hook written by 1.2.1 or earlier keeps
+  using it until re-run; docs/limits.md says the files osv-scanner is not
+  handed are named by kind.
 
 ### Fixed
 
