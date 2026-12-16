@@ -523,8 +523,9 @@ requirements file that is pinned on the base stays scanned even when the
 pull request adds an unpinned line to it. When the repository tracks none
 of these, osv-scanner is not spawned at all and the gate is reported clean
 with a `conductor/nothing-to-scan` note, so a docs-only repository is not
-red on every pull request. The note says that nothing was scanned and names
-the tracked dependency files that were not handed to osv-scanner (a
+red on every pull request. The note says that nothing was scanned and names,
+each under its kind of file, the tracked files that were not handed to
+osv-scanner, which is handed lockfiles only (a
 `pyproject.toml`, a `go.sum`, a `Dockerfile`, a workflow, a `package.json` with
 no handed JavaScript lockfile in its directory or an ancestor, or a requirements
 file the pin check left out), so a green gate is not read as a scan of

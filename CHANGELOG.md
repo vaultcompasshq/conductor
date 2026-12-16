@@ -56,6 +56,23 @@ likely to be a version bump someone forgot to commit than a deliberate one.
   text. **Changes text adopters may parse:** a `conductor: finding:` job
   log line and a `finding: BLOCKING` line of the text report's head block
   carry `'` where they carried `\u0060`.
+- The `conductor/manifests-not-handed` note, and the same list at the end
+  of a `conductor/nothing-to-scan` note, now say what kind of file each one
+  is and why it was not handed over (issue 263). It called every file a
+  "dependency file", so a workflow read as a dependency file the scan
+  missed. Before:
+  `Tracked dependency files not handed to osv-scanner: .github/workflows/gates.yml, .github/workflows/security.yml.`
+  After:
+  `Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: workflow files, which can pin actions (.github/workflows/gates.yml, .github/workflows/security.yml).`
+  The kinds, in this order: manifests, whose dependencies it sees only
+  through a lockfile; lockfiles in a format it cannot read; requirements
+  files that failed the pin check; container files, which can name base
+  images; workflow files, which can pin actions. The same files are listed
+  as before, at most 12, and the rest counted (now `; and N more`). The
+  note id is unchanged, and it is still a diagnostic that never counts
+  toward the exit code. **Changes text adopters may parse:** the message of
+  both notes, in the text report and in the SARIF notification of
+  `conductor/nothing-to-scan`.
 ## [1.2.1] - 2026-12-14
 
 **A patch release: fixes to the pre-commit hook and to `conductor init

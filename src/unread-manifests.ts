@@ -5,15 +5,20 @@
 // given. A repository whose only manifests are a pyproject.toml, a Dockerfile
 // and a workflow gets a green vulnerabilities gate that looked at none of
 // them, and "treated as clean" on its own reads as a statement about the code.
+//
+// Each file is named under its KIND (issue 263): "dependency files" for the
+// whole list read as a scan that missed dependencies, when a workflow is
+// listed because it can pin actions and a Dockerfile because it can name a
+// base image, and nothing in the run was set to scan either.
 
 import { OSV_LOCKFILE_ECOSYSTEMS } from './products.js';
 
-const EXACT_NAMES = new Set([
+/** Manifests: their dependencies reach the scanner only through a lockfile. */
+const MANIFEST_NAMES = new Set([
   'pyproject.toml',
   'Pipfile',
   'setup.py',
   'go.mod',
-  'go.sum',
   'Cargo.toml',
   'Gemfile',
   'composer.json',
@@ -22,35 +27,58 @@ const EXACT_NAMES = new Set([
   'build.gradle.kts',
   'Package.swift',
   'Podfile',
-  'compose.yml',
-  'compose.yaml',
-  // Added 2026-10-13 (audit finding F3). Podfile.lock and deno.lock are
-  // lockfiles osv-scanner 2.4.0 rejects with --lockfile (exit 127,
-  // measured), so they are never handed over and must be named here; mix.exs
-  // and pubspec.yaml are the manifests beside two lockfiles it does read
-  // (mix.lock, pubspec.lock), named when no lockfile was committed.
-  'Podfile.lock',
-  'deno.lock',
+  // Added 2026-10-13 (audit finding F3): the manifests beside two lockfiles
+  // osv-scanner does read (mix.lock, pubspec.lock), named when no lockfile
+  // was committed.
   'mix.exs',
   'pubspec.yaml',
-  // Added 2026-10-18 (audit finding N8): dep's lockfile, which osv-scanner
-  // 2.4.0 has no extractor for ("could not determine extractor suitable to
-  // this file", measured), so it is never handed over.
-  'Gopkg.lock',
 ]);
+
+/**
+ * Lockfiles osv-scanner cannot read, so they are never handed over. go.sum:
+ * 2.4.0 exits 127 on it and reads go.mod for Go. Podfile.lock and deno.lock:
+ * added 2026-10-13 (audit finding F3), rejected with --lockfile (exit 127,
+ * measured). Gopkg.lock: added 2026-10-18 (audit finding N8), dep's
+ * lockfile, which 2.4.0 has no extractor for ("could not determine extractor
+ * suitable to this file", measured).
+ */
+const UNREADABLE_LOCKFILES = new Set(['go.sum', 'Podfile.lock', 'deno.lock', 'Gopkg.lock']);
+
+const CONTAINER_NAMES = new Set(['compose.yml', 'compose.yaml']);
 
 const MAX_LISTED = 12;
 const SKIPPED_DIRS = new Set(['node_modules', 'vendor', 'testdata']);
 
-function isManifest(file: string): boolean {
+/** The kinds, in the order the note names them, each with its own words. */
+const KINDS = [
+  { id: 'manifest', words: 'manifests, whose dependencies it sees only through a lockfile' },
+  { id: 'lockfile', words: 'lockfiles in a format it cannot read' },
+  { id: 'requirements', words: 'requirements files that failed the pin check' },
+  { id: 'container', words: 'container files, which can name base images' },
+  { id: 'workflow', words: 'workflow files, which can pin actions' },
+] as const;
+
+type Kind = (typeof KINDS)[number]['id'];
+
+/** The kind of a tracked file this note names, or null for any other file. */
+function kindOf(file: string): Kind | null {
   const base = file.slice(file.lastIndexOf('/') + 1);
-  return (
-    EXACT_NAMES.has(base) ||
-    /^requirements.*\.txt$/.test(base) ||
-    /^Dockerfile(\..+)?$/.test(base) ||
-    /^docker-compose.*\.ya?ml$/.test(base) ||
-    (file.startsWith('.github/workflows/') && /\.ya?ml$/.test(base))
-  );
+  if (file.startsWith('.github/workflows/') && /\.ya?ml$/.test(base)) {
+    return 'workflow';
+  }
+  if (CONTAINER_NAMES.has(base) || /^Dockerfile(\..+)?$/.test(base) || /^docker-compose.*\.ya?ml$/.test(base)) {
+    return 'container';
+  }
+  if (/^requirements.*\.txt$/.test(base)) {
+    return 'requirements';
+  }
+  if (UNREADABLE_LOCKFILES.has(base)) {
+    return 'lockfile';
+  }
+  if (MANIFEST_NAMES.has(base)) {
+    return 'manifest';
+  }
+  return null;
 }
 
 /**
@@ -76,8 +104,10 @@ function isUnresolvedPackageJson(file: string, handed: ReadonlySet<string>): boo
 }
 
 /**
- * Tracked dependency files that were not handed to `product`, sorted, as
- * one sentence fragment, or null when there are none.
+ * The tracked files that were not handed to `product`, each under its kind
+ * and why it was not handed over, as one sentence, or null when there are
+ * none. Kinds come in a fixed order and files are sorted within a kind; at
+ * most MAX_LISTED files are named across all kinds, and the rest counted.
  *
  * `handed` are the repository-relative paths the gate was actually handed,
  * so a file it does read is never listed. By path rather than by base name,
@@ -87,21 +117,41 @@ function isUnresolvedPackageJson(file: string, handed: ReadonlySet<string>): boo
  * and a pinned requirements file are handed, so they leave this list.
  * Vendored and testdata directories are skipped like node_modules: they are
  * not this repository's own manifests.
+ *
+ * A diagnostic only: conductor/manifests-not-handed, or the tail of
+ * conductor/nothing-to-scan. Neither counts toward the exit code.
  */
 export function unreadManifestsNote(
   tracked: readonly string[],
   handed: ReadonlySet<string>,
   product: string
 ): string | null {
-  const unread = tracked
-    .filter((file) => !file.split('/').some((segment) => SKIPPED_DIRS.has(segment)))
-    .filter((file) => !handed.has(file))
-    .filter((file) => isManifest(file) || isUnresolvedPackageJson(file, handed))
-    .sort();
-  if (unread.length === 0) {
+  const byKind = new Map<Kind, string[]>();
+  for (const file of tracked) {
+    if (file.split('/').some((segment) => SKIPPED_DIRS.has(segment)) || handed.has(file)) {
+      continue;
+    }
+    const kind = kindOf(file) ?? (isUnresolvedPackageJson(file, handed) ? 'manifest' : null);
+    if (kind !== null) {
+      byKind.set(kind, [...(byKind.get(kind) ?? []), file]);
+    }
+  }
+  const total = [...byKind.values()].reduce((sum, files) => sum + files.length, 0);
+  if (total === 0) {
     return null;
   }
-  const listed = unread.slice(0, MAX_LISTED).join(', ');
-  const more = unread.length > MAX_LISTED ? `, and ${unread.length - MAX_LISTED} more` : '';
-  return `Tracked dependency files not handed to ${product}: ${listed}${more}.`;
+  let room = MAX_LISTED;
+  const groups: string[] = [];
+  for (const { id, words } of KINDS) {
+    const files = (byKind.get(id) ?? []).sort().slice(0, room);
+    if (files.length > 0) {
+      groups.push(`${words} (${files.join(', ')})`);
+      room -= files.length;
+    }
+  }
+  const more = total > MAX_LISTED ? `; and ${total - MAX_LISTED} more` : '';
+  return (
+    `Tracked files not handed to ${product}, which is handed lockfiles only, so its verdict does not cover them: ` +
+    `${groups.join('; ')}${more}.`
+  );
 }

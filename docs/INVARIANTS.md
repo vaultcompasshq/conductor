@@ -6095,7 +6095,17 @@ review, as a `conductor/manifests-not-handed` run note when other lockfiles
 were (a note, so it never by itself pushes a clean run off the one-line
 summary; pinned by "names unread manifests even when other lockfiles were
 handed over, as a note (review of 1b.2, item 5)" in
-tests/gate-runner.test.ts). Pinned
+tests/gate-runner.test.ts). Since issue 263 the note names each file under
+its kind and why it was not handed over (src/unread-manifests.ts#unreadManifestsNote):
+manifests, lockfiles in a format osv-scanner cannot read, requirements files
+that failed the pin check, container files and workflow files, under a lead
+that says osv-scanner is handed lockfiles only, so a workflow no longer
+reads as a dependency file the scan missed. The wording is all that
+changed: the same files are listed, the note keeps its id, and it is still
+a diagnostic, never a finding and never counted toward the exit code.
+Pinned by tests/unread-manifests.test.ts ("names workflow files as workflow files, which can pin actions (the public demo, issue 263)",
+"groups each kind under its own words, in a fixed order, sorted within a kind").
+Pinned
 by "hands over mix.lock and the other formats osv-scanner reads, and gradle
 metadata only under gradle/ (audit F3)" in tests/gate-runner.test.ts. pip
 requirements files (requirements.txt, requirements-dev.txt and its `_` and
