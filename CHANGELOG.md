@@ -41,6 +41,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
   or raise it to 1.15.2 or later. The `TRUST_BASE_MIN_VERSION` floor for
   vault-guard stays 1.9.1.
 
+### Security
+
+- Development-only dependency update: semver moves to 6.3.2 and 7.8.6 in the lockfile (GHSA-rfgr-cjwv-66j6, moderate). It is not a runtime dependency of the published package.
+
 ## [1.2.1] - 2026-12-14
 
 **A patch release: fixes to the pre-commit hook and to `conductor init
