@@ -7191,6 +7191,21 @@ this change and the renderer as it is now, ten of the tests above fail; with
 the step as it is now and the `oneLine` pass and the package-name escape
 taken out of the renderer, all three audit-shape tests fail.
 
+THE POINTER IS FOR THE ACTION, NOT FOR A REVIEWER (issue 264). It stays in
+the text report, at the one place the gates step reads it, and nothing about
+how the step reads it changed. The step summary never copies it: the step
+writes its own `control changes:` block from the lines it names. The comment
+poster leaves out of the report it collapses the one line its head-block
+reading passed over as the pointer (scripts/lib/pr-comment.mjs#buildCommentBody),
+by position, and nothing else: a line of the same shape below the head block
+is shown as written, and a pointer that is not the closed shape whole ends
+the head block and stays. The line numbers on the pointer count lines of the
+report file, which is unchanged, so the comment does not need them. Pinned by
+scripts/tests/pr-comment.test.mjs ("leaves the pointer line out of the collapsed report, and changes nothing else",
+"leaves out only the pointer line the head block names, never a line of that shape elsewhere")
+and, end to end through the gates step, by
+tests/control-changes-end-to-end.test.ts ("shows 2 control changes and both proposed lines in the step summary and the comment (%s)").
+
 RULE ONE, A CLOSED SHAPE: the run-level lines and the per-gate lines. A
 per-gate line (src/output-text.ts#gateSummaryLine, and
 src/output-text.ts#gateSummaryLines for a gate that was never spawned or is

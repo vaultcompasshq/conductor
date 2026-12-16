@@ -111,6 +111,36 @@ describe('the comment above the collapsed report', () => {
     ]);
   });
 
+  // Issue 264: the pointer line says where the Action finds the control
+  // changes in the report FILE. It is for the gates step, not for a reviewer,
+  // so the comment leaves that one line out of the report it collapses.
+  const POINTER = 'control-changes: count at report line 9; 0 proposed; verdict at report line 11';
+
+  it('leaves the pointer line out of the collapsed report, and changes nothing else', () => {
+    const text = report('verdict-token: blocked (1)', RAN, BLOCKED, COUNT, NAMED, POINTER);
+    const body = buildCommentBody(text);
+    expect(body).not.toContain('control-changes:');
+    expect(body).not.toContain('at report line');
+    const without = report('verdict-token: blocked (1)', RAN, BLOCKED, COUNT, NAMED);
+    expect(body).toBe(buildCommentBody(without));
+    expect(body).toContain(fenceReport(without));
+  });
+
+  it('leaves out only the pointer line the head block names, never a line of that shape elsewhere', () => {
+    // Under the count line the report is no longer the head block: a line
+    // there is shown as written, whatever it looks like.
+    const text = `${report('verdict-token: blocked (1)', RAN, BLOCKED, COUNT, NAMED, POINTER)}${POINTER}\n`;
+    const body = buildCommentBody(text);
+    const shown = body.split('\n').filter((line) => line === POINTER);
+    expect(shown).toHaveLength(1);
+    expect(body.indexOf(POINTER)).toBeGreaterThan(body.indexOf('conductor run: 2 gate(s), 3 finding(s)'));
+    // A malformed pointer is not the pointer: it ends the head block and stays.
+    const malformed = 'control-changes: count at report line 09; 0 proposed; verdict at report line 11';
+    expect(buildCommentBody(report('verdict-token: blocked (1)', RAN, BLOCKED, COUNT, NAMED, malformed))).toContain(
+      `\n${malformed}\n`
+    );
+  });
+
   it('leads the run-level lines with what this pull request introduced, when the report has that line', () => {
     const body = buildCommentBody(report('verdict-token: pass', PRESENT, NEW, RAN));
     expect(body.split('\n').slice(3, 9)).toEqual(['conductor verdict: pass', '', NEW, '', PRESENT, '']);

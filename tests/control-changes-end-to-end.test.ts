@@ -267,6 +267,19 @@ describe('a pull request whose dependency name writes a count line (audit 2026-1
       );
       expect(reportLines.filter((line) => line.startsWith('verdict: '))).toHaveLength(1);
 
+      // The pointer line (issue 264): in the text report, in the head block,
+      // where the gates step reads it; never in what a reviewer reads, the
+      // step summary or the comment, collapsed report included.
+      const pointers = reportLines.filter((line) => line.startsWith('control-changes: '));
+      expect(pointers).toHaveLength(1);
+      expect(pointers[0]).toMatch(/^control-changes: count at report line [1-9][0-9]*; 2 proposed, at report lines /);
+      expect(reportLines.indexOf(pointers[0] as string)).toBeLessThan(
+        reportLines.findIndex((line) => line.startsWith('conductor run: '))
+      );
+      expect(published.summary).not.toContain('control-changes:');
+      expect(published.comment).not.toContain('control-changes:');
+      expect(published.comment).not.toContain('at report line');
+
       // The comment carries the same report, so the same holds line by line there.
       expect(commentLines.filter((line) => line.trimStart().startsWith('pull-request mode: '))).toEqual([`  ${realCount}`]);
       expect(commentLines.filter((line) => line.trimStart().startsWith('proposed  '))).toEqual(

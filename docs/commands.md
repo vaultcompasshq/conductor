@@ -654,7 +654,12 @@ ends with one more line,
 `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`,
 which says where in this report the control-change count line, the
 `proposed` lines and the closing verdict sentence are; the Action reads
-those lines by number for the job summary instead of looking for them. On
+those lines by number for the job summary instead of looking for them.
+The pointer is for the Action, not for a reviewer: it stays in the text
+report, which is what the Action reads, the job summary never shows it,
+and the pull request comment leaves that one line out of the full report it
+collapses (since issue 264), so the line numbers it names count lines of
+the report file, not of the comment. On
 a blocked run (exit 1, or exit 1 that `--advisory` turned into 0) the head
 block then ends with one line per gate that blocked,
 `next-step: <role> (<product>) blocked. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.

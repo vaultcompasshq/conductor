@@ -73,6 +73,17 @@ likely to be a version bump someone forgot to commit than a deliberate one.
   toward the exit code. **Changes text adopters may parse:** the message of
   both notes, in the text report and in the SARIF notification of
   `conductor/nothing-to-scan`.
+- The pull request comment no longer shows the line
+  `control-changes: count at report line A; N proposed, ...; verdict at report line V`
+  in the full report it collapses (issue 264). That line tells the
+  Action's gates step where the control changes and the verdict are in the
+  report file; it is not for a reviewer. It stays in the text report
+  exactly where it was, and how the Action reads it is unchanged. The step
+  summary never showed it. Only the one line the head block names is left
+  out; a line of that shape anywhere else in the report is shown as written.
+  **Changes text adopters may parse:** the comment body; the text report
+  and the `--text-report` file are unchanged.
+
 ## [1.2.1] - 2026-12-14
 
 **A patch release: fixes to the pre-commit hook and to `conductor init
