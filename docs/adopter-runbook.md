@@ -95,8 +95,12 @@ by a hook written by 1.2.2 or later, and is not recorded by init either;
 a hook written by 1.2.1 or earlier still uses it until `conductor init --hook` is
 re-run. That
 catches a recorded directory under `/tmp` that was removed and made again
-by another user. It does not test group write: that is checked once, by
-`conductor init --hook`, which since issue 255 applies the same owner and
+by another user. A hook written after 1.2.2 also refuses a recorded path
+that is group-writable by a group that admits other accounts (issue 269),
+with the same groups init admits: wheel or admin on macOS, your private
+group on Linux. A hook written by 1.2.2 or earlier still uses such a path
+until `conductor init --hook` is re-run. Init, since issue 255, applies
+the same owner and
 mode rule as for the command directory to the node, the conductor entry
 point and the checkout's `node_modules/.bin` before it records them. A
 node or an entry that fails it is not recorded at all, and init says

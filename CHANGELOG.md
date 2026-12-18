@@ -14,6 +14,18 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+- The pre-commit hook now re-checks group write at every commit (issue 269),
+  with the same groups init admits: wheel or admin on Darwin, the Linux
+  private gid recorded at init, and no group elsewhere. A PATH directory
+  that becomes group-writable by a group that admits other accounts after
+  init is no longer used. The sticky bit excuses a directory ancestor
+  only: a recorded file that is group-writable is refused even with the
+  sticky bit. Re-run `conductor init --hook` to get the new hook; an
+  unedited 1.2.2 hook is recognised and updated in place.
+- A checkout `node_modules/.bin` or recorded install whose path holds a
+  colon is no longer put on PATH (issue 239), matching the node's directory
+  and the command directory.
+
 ## [1.2.2] - 2026-12-16
 
 **A patch release with a security fix to the pre-commit hook and to

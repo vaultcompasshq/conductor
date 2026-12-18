@@ -145,8 +145,9 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   the same as without it: 0 when the result is ok, 2 when it is not, and on a
   failed run the JSON is still written to stdout rather than the text to
   stderr. With `--hook`, when a hook is written or planned, the result
-  carries `hookRuntime`: `recorded: true` with the `node`, `entry`, `bin`
-  and `commandDir` the hook records (`bin` is null unless conductor is
+  carries `hookRuntime`: `recorded: true` with the `node`, `entry`, `bin`,
+  `commandDir` and `privateGid` the hook records (`privateGid` is the Linux
+  private group init proved, or null; `bin` is null unless conductor is
   installed in a `node_modules`; `commandDir` is the directory of the
   conductor command that ran init, null unless that command is a link to the
   recorded entry from another directory outside every git working tree

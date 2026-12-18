@@ -3317,8 +3317,7 @@ may name another directory and that a directory shared on purpose should
 not be changed; for root's or another user's entry it says so instead.
 The command directory is never the install's path, whether or not the
 install was recorded. Not applied on Windows, where the hook skips its own check.
-Group write is checked once, at init: a group changed since is not seen
-at commit. Pinned by tests/init.test.ts (describe block "recordedPathRefusal, the owner and mode rule for the recorded node, entry and install (issue 255)"),
+Group write is checked again at commit (issue 269). Pinned by tests/init.test.ts (describe block "recordedPathRefusal, the owner and mode rule for the recorded node, entry and install (issue 255)"),
 tests/init.test.ts ("records nothing when the directory of the %s is writable by everyone without the sticky bit, says which, and the hook refuses the same path at commit (issue 255)"),
 tests/init.test.ts ("records nothing when the node file itself is writable by everyone, and says so (issue 255)"),
 tests/init.test.ts ("records no install whose node_modules/.bin is writable by everyone, keeps the node and the entry, and says which (issue 255)"),
@@ -3331,11 +3330,14 @@ and tests/init.test.ts ("init through the real CLI with a node under a world-wri
 What the hook runs, first match wins: the checkout's own
 `node_modules/.bin/conductor`, as in 1.0.0; the recorded pair when both
 exist; `conductor` on `PATH`. `PATH` is the checkout's `node_modules/.bin`
-(or the recorded install's when the checkout has none), then the `PATH` the
+(or the recorded install's when the checkout has none), never added when
+it holds a `:` (issue 239), then the `PATH` the
 hook was given, then the recorded node's directory, never added when it is
 empty or holds a `:`, then last the directory of the conductor command that
 ran init (issue 229), only when it is a directory and holds no `:`; an
-empty `PATH` gets no leading separator. That directory is recorded by
+empty `PATH` gets no leading separator. Pinned by
+tests/init.test.ts ("leaves this checkout node_modules/.bin off PATH when the checkout path holds a colon (issue 239)")
+and tests/init.test.ts ("leaves a recorded install holding a colon off PATH (issue 239)"). That directory is recorded by
 src/init.ts#recordRuntime only when the command resolves to the recorded
 entry and is in another directory, is outside every git working tree
 (asked of git from the directory itself; anything but "not a git
@@ -3378,9 +3380,19 @@ current uid nor root, or is writable by everyone without the sticky bit
 hook puts on `PATH` alone (the node's own directory, the recorded install,
 the command directory) reports any that is writable by everyone, sticky
 bit or not (issue 255): the sticky bit stops another account replacing a
-file there, not adding one, and a gate is found by name. Pinned by
-tests/init.test.ts ("does not put the recorded %s directory on PATH once it is writable by everyone, sticky bit or not (issue 255)")
-and tests/init.test.ts ("still accepts a sticky directory writable by everyone above a recorded path, as /tmp is (issue 255)"). Each printed prefix is mapped back to the chains
+file there, not adding one, and a gate is found by name. Two further
+`find -prune` runs test group write (issue 269): a prefix that is
+group-writable fails unless the group is one init admits (wheel or
+admin on Darwin, the private gid recorded at init on Linux, no group
+elsewhere). The sticky bit excuses a directory ancestor only: a recorded
+file that is group-writable fails even with the sticky bit, matching init.
+A PATH directory that is group-writable at all fails the same way. The hook
+does not call getent at commit. Pinned by
+tests/init.test.ts ("does not put the recorded %s directory on PATH once it is writable by everyone, sticky bit or not (issue 255)"),
+tests/init.test.ts ("still accepts a sticky directory writable by everyone above a recorded path, as /tmp is (issue 255)"),
+tests/init.test.ts ("does not put the recorded %s directory on PATH once it is group-writable by a group that admits others (issue 269)"),
+tests/init.test.ts ("does not put the recorded %s directory on PATH once it is sticky and group-writable by a group that admits others (issue 269)")
+and tests/init.test.ts ("does not run a recorded entry that is sticky and group-writable by a group that admits others (issue 269)"). Each printed prefix is mapped back to the chains
 under it, so one failing chain is dropped on its own: the command
 directory and the recorded install (`bin`) are then not put on `PATH`, the
 node's directory is not either, and a failed node or entry falls back to
@@ -3413,15 +3425,16 @@ chosen. Pinned by tests/init.test.ts ("does not put on PATH a recorded install t
 tests/init.test.ts ("does not put on PATH a recorded install left unchecked because the checkout had a node_modules/.bin, when that is gone by the time PATH is built")
 and tests/init.test.ts ("never runs a recorded entry left unchecked because the checkout had its own conductor, when that conductor is gone by the time one is chosen"). Skipped under Git for Windows (`OSTYPE` msys,
 cygwin or win32, or `MSYSTEM` set), not verified there. What this does NOT
-cover, stated plainly: group write is not tested at commit time, only
-once at init (issue 255), so a prefix made writable by a shared group
-after init still passes, and so does every recorded path in a hook
-written before the init-time rule until `conductor init --hook` is
-re-run; modes are not otherwise re-checked; access control lists are
+cover, stated plainly: a hook written by 1.2.2 or earlier does not
+re-check group write at commit until `conductor init --hook` is re-run;
+a private group that gains a member after init is not seen until
+`conductor init --hook` is re-run, because the hook does not call getent;
+modes are not otherwise re-checked; access control lists are
 not read; a path can still change between the check and its use, so this
-narrows the window to what changed hands, became a link or became
-world-writable, and does not close it; and a hook written by 1.2.0 or
-earlier has none of this until `conductor init --hook` is re-run. Run
+narrows the window to what changed hands, became a link, became
+world-writable or became group-writable by a group that admits others, and
+does not close it; and a hook written by 1.2.0 or
+earlier has none of the owner and mode re-check until `conductor init --hook` is re-run. Run
 locally under `/bin/sh` with BSD find (macOS); the CI job runs the same
 tests on ubuntu, whose find is GNU find and whose `/bin/sh` is dash;
 busybox find is untested. Pinned by tests/init.test.ts (describe block "the hook re-checks each recorded path at every commit (issue 242)"),
@@ -3438,9 +3451,9 @@ machine it runs on has `/usr/bin/find`.
 because git runs the common directory's hooks, which lie outside that
 worktree; one with a `core.hooksPath` inside it is written to as usual. The hook an installed one is compared against, for "already
 installed", is the one this run would write. An installed hook that is
-this version's text for the values on its own four recorded lines
+this version's text for the values on its own recorded lines
 (src/init.ts#isCurrentConductorHook), or byte for byte a released body
-(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's, 1.2.0's and 1.2.1's) once the values on
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's, 1.2.0's, 1.2.1's and 1.2.2's) once the values on
 its recorded lines are emptied (src/init.ts#previousConductorHookSha256),
 is updated even with no manifest, so a moved node after a `git clean` is not an edit. Pinned by
 tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
@@ -3449,6 +3462,7 @@ tests/init.test.ts (describe block "re-init over the hook body 1.0.0 actually sh
 tests/init.test.ts (describe block "re-init over the hook body 1.1.0 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.2.0 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.2.1 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.2.2 actually shipped"),
 tests/init.test.ts (describe block "init --hook from a linked worktree")
 and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
 
