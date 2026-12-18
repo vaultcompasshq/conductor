@@ -146,6 +146,12 @@ export interface RecordedRuntime {
   entry: string;
   bin: string | null;
   commandDir: string | null;
+  /**
+   * The Linux private gid init proved, as digits, or null when none was
+   * proved or the platform is not Linux (issue 269). The hook admits group
+   * write for this gid without calling getent at commit.
+   */
+  privateGid?: string | null;
 }
 
 /** A value as one single-quoted shell word: nothing in it is ever expanded. */
@@ -195,6 +201,7 @@ conductor_node=${shellWord(runtime?.node ?? '')}
 conductor_entry=${shellWord(runtime?.entry ?? '')}
 conductor_bin=${shellWord(runtime?.bin ?? '')}
 conductor_command_dir=${shellWord(runtime?.commandDir ?? '')}
+conductor_private_gid=${shellWord(runtime?.privateGid ?? '')}
 
 # A conductor installed only as a devDependency of this repository is not
 # on PATH, and was invisible to its own hook until this line existed: every
@@ -227,8 +234,13 @@ fi
 # and must not be writable by everyone without the sticky bit; a directory
 # this hook puts on PATH (the node's own, the install, the command
 # directory) must not be writable by everyone at all, which a second
-# "find" over those alone tests (issue 255). Group write is NOT tested
-# here; init tested it once, on every path it recorded (issue 255). A path that fails is not used: the install and the command
+# "find" over those alone tests (issue 255). Group write is tested here
+# too (issue 269), with the same admitted groups init used: wheel or admin
+# on Darwin, the private gid recorded at init on Linux, and no group write
+# elsewhere. No getent runs at commit. A PATH directory that is
+# group-writable by any other group is refused even with the sticky bit;
+# an ancestor with the sticky bit is left alone, as for write by everyone.
+# A path that fails is not used: the install and the command
 # directory are not put on PATH, the node's directory is not either, and a
 # failed node or entry falls back to the conductor on PATH, as a gone one
 # does, naming the path. Whether each path is there is decided once, when
@@ -239,8 +251,7 @@ fi
 # not close it. "find" and "id" are the ones on PATH, else /usr/bin's, else
 # /bin's. When neither place has one of them, one line says the recorded
 # paths could not be checked, and they count as failed, as they do when
-# one is found and fails. One "id" and
-# one "find" for all of them. The entry and the install are not checked when
+# one is found and fails. The entry and the install are not checked when
 # they would not be used: the checkout's own node_modules/.bin/conductor
 # runs, or the checkout has a node_modules/.bin of its own, as decided here,
 # before the check; everything below acts on that decision and does not ask
@@ -365,21 +376,64 @@ if [ "$conductor_unchecked" -eq 0 ]; then
       case "$conductor_uid" in
         ''|*[!0-9]*) ;;
         *)
+          conductor_uname=""
+          if conductor_uname_bin=$(conductor_tool uname); then
+            conductor_uname=$("$conductor_uname_bin" -s 2>/dev/null) || conductor_uname=""
+          fi
+          conductor_admit_group=0
+          conductor_admit_gid=""
+          case "$conductor_uname" in
+            Darwin) conductor_admit_group=1 ;;
+            Linux)
+              case "$conductor_private_gid" in
+                ''|*[!0-9]*|0) ;;
+                *) conductor_admit_group=1; conductor_admit_gid=$conductor_private_gid ;;
+              esac
+              ;;
+          esac
           if conductor_failed=$(
             IFS='
 '
             set -f
             set -- $conductor_list
-            "$conductor_find" "$@" -prune \\( -type l -o \\( ! -user "$conductor_uid" ! -user 0 \\) -o \\( -perm -0002 ! -perm -1000 \\) \\) -print 2>/dev/null
+            "$conductor_find" "$@" -prune \\( -type l -o \\( ! -user "$conductor_uid" ! -user 0 \\) -o \\( -perm -0002 \\( ! -perm -1000 -o ! -type d \\) \\) \\) -print 2>/dev/null
           ) && conductor_open=$(
             IFS='
 '
             set -f
             set -- $conductor_path_dirs
             [ "$#" -eq 0 ] || "$conductor_find" "$@" -prune -perm -0002 -print 2>/dev/null
+          ) && conductor_group=$(
+            IFS='
+'
+            set -f
+            set -- $conductor_list
+            if [ "$conductor_admit_group" -eq 1 ] && [ -z "$conductor_admit_gid" ]; then
+              "$conductor_find" "$@" -prune -perm -0020 \\( ! -perm -1000 -o ! -type d \\) ! -group 0 ! -group 80 -print 2>/dev/null
+            elif [ "$conductor_admit_group" -eq 1 ]; then
+              "$conductor_find" "$@" -prune -perm -0020 \\( ! -perm -1000 -o ! -type d \\) ! -group "$conductor_admit_gid" -print 2>/dev/null
+            else
+              "$conductor_find" "$@" -prune -perm -0020 \\( ! -perm -1000 -o ! -type d \\) -print 2>/dev/null
+            fi
+          ) && conductor_group_open=$(
+            IFS='
+'
+            set -f
+            set -- $conductor_path_dirs
+            if [ "$#" -eq 0 ]; then
+              :
+            elif [ "$conductor_admit_group" -eq 1 ] && [ -z "$conductor_admit_gid" ]; then
+              "$conductor_find" "$@" -prune -perm -0020 ! -group 0 ! -group 80 -print 2>/dev/null
+            elif [ "$conductor_admit_group" -eq 1 ]; then
+              "$conductor_find" "$@" -prune -perm -0020 ! -group "$conductor_admit_gid" -print 2>/dev/null
+            else
+              "$conductor_find" "$@" -prune -perm -0020 -print 2>/dev/null
+            fi
           ); then
             conductor_failed="$conductor_failed
-$conductor_open"
+$conductor_open
+$conductor_group
+$conductor_group_open"
             conductor_verified=1
           fi
           ;;
@@ -415,9 +469,9 @@ conductor_unsafe() {
       *) [ "$conductor_f" = / ] || continue ;;
     esac
     if [ "$2" -eq 1 ]; then
-      printf '%s' "is not used: $conductor_f is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit (or at all, for a directory this hook puts on PATH)"
+      printf '%s' "is not used: $conductor_f is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit (or at all, for a directory this hook puts on PATH), or is writable by a group that admits other accounts"
     else
-      printf '%s' "was not there when this hook checked it, so it is not used, and $conductor_f, where it could be made, is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit"
+      printf '%s' "was not there when this hook checked it, so it is not used, and $conductor_f, where it could be made, is a symbolic link, is owned by a user other than you or root, or is writable by everyone without the sticky bit, or is writable by a group that admits other accounts"
     fi
     return 0
   done
@@ -452,10 +506,16 @@ conductor_command_dir_unsafe=$(conductor_unsafe "$conductor_command_dir" "$condu
 # current directory, on PATH. The recorded
 # node still runs by its absolute path below.
 if [ -n "$conductor_root" ] && [ -d "$conductor_root/node_modules/.bin" ]; then
-  PATH="$conductor_root/node_modules/.bin\${PATH:+:$PATH}"
+  case "$conductor_root/node_modules/.bin" in
+    *:*) printf '%s\\n' "conductor: this checkout's node_modules/.bin holds a ':', so it is not put on PATH." >&2 ;;
+    *) PATH="$conductor_root/node_modules/.bin\${PATH:+:$PATH}" ;;
+  esac
 elif [ "$conductor_use_bin" -eq 1 ] && [ -d "$conductor_bin" ]; then
   if [ -z "$conductor_bin_unsafe" ]; then
-    PATH="$conductor_bin\${PATH:+:$PATH}"
+    case "$conductor_bin" in
+      *:*) printf '%s\\n' "conductor: the install recorded at init, $conductor_bin, holds a ':', so it is not put on PATH." >&2 ;;
+      *) PATH="$conductor_bin\${PATH:+:$PATH}" ;;
+    esac
   else
     [ "$conductor_no_tools" -eq 1 ] || printf '%s\\n' "conductor: the install recorded at init, $conductor_bin, $conductor_bin_unsafe, so it is not put on PATH." >&2
   fi
@@ -545,7 +605,10 @@ if [ "$conductor_recorded" -eq 0 ]; then
       if [ ! -d "$conductor_where" ]; then
         conductor_where="$conductor_where (this checkout has no node_modules)"
       fi
-      printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: no conductor is in $conductor_where or on this hook's PATH; fix: install @vaultcompass/conductor and re-run 'conductor init --hook' from a shell where it runs, so this hook records the node and conductor to use, or run 'conductor init --revert' to remove this hook." >&2
+      case "$conductor_where" in
+        *:*) printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: this checkout's node_modules/.bin holds a ':', so it is not put on PATH, and no conductor is on this hook's PATH; fix: move the checkout to a path with no colon, or re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2 ;;
+        *) printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: no conductor is in $conductor_where or on this hook's PATH; fix: install @vaultcompass/conductor and re-run 'conductor init --hook' from a shell where it runs, so this hook records the node and conductor to use, or run 'conductor init --revert' to remove this hook." >&2 ;;
+      esac
     fi
     exit 1
   fi
@@ -644,11 +707,15 @@ const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
   // the entry and the install (issue 255). Compared with its four recorded
   // lines emptied, as 1.2.0's is.
   '2194a714a3644578e50a4585609c66cf4bdf46e4decdf78dd0df6a11d3137c6e',
+  // 1.2.2, with nothing recorded: tests/fixtures/hooks/conductor-1.2.2-pre-commit.sh,
+  // the last body before the hook re-checked group write at commit (issue 269).
+  // Compared with its four recorded lines emptied, as 1.2.1's is.
+  '6f97dc3795538ef34afde3404506dce5a9ababcd3813e8479edd2fee9257d598',
 ]);
 
-type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir';
+type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir' | 'private_gid';
 
-const RECORDED_NAMES: readonly RecordedName[] = ['node', 'entry', 'bin', 'command_dir'];
+const RECORDED_NAMES: readonly RecordedName[] = ['node', 'entry', 'bin', 'command_dir', 'private_gid'];
 
 /** One `conductor_<name>=` line: one or more single-quoted words, nothing unquoted. */
 function recordedLine(name: RecordedName): RegExp {
@@ -660,19 +727,22 @@ const RECORDED_CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
 /**
  * Whether every recorded line present in a hook holds, unquoted, either
- * nothing or an absolute path with no control character: the only values
- * recordRuntime records (it resolves every path with realpathSync.native
- * and refuses control characters), and so the only ones any released
- * conductor wrote. A relative value, or one spanning lines, is an edit.
+ * nothing, an absolute path with no control character, or for private_gid
+ * a decimal gid with no leading zero: the only values recordRuntime
+ * records (it resolves every path with realpathSync.native and refuses
+ * control characters), and so the only ones any released conductor wrote.
+ * A relative value, or one spanning lines, is an edit.
  */
 function recordedValuesPlausible(text: string): boolean {
   return RECORDED_NAMES.every((name) => {
     const value = recordedValue(text, name);
-    return (
-      value === undefined ||
-      value === '' ||
-      (path.isAbsolute(value) && !RECORDED_CONTROL_CHARACTER.test(value))
-    );
+    if (value === undefined || value === '') {
+      return true;
+    }
+    if (name === 'private_gid') {
+      return /^[1-9][0-9]*$/.test(value);
+    }
+    return path.isAbsolute(value) && !RECORDED_CONTROL_CHARACTER.test(value);
   });
 }
 
@@ -707,7 +777,7 @@ function previousConductorHookSha256(text: string): string | null {
 
 /**
  * Whether a hook is exactly what this version's renderHook writes for the
- * values on its own four recorded lines (issues 215 and 229): conductor's
+ * values on its own recorded lines (issues 215, 229 and 269): conductor's
  * hook, whatever node it recorded. The digest with those lines normalised.
  */
 function isCurrentConductorHook(text: string): boolean {
@@ -715,19 +785,27 @@ function isCurrentConductorHook(text: string): boolean {
   const entry = recordedValue(text, 'entry');
   const bin = recordedValue(text, 'bin');
   const commandDir = recordedValue(text, 'command_dir');
+  const privateGid = recordedValue(text, 'private_gid');
   if (
     node === undefined ||
     entry === undefined ||
     bin === undefined ||
     commandDir === undefined ||
+    privateGid === undefined ||
     !recordedValuesPlausible(text)
   ) {
     return false;
   }
   const runtime =
-    node === '' && entry === '' && bin === '' && commandDir === ''
+    node === '' && entry === '' && bin === '' && commandDir === '' && privateGid === ''
       ? null
-      : { node, entry, bin: bin === '' ? null : bin, commandDir: commandDir === '' ? null : commandDir };
+      : {
+          node,
+          entry,
+          bin: bin === '' ? null : bin,
+          commandDir: commandDir === '' ? null : commandDir,
+          privateGid: privateGid === '' ? null : privateGid,
+        };
   return renderHook(runtime) === text;
 }
 
@@ -881,7 +959,8 @@ export interface InitResult {
    * mode of it or of a directory above it could not be read; `bin` is null
    * then too. A node or entry the rule refuses, or whose owner and mode
    * cannot be read, records nothing, and `reason` says which path, which
-   * entry and why.
+   * entry and why. `privateGid` is the Linux private group init proved, or
+   * null (issue 269).
    */
   hookRuntime?:
     | ({
@@ -1186,8 +1265,8 @@ export interface DirectoryStat {
  * Checked in full once, at init. At every commit the hook checks a part of
  * it again (issue 242, renderHook): no prefix a symbolic link, owned by
  * someone other than the user or root, or world-writable without the
- * sticky bit. Group write is not re-checked there, so a group change since
- * init is not seen. Do not install into a shared temporary directory.
+ * sticky bit, and group write by a group that admits other accounts
+ * (issue 269). Do not install into a shared temporary directory.
  *
  * Where there is no uid (Windows) the owner tests are skipped. A directory
  * there is not expected to be recorded at all: Node (libuv) reports a
@@ -1884,12 +1963,14 @@ function recordRuntime(
       commandDirRefused = undefined;
     }
   }
+  const proved = process.platform === 'linux' ? privateGroupGid(uid) : undefined;
   return {
     recorded: true,
     node: resolved[0] as string,
     entry,
     bin,
     commandDir,
+    privateGid: proved === undefined ? null : String(proved),
     ...(commandDirRefused === undefined ? {} : { commandDirRefused }),
     ...(binRefused === undefined ? {} : { binRefused }),
     ...(binUnreadable === undefined ? {} : { binUnreadable }),
@@ -2081,6 +2162,7 @@ export function planInit(options: InitOptions): InitResult {
           entry: base.hookRuntime.entry,
           bin: base.hookRuntime.bin,
           commandDir: base.hookRuntime.commandDir,
+          privateGid: base.hookRuntime.privateGid ?? null,
         })
       : HOOK;
 

@@ -274,8 +274,8 @@ Action on a macOS or Windows runner is not verified.
   `conductor init --hook` decides, once, whether a group-writable directory
   on the way to a path it records (the command directory, the node, the
   conductor entry point and the install) is acceptable, with a macOS rule
-  (group wheel or admin) and a Linux rule (your private group); the hook
-  itself does not test group write at commit. See the
+  (group wheel or admin) and a Linux rule (your private group); a hook
+  written after 1.2.2 tests the same group write again at commit. See the
   [adopter runbook](docs/adopter-runbook.md).
 - **Windows: not verified.** The pre-commit hook is a POSIX `sh` script
   (`#!/bin/sh`), the Action's steps are `bash`, and nothing in this

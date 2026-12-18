@@ -312,7 +312,10 @@ writable by everyone without the sticky bit makes that path unused. A
 second `find -prune` over the directories the hook puts on `PATH` (the
 node's own directory, the recorded install, the command directory) makes
 the path unused when one of them is writable by everyone at all, sticky
-bit or not (issue 255). The
+bit or not (issue 255). Group write is tested the same way (issue 269),
+with the groups init admits: wheel or admin on Darwin, the private gid
+recorded at init on Linux, and no group elsewhere. The hook does not call
+getent at commit. The
 command directory and the install are then not put on `PATH`, nor is the
 node's directory, and a failed node or entry falls back to the conductor on
 `PATH`, naming the path on stderr. A recorded path that is not there when
@@ -323,10 +326,10 @@ on `PATH`, else `/usr/bin`'s, else `/bin`'s; when one of them is found and
 fails, nothing recorded is used, and when neither place has one of them
 the hook says so in one line and uses nothing recorded either. So a path under `/tmp` removed and made
 again by another user is caught by its owner. What this does not catch:
-group write, which the hook cannot cheaply tell apart from a private group
-(issue 247) and which init checks only once (issue 255), so a prefix made
-writable by a shared group after init still passes; a change between the check and the use
-(this narrows the window, it does not close it); and access control lists.
+a change between the check and the use
+(this narrows the window, it does not close it); access control lists;
+and a hook written by 1.2.2 or earlier, which does not re-check group
+write until `conductor init --hook` is re-run.
 A hook written by 1.2.0 or earlier has none of this until `conductor init
 --hook` is re-run. Do not install conductor into a shared temporary
 directory. The check is skipped under Git for Windows (`OSTYPE` or
