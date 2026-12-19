@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -6357,11 +6357,27 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
           expect(run.stderr).toContain('recorded node ran');
         }
         expect(planted).toBe(path.join(dir, 'dep-guard'));
+        // That the refusal was asserted on this runner, in the CI log:
+        // runner values only.
+        process.stderr.write(
+          `issue 269 hook check: ${process.platform} runner, hook told Linux with no gid recorded, ` +
+            `${which} directory gid ${statSync(dir).gid} mode 0775: refused, as asserted\n`
+        );
       } finally {
         chmodSync(dir, 0o755);
       }
     }
   );
+
+  // Which of the two cases that need a group this account may not be in
+  // ran, in the CI log, so a skipped one is seen and not assumed.
+  beforeAll(() => {
+    process.stderr.write(
+      `issue 269 hook check: Darwin admission of wheel or admin ` +
+        `${WHEEL_OR_ADMIN === undefined ? 'SKIPPED, this account is in neither group 0 nor group 80' : `runs, with gid ${WHEEL_OR_ADMIN}`}; ` +
+        `a gid 0 directory on Linux ${IN_GROUP_ZERO ? 'runs' : 'SKIPPED, this account is not in group 0'}\n`
+    );
+  });
 
   it.each(['node', 'install', 'command'] as const)(
     'does not put the recorded %s directory on PATH once it is sticky and group-writable by a group that admits others (issue 269)',
