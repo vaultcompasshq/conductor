@@ -3296,7 +3296,9 @@ sticky bit stops a file being replaced but not a new one, such as a gate
 found by name, being added beside it; a directory above those is writable
 by everyone only with the sticky bit; and group write is accepted only on
 darwin for gid 0 or gid 80 and on linux for the user's private group as
-getent proves it, looked up only when it could change the verdict
+getent proves it, looked up at most once per run: when it could change
+the verdict, and on linux whenever a runtime is recorded, since the hook
+records that gid (issue 269)
 (src/init.ts#recordedPathRefusal, src/init.ts#recordedPathVerdict,
 src/init.ts#recordRuntime). That is the hook's per-commit check below plus
 group write, so a path init records is one the hook accepts at the next
@@ -3335,8 +3337,11 @@ it holds a `:` (issue 239), then the `PATH` the
 hook was given, then the recorded node's directory, never added when it is
 empty or holds a `:`, then last the directory of the conductor command that
 ran init (issue 229), only when it is a directory and holds no `:`; an
-empty `PATH` gets no leading separator. Pinned by
-tests/init.test.ts ("leaves this checkout node_modules/.bin off PATH when the checkout path holds a colon (issue 239)")
+empty `PATH` gets no leading separator. When no conductor is found, the
+last line gives the colon as the reason only when the checkout has a
+`node_modules/.bin`; a checkout with none gets the usual advice. Pinned by
+tests/init.test.ts ("leaves this checkout node_modules/.bin off PATH when the checkout path holds a colon (issue 239)"),
+tests/init.test.ts ("gives the usual not-found advice when the checkout path holds a colon and the checkout has no node_modules (issue 239)")
 and tests/init.test.ts ("leaves a recorded install holding a colon off PATH (issue 239)"). That directory is recorded by
 src/init.ts#recordRuntime only when the command resolves to the recorded
 entry and is in another directory, is outside every git working tree
@@ -3386,13 +3391,29 @@ group-writable fails unless the group is one init admits (wheel or
 admin on Darwin, the private gid recorded at init on Linux, no group
 elsewhere). The sticky bit excuses a directory ancestor only: a recorded
 file that is group-writable fails even with the sticky bit, matching init.
-A PATH directory that is group-writable at all fails the same way. The hook
-does not call getent at commit. Pinned by
+A PATH directory that is group-writable by a group outside those fails
+whether or not it has the sticky bit; one group-writable by an admitted
+group is still put on `PATH`. The first run applies the same limit to
+write by everyone: the sticky bit excuses a directory, never a recorded
+file. On Linux the recorded gid is read only as a decimal with no leading
+zero, the form init writes, so any other value, 0 included, admits no
+group; init reads a hook whose recorded gid is not in that form as edited.
+The hook does not call getent at commit. Pinned by
 tests/init.test.ts ("does not put the recorded %s directory on PATH once it is writable by everyone, sticky bit or not (issue 255)"),
 tests/init.test.ts ("still accepts a sticky directory writable by everyone above a recorded path, as /tmp is (issue 255)"),
 tests/init.test.ts ("does not put the recorded %s directory on PATH once it is group-writable by a group that admits others (issue 269)"),
 tests/init.test.ts ("does not put the recorded %s directory on PATH once it is sticky and group-writable by a group that admits others (issue 269)")
-and tests/init.test.ts ("does not run a recorded entry that is sticky and group-writable by a group that admits others (issue 269)"). Each printed prefix is mapped back to the chains
+tests/init.test.ts ("does not run a recorded entry that is sticky and group-writable by a group that admits others (issue 269)"),
+tests/init.test.ts ("does not run a recorded entry that is sticky and writable by everyone: the sticky bit excuses a directory only (issue 269)"),
+tests/init.test.ts ("refuses a group-writable command directory on %s (issue 269)"),
+tests/init.test.ts ("still puts a recorded PATH directory on PATH when it is group-writable by the private gid recorded on Linux (issue 269)"),
+tests/init.test.ts ("%s (issue 269)")
+and tests/init.test.ts ("reads a current hook whose recorded private gid is %s as edited or not, with the manifest gone (issue 269)"). Those tests
+name the operating system the hook is to believe, through a `uname` first
+on its `PATH`, and the gid it recorded, so the Linux rule and Darwin's
+refusal run on every runner. Darwin's admission of wheel or admin needs an
+account in group 0 or 80 and is skipped by name where there is none, which
+includes the hosted Linux runner. Each printed prefix is mapped back to the chains
 under it, so one failing chain is dropped on its own: the command
 directory and the recorded install (`bin`) are then not put on `PATH`, the
 node's directory is not either, and a failed node or entry falls back to

@@ -237,7 +237,9 @@ fi
 # "find" over those alone tests (issue 255). Group write is tested here
 # too (issue 269), with the same admitted groups init used: wheel or admin
 # on Darwin, the private gid recorded at init on Linux, and no group write
-# elsewhere. No getent runs at commit. A PATH directory that is
+# elsewhere. The recorded gid is read only as a decimal with no leading
+# zero, the form init writes: any other value, 0 included, admits no group.
+# No getent runs at commit. A PATH directory that is
 # group-writable by any other group is refused even with the sticky bit;
 # an ancestor with the sticky bit is left alone, as for write by everyone.
 # A path that fails is not used: the install and the command
@@ -386,7 +388,7 @@ if [ "$conductor_unchecked" -eq 0 ]; then
             Darwin) conductor_admit_group=1 ;;
             Linux)
               case "$conductor_private_gid" in
-                ''|*[!0-9]*|0) ;;
+                ''|*[!0-9]*|0*) ;;
                 *) conductor_admit_group=1; conductor_admit_gid=$conductor_private_gid ;;
               esac
               ;;
@@ -587,7 +589,10 @@ fi
 # A hook that cannot run says so on its LAST line, in one sentence: that it
 # could not run, why, and the fix, naming the path or the install that is
 # missing. Last, so a caller that keeps only the tail of the output still
-# has it. It exits 1 and the commit is blocked: never 0, as if clean.
+# has it. It exits 1 and the commit is blocked: never 0, as if clean. The
+# colon in a checkout's node_modules/.bin is the reason given only when that
+# directory is there (issue 239): a checkout with none gets the usual
+# advice, whatever its path holds.
 if [ "$conductor_recorded" -eq 0 ]; then
   if ! command -v conductor >/dev/null 2>&1; then
     case "$conductor_gone" in
@@ -602,11 +607,16 @@ if [ "$conductor_recorded" -eq 0 ]; then
       printf '%s\\n' "conductor: git is not on this hook's PATH, so this commit was NOT checked by any guardrail gate: without git the repository's node_modules/.bin cannot be located, and no conductor is on PATH; fix: put git on that PATH, or re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2
     else
       conductor_where="$conductor_root/node_modules/.bin"
+      conductor_colon=0
       if [ ! -d "$conductor_where" ]; then
         conductor_where="$conductor_where (this checkout has no node_modules)"
+      else
+        case "$conductor_where" in
+          *:*) conductor_colon=1 ;;
+        esac
       fi
-      case "$conductor_where" in
-        *:*) printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: this checkout's node_modules/.bin holds a ':', so it is not put on PATH, and no conductor is on this hook's PATH; fix: move the checkout to a path with no colon, or re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2 ;;
+      case "$conductor_colon" in
+        1) printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: this checkout's node_modules/.bin holds a ':', so it is not put on PATH, and no conductor is on this hook's PATH; fix: move the checkout to a path with no colon, or re-run 'conductor init --hook' from a shell where conductor runs, so this hook records the node and conductor to use." >&2 ;;
         *) printf '%s\\n' "conductor: command not found, so this commit was NOT checked by any guardrail gate: no conductor is in $conductor_where or on this hook's PATH; fix: install @vaultcompass/conductor and re-run 'conductor init --hook' from a shell where it runs, so this hook records the node and conductor to use, or run 'conductor init --revert' to remove this hook." >&2 ;;
       esac
     fi
@@ -1819,14 +1829,20 @@ function recordRuntime(
   // that fails is a refusal, of the whole runtime for the node or the entry
   // and of the install alone for it.
   const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  // Looked up at most once per run, by whichever of the three uses below
+  // comes first: each lookup is three getent calls, on a directory service
+  // that can be slow.
   let privateGid: { value: number | undefined } | undefined;
+  const lookedUpPrivateGid = (): number | undefined => {
+    privateGid ??= { value: privateGroupGid(uid) };
+    return privateGid.value;
+  };
   const viewerFor = (chain: readonly DirectoryStat[], strictThrough: number): CommandDirViewer => {
     const plain: CommandDirViewer = { uid, platform: process.platform };
     if (!privateGroupCouldHelp(chain, plain, primaryGid(uid), strictThrough)) {
       return plain;
     }
-    privateGid ??= { value: privateGroupGid(uid) };
-    return { ...plain, privateGid: privateGid.value };
+    return { ...plain, privateGid: lookedUpPrivateGid() };
   };
   // strictThrough: the node's own directory goes on PATH, so it is judged as
   // the path itself is (issue 255 review); the entry's does not.
@@ -1947,7 +1963,7 @@ function recordRuntime(
         const chain = directoryChain(real);
         const plain: CommandDirViewer = { uid, platform: process.platform };
         const who: CommandDirViewer = privateGroupCouldHelp(chain, plain, primaryGid(uid))
-          ? { ...plain, privateGid: privateGroupGid(uid) }
+          ? { ...plain, privateGid: lookedUpPrivateGid() }
           : plain;
         if (commandDirTrusted(chain, who)) {
           commandDir = workTreeAt(real) === 'outside' ? real : null;
@@ -1963,7 +1979,7 @@ function recordRuntime(
       commandDirRefused = undefined;
     }
   }
-  const proved = process.platform === 'linux' ? privateGroupGid(uid) : undefined;
+  const proved = process.platform === 'linux' ? lookedUpPrivateGid() : undefined;
   return {
     recorded: true,
     node: resolved[0] as string,

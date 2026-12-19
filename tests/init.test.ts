@@ -1,8 +1,9 @@
-import { afterAll, afterEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  chownSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -3480,7 +3481,8 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
    * directory already stayed off PATH; the checkout's node_modules/.bin
    * and the recorded install did not.
    */
-  it('leaves this checkout node_modules/.bin off PATH when the checkout path holds a colon (issue 239)', () => {
+  /** A committed repository at `<temp>/with:colon/repo`. */
+  function repoUnderColon(): string {
     const parent = path.join(tempDir(), 'with:colon');
     mkdirSync(parent, { recursive: true });
     const repo = path.join(parent, 'repo');
@@ -3491,21 +3493,57 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '--quiet', '-m', 'baseline'], { cwd: repo });
+    return repo;
+  }
+
+  it('leaves this checkout node_modules/.bin off PATH when the checkout path holds a colon (issue 239)', () => {
+    const repo = repoUnderColon();
     const bin = path.join(realpathSync(repo), 'node_modules', '.bin');
-    shim(bin, 'conductor', '#!/bin/sh\necho "checkout conductor ran" >&2\necho "checkout conductor PATH: $PATH" >&2\nexit 0\n');
+    shim(bin, 'conductor', '#!/bin/sh\necho "checkout conductor ran" >&2\nexit 0\n');
     chmodSync(path.dirname(bin), 0o755);
     chmodSync(bin, 0o755);
     init(repo);
 
-    const run = runHook(repo, pathLedBy(shimDirWithGit()));
+    // With no conductor anywhere else, nothing runs and the last line says why.
+    const none = runHook(repo, pathLedBy(shimDirWithGit()));
 
+    expect(none.stderr).toContain("this checkout's node_modules/.bin holds a ':'");
+    expect(none.stderr).not.toContain('checkout conductor ran');
+    expect(lastLine(none.stderr)).toContain("holds a ':'");
+    expect(lastLine(none.stderr)).not.toContain('no conductor is in');
+    expect(none.status).toBe(1);
+
+    // With a conductor on PATH, that one runs and says the PATH it was
+    // given: the checkout's directory is not on it, whole or split at the
+    // colon, and no element is relative, which the half after the colon
+    // would be.
+    const onPath = shimDirWithGit();
+    shim(onPath, 'conductor', '#!/bin/sh\necho "conductor on PATH saw PATH: $PATH" >&2\nexit 0\n');
+    const run = runHook(repo, pathLedBy(onPath));
+
+    expect(run.status).toBe(0);
     expect(run.stderr).toContain("this checkout's node_modules/.bin holds a ':'");
     expect(run.stderr).not.toContain('checkout conductor ran');
-    expect(lastLine(run.stderr)).toContain("holds a ':'");
-    expect(lastLine(run.stderr)).not.toContain('no conductor is in');
-    const seen = /checkout conductor PATH: (.*)/.exec(run.stderr)?.[1] ?? '';
-    expect(seen.split(path.delimiter)).not.toContain(bin);
+    const seen = /conductor on PATH saw PATH: (.*)/.exec(run.stderr)?.[1];
+    expect(seen).toBeDefined();
+    const elements = (seen ?? '').split(path.delimiter);
+    expect(elements).toEqual(pathLedBy(onPath).split(path.delimiter));
+    expect(elements.filter((element) => !path.isAbsolute(element))).toEqual([]);
+    expect(seen).not.toContain('node_modules');
+  });
+
+  it('gives the usual not-found advice when the checkout path holds a colon and the checkout has no node_modules (issue 239)', () => {
+    const repo = repoUnderColon();
+    init(repo);
+
+    const run = runHook(repo, pathLedBy(shimDirWithGit()));
+
     expect(run.status).toBe(1);
+    const last = lastLine(run.stderr);
+    expect(last).toContain(`no conductor is in ${path.join(realpathSync(repo), 'node_modules', '.bin')} (this checkout has no node_modules)`);
+    expect(last).toContain('install @vaultcompass/conductor');
+    expect(last).toContain("'conductor init --revert'");
+    expect(run.stderr).not.toContain("holds a ':'");
   });
 
   it('leaves a recorded install holding a colon off PATH (issue 239)', () => {
@@ -3682,6 +3720,29 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const result = init(repo, { runtime: recordedRuntime() });
 
     expect(result.conflicts[0]?.reason).toBe('changed-since-init');
+  });
+
+  // Issue 269: the recorded private gid is a decimal with no leading zero,
+  // the only form init writes. Any other value on that line is an edit, so
+  // the hook is not updated in place; a plain gid is conductor's own hook.
+  it.each([
+    ['a gid with a leading zero', '080', 'changed-since-init'],
+    ['gid 0', '0', 'changed-since-init'],
+    ['a value that is not a number', '80x', 'changed-since-init'],
+    ['a plain gid', '80', undefined],
+  ] as const)('reads a current hook whose recorded private gid is %s as edited or not, with the manifest gone (issue 269)', (_label, gid, reason) => {
+    const repo = gitRepo();
+    init(repo, { runtime: recordedRuntime() });
+    rmSync(path.join(repo, '.guardrails'), { recursive: true, force: true });
+    const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+    const before = readFileSync(hookPath, 'utf8');
+    const edited = before.replace(/^conductor_private_gid='[^']*'$/m, `conductor_private_gid='${gid}'`);
+    expect(edited).toContain(`conductor_private_gid='${gid}'`);
+    writeFileSync(hookPath, edited);
+
+    const result = init(repo, { runtime: recordedRuntime() });
+
+    expect(result.conflicts[0]?.reason).toBe(reason);
   });
 
   // Review round 2, finding 1: realpathSync keeps the case a path was typed
@@ -6149,24 +6210,15 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
   function installHook(repo: string, runtime: Parameters<typeof renderHook>[0]): string {
     const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
     mkdirSync(path.dirname(hook), { recursive: true });
+    // privateGid left out: the one init would record here. Given, null
+    // included, it is written as given, so a test can record none.
     const recorded =
-      runtime === null ? null : { ...runtime, privateGid: runtime.privateGid ?? expectedPrivateGid() };
+      runtime === null
+        ? null
+        : { ...runtime, privateGid: runtime.privateGid === undefined ? expectedPrivateGid() : runtime.privateGid };
     writeFileSync(hook, renderHook(recorded));
     chmodSync(hook, 0o755);
     return hook;
-  }
-
-  /** Whether group write on `dir` is one the hook admits at commit (issue 269). */
-  function groupAdmittedAtCommit(dir: string): boolean {
-    const gid = statSync(dir).gid;
-    if (process.platform === 'darwin') {
-      return gid === 0 || gid === 80;
-    }
-    if (process.platform !== 'linux') {
-      return false;
-    }
-    const proved = expectedPrivateGid();
-    return proved !== null && String(gid) === proved;
   }
 
   /** A PATH directory with git, and a conductor that says it ran and with what PATH. */
@@ -6175,6 +6227,42 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
     shim(dir, 'conductor', `#!/bin/sh\necho "conductor on PATH ran: $*" >&2\necho "conductor on PATH saw PATH: $PATH" >&2\nexit ${code}\n`);
     return dir;
   }
+
+  /**
+   * The same PATH, led by a uname that answers `system`, so the hook takes
+   * that operating system's group rule whatever the runner is (issue 269).
+   * The hook asks "uname -s" through the PATH it was given.
+   */
+  function pathAs(system: 'Linux' | 'Darwin' | 'FreeBSD'): string {
+    const dir = pathWithConductor();
+    shim(dir, 'uname', `#!/bin/sh\necho ${system}\n`);
+    return pathLedBy(dir);
+  }
+
+  /**
+   * Gives every path listed a group `wanted` accepts and returns its gid.
+   * The group they have is kept when it will do; otherwise one of this
+   * account's own groups is used, which an owner may always change to.
+   * Undefined when this account is in no such group.
+   */
+  function groupFor(wanted: (gid: number) => boolean, ...paths: string[]): number | undefined {
+    const first = paths[0] as string;
+    const now = statSync(first).gid;
+    const gid = [now, ...(process.getgroups?.() ?? [])].find(wanted);
+    if (gid === undefined) {
+      return undefined;
+    }
+    for (const each of paths) {
+      chownSync(each, statSync(each).uid, gid);
+    }
+    return gid;
+  }
+
+  const notWheelOrAdmin = (gid: number): boolean => gid !== 0 && gid !== 80;
+  // The groups Darwin admits, when this account is in one: an admin account
+  // on macOS is in 80. A hosted Linux runner is in neither.
+  const WHEEL_OR_ADMIN = (process.getgroups?.() ?? []).find((gid) => gid === 0 || gid === 80);
+  const IN_GROUP_ZERO = (process.getgroups?.() ?? []).includes(0);
 
   function runUnderSh(repo: string, hook: string, pathValue: string, extra: Record<string, string> = {}) {
     const env = { ...childEnv(pathValue), ...extra };
@@ -6235,6 +6323,11 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
    * so chmod 775 or 1775 after init still put that directory on PATH and a
    * planted gate ran. The reproduction is the same as issue 255's, with
    * group write in place of write by everyone.
+   *
+   * Every case names the operating system the hook is to believe (pathAs)
+   * and the gid it recorded, so each one runs the same way on the macOS
+   * and the Linux runner: none depends on the group the runner's temporary
+   * directory happens to have.
    */
   it.each(['node', 'install', 'command'] as const)(
     'does not put the recorded %s directory on PATH once it is group-writable by a group that admits others (issue 269)',
@@ -6245,18 +6338,14 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
       const bin = path.join(parent, 'b');
       mkdirSync(bin);
       chmodSync(bin, 0o755);
-      const hook = installHook(repo, { node, entry, bin, commandDir });
+      // Linux with no private gid recorded: no group is admitted.
+      const hook = installHook(repo, { node, entry, bin, commandDir, privateGid: null });
       const dir = which === 'node' ? path.dirname(node) : which === 'install' ? bin : commandDir;
       const planted = shim(dir, 'dep-guard', '#!/bin/sh\necho "planted gate ran" >&2\nexit 0\n');
       chmodSync(dir, 0o775);
       try {
-        const run = runUnderSh(repo, hook, pathLedBy(pathWithConductor()));
+        const run = runUnderSh(repo, hook, pathAs('Linux'));
 
-        if (groupAdmittedAtCommit(dir)) {
-          expect(run.status).toBe(0);
-          expect(pathSeen(run.stderr)).toContain(dir);
-          return;
-        }
         expect(run.status).toBe(0);
         expect(pathSeen(run.stderr)).not.toContain(dir);
         expect(run.stderr).not.toContain(`planted gate ran`);
@@ -6268,11 +6357,27 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
           expect(run.stderr).toContain('recorded node ran');
         }
         expect(planted).toBe(path.join(dir, 'dep-guard'));
+        // That the refusal was asserted on this runner, in the CI log:
+        // runner values only.
+        process.stderr.write(
+          `issue 269 hook check: ${process.platform} runner, hook told Linux with no gid recorded, ` +
+            `${which} directory gid ${statSync(dir).gid} mode 0775: refused, as asserted\n`
+        );
       } finally {
         chmodSync(dir, 0o755);
       }
     }
   );
+
+  // Which of the two cases that need a group this account may not be in
+  // ran, in the CI log, so a skipped one is seen and not assumed.
+  beforeAll(() => {
+    process.stderr.write(
+      `issue 269 hook check: Darwin admission of wheel or admin ` +
+        `${WHEEL_OR_ADMIN === undefined ? 'SKIPPED, this account is in neither group 0 nor group 80' : `runs, with gid ${WHEEL_OR_ADMIN}`}; ` +
+        `a gid 0 directory on Linux ${IN_GROUP_ZERO ? 'runs' : 'SKIPPED, this account is not in group 0'}\n`
+    );
+  });
 
   it.each(['node', 'install', 'command'] as const)(
     'does not put the recorded %s directory on PATH once it is sticky and group-writable by a group that admits others (issue 269)',
@@ -6283,16 +6388,12 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
       const bin = path.join(parent, 'b');
       mkdirSync(bin);
       chmodSync(bin, 0o755);
-      const hook = installHook(repo, { node, entry, bin, commandDir });
+      const hook = installHook(repo, { node, entry, bin, commandDir, privateGid: null });
       const dir = which === 'node' ? path.dirname(node) : which === 'install' ? bin : commandDir;
       chmodSync(dir, 0o1775);
       try {
-        const run = runUnderSh(repo, hook, pathLedBy(pathWithConductor()));
+        const run = runUnderSh(repo, hook, pathAs('Linux'));
 
-        if (groupAdmittedAtCommit(dir)) {
-          expect(pathSeen(run.stderr)).toContain(dir);
-          return;
-        }
         expect(run.status).toBe(0);
         expect(pathSeen(run.stderr)).not.toContain(dir);
         expect(run.stderr).toContain('writable by a group that admits other accounts');
@@ -6302,44 +6403,185 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
     }
   );
 
-  it('still puts a recorded PATH directory on PATH when it is group-writable by a group the hook admits (issue 269)', () => {
+  /**
+   * Who the hook refuses for one group-writable command directory, by the
+   * operating system it believes and the gid it recorded. `recorded` is
+   * given the directory's own gid, so a case can record that gid, another,
+   * or a spelling of it the hook must not read as a gid.
+   */
+  it.each([
+    ['Linux with another gid recorded', 'Linux', (gid: number) => String(gid + 1)],
+    ['Linux with the gid recorded behind a leading zero', 'Linux', (gid: number) => `0${gid}`],
+    ['Linux with gid 0 recorded', 'Linux', () => '0'],
+    ['Linux with a recorded value that is not a number', 'Linux', (gid: number) => `${gid}x`],
+    ['an operating system that is neither Linux nor Darwin, with the gid recorded', 'FreeBSD', (gid: number) => String(gid)],
+    ['Darwin when the group is neither wheel nor admin, with the gid recorded', 'Darwin', (gid: number) => String(gid)],
+  ] as const)('refuses a group-writable command directory on %s (issue 269)', (_label, system, recorded) => {
     const repo = gitRepo();
     const parent = cleanParent();
     const { node, entry, commandDir } = chainUnder(parent);
-    const hook = installHook(repo, { node, entry, bin: null, commandDir });
-    chmodSync(commandDir, 0o775);
-    try {
-      const run = runUnderSh(repo, hook, pathLedBy(pathWithConductor()));
+    const gid = groupFor(notWheelOrAdmin, commandDir);
+    expect(gid).toBeDefined();
+    const hook = installHook(repo, { node, entry, bin: null, commandDir, privateGid: recorded(gid as number) });
+    // With the sticky bit too: on a directory the hook puts on PATH it
+    // excuses nothing, and only the check over those directories alone
+    // says so.
+    for (const mode of [0o775, 0o1775]) {
+      chmodSync(commandDir, mode);
+      try {
+        const run = runUnderSh(repo, hook, pathAs(system));
 
-      if (!groupAdmittedAtCommit(commandDir)) {
+        expect(run.status).toBe(0);
+        expect(run.stderr).toContain('recorded node ran');
         expect(pathSeen(run.stderr)).not.toContain(commandDir);
-        return;
+        expect(run.stderr).toContain('writable by a group that admits other accounts');
+      } finally {
+        chmodSync(commandDir, 0o755);
       }
+    }
+  });
+
+  it('still puts a recorded PATH directory on PATH when it is group-writable by the private gid recorded on Linux (issue 269)', () => {
+    const repo = gitRepo();
+    const parent = cleanParent();
+    const { node, entry, commandDir } = chainUnder(parent);
+    const gid = groupFor((each) => each !== 0, commandDir, entry);
+    expect(gid).toBeDefined();
+    const hook = installHook(repo, { node, entry, bin: null, commandDir, privateGid: String(gid) });
+    chmodSync(commandDir, 0o775);
+    chmodSync(entry, 0o664);
+    try {
+      const run = runUnderSh(repo, hook, pathAs('Linux'));
+
       expect(run.status).toBe(0);
       expect(run.stderr).toContain('recorded node ran');
+      expect(run.stderr).not.toContain('writable by a group');
       expect(pathSeen(run.stderr)).toContain(commandDir);
     } finally {
       chmodSync(commandDir, 0o755);
+      chmodSync(entry, 0o644);
     }
   });
+
+  // Darwin admits wheel (0) and admin (80) and records no gid. Making a
+  // directory one of those needs an account that is in one, which an admin
+  // account on macOS is and a hosted Linux runner is not: there this is
+  // skipped by name, and the refusal half above still runs.
+  (WHEEL_OR_ADMIN === undefined ? it.skip : it)(
+    `still puts a recorded PATH directory on PATH when it is group-writable by wheel or admin on Darwin (issue 269)${
+      WHEEL_OR_ADMIN === undefined ? ' (skipped: this account is in neither group 0 nor group 80)' : ''
+    }`,
+    () => {
+      const repo = gitRepo();
+      const parent = cleanParent();
+      const { node, entry, commandDir } = chainUnder(parent);
+      expect(groupFor((each) => each === WHEEL_OR_ADMIN, commandDir)).toBe(WHEEL_OR_ADMIN);
+      const hook = installHook(repo, { node, entry, bin: null, commandDir, privateGid: null });
+      chmodSync(commandDir, 0o775);
+      try {
+        const run = runUnderSh(repo, hook, pathAs('Darwin'));
+
+        expect(run.status).toBe(0);
+        expect(run.stderr).toContain('recorded node ran');
+        expect(run.stderr).not.toContain('writable by a group');
+        expect(pathSeen(run.stderr)).toContain(commandDir);
+      } finally {
+        chmodSync(commandDir, 0o755);
+      }
+    }
+  );
+
+  // Linux never admits gid 0, recorded or not. A directory in group 0 needs
+  // an account that is in it; elsewhere this is skipped by name, and the
+  // leading-zero case above pins the same line of the hook.
+  (IN_GROUP_ZERO ? it : it.skip)(
+    `refuses a command directory group-writable by gid 0 on Linux even with gid 0 recorded (issue 269)${
+      IN_GROUP_ZERO ? '' : ' (skipped: this account is not in group 0)'
+    }`,
+    () => {
+      const repo = gitRepo();
+      const parent = cleanParent();
+      const { node, entry, commandDir } = chainUnder(parent);
+      expect(groupFor((each) => each === 0, commandDir)).toBe(0);
+      const hook = installHook(repo, { node, entry, bin: null, commandDir, privateGid: '0' });
+      chmodSync(commandDir, 0o775);
+      try {
+        const run = runUnderSh(repo, hook, pathAs('Linux'));
+
+        expect(pathSeen(run.stderr)).not.toContain(commandDir);
+        expect(run.stderr).toContain('writable by a group that admits other accounts');
+      } finally {
+        chmodSync(commandDir, 0o755);
+      }
+    }
+  );
 
   it('does not run a recorded entry that is sticky and group-writable by a group that admits others (issue 269)', () => {
     const repo = gitRepo();
     const parent = cleanParent();
     const { node, entry, commandDir } = chainUnder(parent);
-    const hook = installHook(repo, { node, entry, bin: null, commandDir });
+    const hook = installHook(repo, { node, entry, bin: null, commandDir, privateGid: null });
     chmodSync(entry, 0o1664);
     try {
-      const run = runUnderSh(repo, hook, pathLedBy(pathWithConductor()));
+      // The sticky bit has to be on the file for this to test what it says.
+      expect(statSync(entry).mode & 0o7777).toBe(0o1664);
+      const run = runUnderSh(repo, hook, pathAs('Linux'));
 
-      if (groupAdmittedAtCommit(entry)) {
-        expect(run.stderr).toContain('recorded node ran');
-        return;
-      }
+      expect(run.status).toBe(0);
+      expect(run.stderr).toContain('conductor on PATH ran');
       expect(run.stderr).not.toContain('recorded node ran');
       expect(run.stderr).toContain('writable by a group that admits other accounts');
     } finally {
       chmodSync(entry, 0o644);
+    }
+  });
+
+  it('does not run a recorded entry that is sticky and writable by everyone: the sticky bit excuses a directory only (issue 269)', () => {
+    const repo = gitRepo();
+    const parent = cleanParent();
+    const { node, entry, commandDir } = chainUnder(parent);
+    const hook = installHook(repo, { node, entry, bin: null, commandDir, privateGid: null });
+    // Writable by everyone and not by the group, so only the first check,
+    // the one for write by everyone, can be what refuses it.
+    chmodSync(entry, 0o1646);
+    try {
+      expect(statSync(entry).mode & 0o7777).toBe(0o1646);
+      const run = runUnderSh(repo, hook, pathAs('Linux'));
+
+      expect(run.status).toBe(0);
+      expect(run.stderr).toContain('conductor on PATH ran');
+      expect(run.stderr).not.toContain('recorded node ran');
+      expect(run.stderr).toContain(`${entry} is a symbolic link, is owned by a user other than you or root, or is writable by everyone`);
+    } finally {
+      chmodSync(entry, 0o644);
+    }
+  });
+
+  it.each([
+    ['refuses a recorded path under a group-writable directory', 0o775, false],
+    ['accepts a recorded path under a group-writable directory with the sticky bit', 0o1775, true],
+  ] as const)('%s (issue 269)', (_label, mode, used) => {
+    const repo = gitRepo();
+    const parent = cleanParent();
+    const shared = path.join(parent, 'shared');
+    mkdirSync(shared);
+    const { node, entry, commandDir } = chainUnder(shared);
+    const hook = installHook(repo, { node, entry, bin: null, commandDir, privateGid: null });
+    chmodSync(shared, mode);
+    try {
+      const run = runUnderSh(repo, hook, pathAs('Linux'));
+
+      expect(run.status).toBe(0);
+      if (used) {
+        expect(run.stderr).toContain('recorded node ran');
+        expect(pathSeen(run.stderr)).toContain(commandDir);
+      } else {
+        expect(run.stderr).toContain('conductor on PATH ran');
+        expect(run.stderr).toContain(`${shared} is a symbolic link`);
+        expect(pathSeen(run.stderr)).not.toContain(commandDir);
+      }
+    } finally {
+      chmodSync(shared, 0o755);
     }
   });
 
