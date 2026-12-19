@@ -47,6 +47,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
+| v1.2.3 | package | 1.2.3 | dep-guard 0.23.0 (from 0.22.1), vault-guard 1.15.3 (from 1.15.2), intent-guard 1.13.0 (from 1.11.0). What to do: [Upgrading to v1.2.3](#upgrading-to-v123) |
 | v1.2.2 | package | 1.2.2 | vault-guard 1.15.2 (from 1.15.0); dep-guard 0.22.1 and intent-guard 1.11.0 unchanged. What to do: [Upgrading to v1.2.2](#upgrading-to-v122) |
 | v1.2.1 | package | 1.2.1 | none (gate defaults unchanged: dep-guard 0.22.1, vault-guard 1.15.0, intent-guard 1.11.0) |
 | v1.2.0 | package | 1.2.0 | none (gate defaults unchanged: dep-guard 0.22.1, vault-guard 1.15.0, intent-guard 1.11.0) |
@@ -76,6 +77,51 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.5.1 | action-only | 0.5.0 | dep-guard 0.8.0 (from 0.7.0), intent-guard 1.6.0 (from 1.5.2) |
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
+
+## Upgrading to v1.2.3
+
+Four things can need action. CHANGELOG.md, section 1.2.3, has the detail.
+
+- **The gate pins.** All three defaults move: dep-guard 0.23.0,
+  vault-guard 1.15.3 and intent-guard 1.13.0. On a pull request a
+  `dep-guard-version` of 0.22.1 or 0.22.2, a `vault-guard-version` of
+  1.15.2, an `intent-guard-version` of 1.11.0 or 1.12.0, or a
+  `conductor-version` of 1.2.2 or lower, is refused by the backward-pin
+  rule: remove the input, or raise it to at least the default, in the same
+  pull request that moves the action ref.
+- **What the newer gates block.** vault-guard 1.15.3 can newly block an EC
+  private key written with explicit curve parameters and folded narrower
+  than 40 columns. intent-guard 1.12.0 can newly block a change to a
+  dependency file it did not report before, when the contract sets
+  `allow_new_dependencies: false`. intent-guard 1.13.0 stops blocking a
+  constraint whose `source` is `continue-rules` or `kiro-steering`: if a
+  contract lists one by hand and you rely on it to block, re-record it as
+  `user-stated` or promote it with `intent-guard correct --promote`.
+  dep-guard 0.23.0 moves no verdict. No baseline of any gate needs
+  regenerating.
+- **The pre-commit hook.** Re-run `conductor init --hook` from the main
+  checkout of each repository that has one, to get the hook of this
+  release. An unedited hook written by 1.0.0, 1.1.0, 1.2.0, 1.2.1 or 1.2.2
+  is recognised and updated in place; a hook somebody edited is refused,
+  as before. Until you re-run it, an existing 1.2.2 hook keeps working as
+  it did: group write on the paths it recorded was judged once, by init,
+  and is not tested again at commit. After the re-run, a recorded path or a
+  directory the hook puts on PATH that has become writable by a group other
+  than wheel or admin (macOS) or your private group (Linux) is not used:
+  the hook says which and why on stderr and looks conductor up on PATH,
+  and blocks the commit with exit 1 when there is none. A checkout
+  `node_modules/.bin` or a recorded install whose path holds a colon is not
+  put on PATH either; move the checkout to a path with no colon.
+  `conductor init --hook --json` can now carry `hookRuntime.privateGid`.
+  See the [adopter runbook](adopter-runbook.md).
+- **Text you may parse.** Three hook sentences on stderr changed or are
+  new: the refusal of a recorded path now ends "or is writable by a group
+  that admits other accounts", and two sentences say that a checkout
+  `node_modules/.bin`, or the install recorded at init, holds a ':' and is
+  not put on PATH. A dep-guard typosquat finding's message has new
+  sentences about arriving only through the lockfile and about weekly
+  downloads. Rule ids, exit codes, the verdict token and the report line
+  shapes are unchanged.
 
 ## Upgrading to v1.2.2
 
