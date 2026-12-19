@@ -22,9 +22,26 @@ likely to be a version bump someone forgot to commit than a deliberate one.
   only: a recorded file that is group-writable is refused even with the
   sticky bit. Re-run `conductor init --hook` to get the new hook; an
   unedited 1.2.2 hook is recognised and updated in place.
+  A recorded file that is writable by everyone is refused even with the
+  sticky bit, where 1.2.2 accepted it. On Linux the hook reads the
+  recorded gid only as a decimal with no leading zero; any other value
+  admits no group, and init reads such a hook as edited.
 - A checkout `node_modules/.bin` or recorded install whose path holds a
   colon is no longer put on PATH (issue 239), matching the node's directory
-  and the command directory.
+  and the command directory. The hook says so on stderr, and when no
+  conductor is found its last line names the colon only if the checkout has
+  a `node_modules/.bin`; a checkout with none gets the usual not-found
+  advice.
+- Output adopters may parse. `conductor init --hook --json` has one new
+  field, `hookRuntime.privateGid`: the Linux private gid init proved, as a
+  string of digits, or null. Three hook sentences on stderr changed or are
+  new: the refusal of a recorded path now ends "or is writable by a group
+  that admits other accounts"; "conductor: this checkout's
+  node_modules/.bin holds a ':', so it is not put on PATH."; and
+  "conductor: the install recorded at init, <path>, holds a ':', so it is
+  not put on PATH.".
+- `conductor init --hook` looks up the Linux private group at most once per
+  run. Each lookup is three getent calls.
 
 ## [1.2.2] - 2026-12-16
 

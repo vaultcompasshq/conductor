@@ -247,11 +247,13 @@ from the user database, and it counts as private only when `getent group
 and `getent passwd` lists exactly one account with that primary gid, the
 user's own, with the user's name and uid, so any other line with that
 primary gid refuses, whatever its name, a second line for the same uid
-included. getent is run only on Linux, only when every entry refused
-without a private group is refused for group write alone, and each by a
-group whose gid is the user's primary gid and not 0, the only gid a proof
-could admit (an owner or a world-writable entry stands whatever the group,
-and a sticky ancestor passes whatever its group), from `/usr/bin/getent` or `/bin/getent`, with
+included. getent is run only on Linux, at most once per run of init: when
+every entry refused without a private group is refused for group write
+alone, and each by a group whose gid is the user's primary gid and not 0,
+the only gid a proof could admit (an owner or a world-writable entry stands
+whatever the group, and a sticky ancestor passes whatever its group), and
+whenever a runtime is recorded, since the hook records the gid it proved
+(issue 269); from `/usr/bin/getent` or `/bin/getent`, with
 no shell, `LC_ALL=C` as its whole environment, a time limit and an output
 limit; any error, non-zero exit, time-out, carriage return or line that
 does not parse proves nothing, and group write is then refused as before
@@ -314,8 +316,11 @@ node's own directory, the recorded install, the command directory) makes
 the path unused when one of them is writable by everyone at all, sticky
 bit or not (issue 255). Group write is tested the same way (issue 269),
 with the groups init admits: wheel or admin on Darwin, the private gid
-recorded at init on Linux, and no group elsewhere. The hook does not call
-getent at commit. The
+recorded at init on Linux, and no group elsewhere. The recorded gid is read
+only as a decimal with no leading zero; any other value admits no group.
+The sticky bit excuses a directory above a recorded path, never a recorded
+file, for group write and for write by everyone alike. The hook does not
+call getent at commit. The
 command directory and the install are then not put on `PATH`, nor is the
 node's directory, and a failed node or entry falls back to the conductor on
 `PATH`, naming the path on stderr. A recorded path that is not there when
