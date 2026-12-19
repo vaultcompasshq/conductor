@@ -135,7 +135,7 @@ jobs:
           echo "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108  $bin/osv-scanner" | sha256sum -c -
           chmod +x "$bin/osv-scanner"
           echo "$bin" >> "$GITHUB_PATH"
-      - uses: vaultcompasshq/conductor@be825dd6e6713fd5f9447d032f359842c3b63f18 # v1.2.2
+      - uses: vaultcompasshq/conductor@39c402e317e102a287ba9ead399120d7fa083db4 # v1.2.3
         with:
           stage: ${{ github.event_name == 'push' && 'push' || 'ci' }}
       - uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
@@ -827,8 +827,8 @@ request being judged, and the version-pin protection described above
 "protects nothing" against a tree that controls its own judge (the
 validate step's own comment in `action.yml` says so in those words). A tag
 moves when someone pushes it. Name this action by owner and the full commit
-SHA instead. The recipes in this README name v1.2.2 that way, as
-`vaultcompasshq/conductor@be825dd6e6713fd5f9447d032f359842c3b63f18 # v1.2.2`.
+SHA instead. The recipes in this README name v1.2.3 that way, as
+`vaultcompasshq/conductor@39c402e317e102a287ba9ead399120d7fa083db4 # v1.2.3`.
 
 ```yaml
 name: guardrails
@@ -850,7 +850,7 @@ jobs:
         with:
           node-version: '22.23.4'
       - id: conductor
-        uses: vaultcompasshq/conductor@be825dd6e6713fd5f9447d032f359842c3b63f18 # v1.2.2
+        uses: vaultcompasshq/conductor@39c402e317e102a287ba9ead399120d7fa083db4 # v1.2.3
         with:
           output: conductor.sarif
       - uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
@@ -962,7 +962,7 @@ jobs:
       # installs those itself, globally. Leave conductor-version unset so the
       # umbrella is the default in the pinned action.yml.
       - id: conductor
-        uses: vaultcompasshq/conductor@be825dd6e6713fd5f9447d032f359842c3b63f18 # v1.2.2
+        uses: vaultcompasshq/conductor@39c402e317e102a287ba9ead399120d7fa083db4 # v1.2.3
         with:
           output: conductor.sarif
           # The gate versions are left out on purpose: the defaults travel
@@ -1240,7 +1240,7 @@ jobs:
         # seconds) plus 300 seconds for the preview, rounded up. A step
         # timeout below that can kill a full gitleaks scan and leave no verdict.
         timeout-minutes: 30
-        uses: vaultcompasshq/conductor@be825dd6e6713fd5f9447d032f359842c3b63f18 # v1.2.2
+        uses: vaultcompasshq/conductor@39c402e317e102a287ba9ead399120d7fa083db4 # v1.2.3
         with:
           pr-comment: true
           advisory: true
@@ -1393,7 +1393,7 @@ step and add `pull-requests: write` to the job's `permissions`:
       # the pull request runs before the action in this job: no install, build
       # or test step here; those belong in a separate job. ...
       - id: conductor
-        uses: vaultcompasshq/conductor@be825dd6e6713fd5f9447d032f359842c3b63f18 # v1.2.2
+        uses: vaultcompasshq/conductor@39c402e317e102a287ba9ead399120d7fa083db4 # v1.2.3
         with:
           output: conductor.sarif
           pr-comment: true
@@ -1540,12 +1540,12 @@ per pull request.
 
 ```yaml
       - id: conductor-package-a
-        uses: vaultcompasshq/conductor@be825dd6e6713fd5f9447d032f359842c3b63f18 # v1.2.2
+        uses: vaultcompasshq/conductor@39c402e317e102a287ba9ead399120d7fa083db4 # v1.2.3
         with:
           pr-comment: true
           pr-comment-marker: 'package-a'
       - id: conductor-package-b
-        uses: vaultcompasshq/conductor@be825dd6e6713fd5f9447d032f359842c3b63f18 # v1.2.2
+        uses: vaultcompasshq/conductor@39c402e317e102a287ba9ead399120d7fa083db4 # v1.2.3
         with:
           pr-comment: true
           pr-comment-marker: 'package-b'
