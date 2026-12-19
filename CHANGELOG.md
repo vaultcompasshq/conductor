@@ -14,6 +14,84 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-18
+
+**A patch release with a security fix to the pre-commit hook (issue 269),
+a hook fix for a path that holds a colon (issue 239), and all three gate
+defaults moved: dep-guard 0.23.0, vault-guard 1.15.3 and intent-guard
+1.13.0.** Before, the hook tested group write on the paths it puts on PATH
+only once, at `conductor init --hook`; a directory made group-writable after
+init was still used at every commit, so a member of that group could add a
+program named like a gate beside node. The hook now applies at every commit
+the group rule init applies: wheel or admin on macOS, the private gid init
+recorded on Linux, and no group elsewhere. It adds no flag, policy-file
+key, Action input, rule id or notification, and no exit code changes
+meaning; the new output is one optional field in `conductor init --hook
+--json`, `hookRuntime.privateGid`, which is not part of the surface the
+stability policy lists, so it is a patch, as 1.2.1 and 1.2.2 were. The gate
+defaults are on their own clock under that policy, and a newer gate can
+change a verdict in a patch. The `conductor-version` default and its tag
+constant move to 1.2.3.
+
+Behaviour changes, stated plainly:
+
+- A hook written by this release refuses, at every commit, a recorded path
+  or a directory it puts on PATH that is writable by a group other than the
+  ones init admits, and a recorded file that is writable by everyone or by
+  such a group even with the sticky bit. It says so on stderr and looks
+  conductor up on PATH, and blocks the commit with exit 1 when there is
+  none. A hook written by 1.2.2 or earlier keeps its init-only group-write
+  check until `conductor init --hook` is re-run.
+- A checkout `node_modules/.bin` or a recorded install whose path holds a
+  colon is not put on PATH. When the checkout has its own conductor there,
+  the hook does not fall back to the recorded one; when no conductor is
+  on PATH either, it blocks the commit with exit 1 and its last line names
+  the colon. Move the checkout to a path with no colon.
+- dep-guard 0.23.0 (from 0.22.1, so 0.22.2 too). A typosquat finding on a
+  name no manifest declares says it arrived only through the lockfile, in
+  its message and as `details.arrivedVia`, and names up to three parent
+  packages from an npm lockfile (`details.lockfileParents`), each named
+  only when it is shaped like an npm package name. With `--online` it
+  carries `details.onlineWeeklyDownloads`. No severity is lowered, no
+  verdict moves, no fingerprint input changed, so no baseline needs
+  regenerating; a consumer that reads the finding message sees new
+  sentences. 0.22.2 changed messages only: the hook `dep-guard init`
+  writes no longer suggests `git commit --no-verify`. It stops blocking
+  nothing.
+- vault-guard 1.15.3 (from 1.15.2) is a security fix (vault-guard issue
+  299): an EC private key written with explicit curve parameters and
+  folded narrower than 40 columns was declined as documentation and is now
+  reported. So the secrets gate can newly block on such a key. It stops
+  blocking nothing, and no exit status, JSON key, config key or baseline
+  format changes. Still missed: the same keys written as quoted or
+  concatenated string lines, and a body folded under 14 columns with no
+  END footer.
+- intent-guard 1.13.0 (from 1.11.0, so 1.12.0 too). 1.12.0 can newly
+  block: a contract with `allow_new_dependencies: false` now reports more
+  dependency files (split requirements and constraints files, files under
+  a `requirements/` directory, `package.yaml`, `package.json5`, `.npmrc`,
+  `.pnpmfile.cjs`, `.yarnrc.yml`, and Deno's manifest and lockfile).
+  1.13.0 STOPS blocking one thing: a strong constraint match whose source
+  is `continue-rules` or `kiro-steering` is capped at advisory, as the
+  other prose sources already were; no loader writes those sources into a
+  contract, so only a contract that lists one by hand is affected, and
+  re-recording it as `user-stated` or promoting it with `intent-guard
+  correct --promote` keeps it blocking. A capped finding carries
+  `advisory: true`; its message still starts with `advisory `, which is
+  what conductor reads, so the umbrella's report is unchanged.
+- A pull request that pins `dep-guard-version` to 0.22.1 or 0.22.2,
+  `vault-guard-version` to 1.15.2, `intent-guard-version` to 1.11.0 or
+  1.12.0, or `conductor-version` to 1.2.2 is now refused by the
+  backward-pin rule on a pull-request run; remove the input or raise it to
+  the default. The `TRUST_BASE_MIN_VERSION` floors stay dep-guard 0.10.1,
+  vault-guard 1.9.1 and intent-guard 1.8.1.
+
+On upgrade: to get the hook change, re-run `conductor init --hook` from the
+main checkout of each repository that has one. An unedited hook written by
+1.0.0, 1.1.0, 1.2.0, 1.2.1 or 1.2.2 is updated in place, and a hook
+somebody edited is still refused. See
+[Upgrading to v1.2.3](docs/upgrading.md#upgrading-to-v123).
+
 - The pre-commit hook now re-checks group write at every commit (issue 269),
   with the same groups init admits: wheel or admin on Darwin, the Linux
   private gid recorded at init, and no group elsewhere. A PATH directory

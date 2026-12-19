@@ -221,8 +221,8 @@ this repository's own workflows, or was run for this page on macOS with
 Node 22.23.4 and git 2.39.5. Anything else is marked as not verified.
 
 **Node 22 or later.** `package.json` declares `"node": ">=22"` in
-`engines`. Of the gate versions the Action pins by default, dep-guard 0.22.1
-declares `>=22` and vault-guard 1.15.2 `>=22.0.0`; intent-guard 1.11.0
+`engines`. Of the gate versions the Action pins by default, dep-guard 0.23.0
+declares `>=22` and vault-guard 1.15.3 `>=22.0.0`; intent-guard 1.13.0
 declares no `engines`. This repository's CI runs on Node 22.x, its release
 job and the recipes in this README pin 22.23.4. Under the Action the floor
 is also npm's: `action.yml` refuses an npm older than 10.5.2, which rules
@@ -456,7 +456,7 @@ required.
 
    Your terminal also shows one status line per gate, written to stderr so a
    CI job log has a per-gate record even when the report goes to a file,
-   such as `conductor: gate dependencies (dep-guard 0.22.1): ok, exit 0` or
+   such as `conductor: gate dependencies (dep-guard 0.23.0): ok, exit 0` or
    a `skipped (deferred to stage ci)` line for a deferred gate. They carry
    nothing the summary does not; to see only the summary, redirect stderr
    (`conductor run --staged --stage commit 2>/dev/null` in the hook).
@@ -464,21 +464,21 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 1.2.2
+   conductor 1.2.3
    verdict-token: blocked (1)
-   gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
-   gate secrets (vault-guard 1.15.2): ran, exit 1, 1 blocking
+   gate dependencies (dep-guard 0.23.0): ran, exit 0, 0 blocking
+   gate secrets (vault-guard 1.15.3): ran, exit 1, 1 blocking
    gate intent (intent-guard): skipped (deferred to stage ci)
    findings: 1 (1 blocking):
    finding: BLOCKING vault-guard vault-guard/anthropic jest.config.mjs:14: Possible secret of type 'anthropic'
    next-step: secrets (vault-guard) blocked. Full report: add --gate secrets --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
    conductor run: 2 gate(s), 1 finding(s)
 
-   dependencies  dep-guard 0.22.1  exit 0  153ms  via dep-guard on path
+   dependencies  dep-guard 0.23.0  exit 0  153ms  via dep-guard on path
      threshold medium   suppressed 0   ignored 0
      mode staged   corpusBuiltAt 2026-09-20T06:16:40.340Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
 
-   secrets  vault-guard 1.15.2  exit 1  105ms  via vault-guard on path
+   secrets  vault-guard 1.15.3  exit 1  105ms  via vault-guard on path
      BLOCKING  critical  vault-guard/anthropic  jest.config.mjs:14:12
          Possible secret of type 'anthropic'
      threshold medium   suppressed 0   ignored not reported
@@ -1089,10 +1089,10 @@ above and below say more about each.
 | `spec` | empty | An explicit spec for the intent gate, outranking a `Spec:` line and the branch-name convention. |
 | `output` | `conductor.sarif` | Where to write the SARIF log, relative to `working-directory`. |
 | `working-directory` | `.` | The repository root, when the checkout is not at the workspace root. |
-| `conductor-version` | `1.2.2` | The exact umbrella version to install. Leave it unset. |
-| `dep-guard-version` | `0.22.1` | The exact dep-guard version to install. Leave it unset unless pinning forward. |
-| `vault-guard-version` | `1.15.2` | The exact vault-guard version to install. Same rule. |
-| `intent-guard-version` | `1.11.0` | The exact intent-guard version to install. Same rule. |
+| `conductor-version` | `1.2.3` | The exact umbrella version to install. Leave it unset. |
+| `dep-guard-version` | `0.23.0` | The exact dep-guard version to install. Leave it unset unless pinning forward. |
+| `vault-guard-version` | `1.15.3` | The exact vault-guard version to install. Same rule. |
+| `intent-guard-version` | `1.13.0` | The exact intent-guard version to install. Same rule. |
 | `pr-comment` | `false` | Exactly `true` posts the text report as a sticky pull request comment. Needs `pull-requests: write`. |
 | `pr-comment-marker` | empty | A distinct marker per invocation when the Action runs more than once on one pull request. |
 | `advisory` | `false` | Exactly `true` makes a blocking finding exit 0; a gate that could not run still exits 2. |
@@ -1422,8 +1422,8 @@ them, one click away:
 ```text
 conductor verdict: blocked (1)
 
-gate dependencies (dep-guard 0.22.1): ran, exit 0, 0 blocking
-gate secrets (vault-guard 1.15.2): ran, exit 1, 1 blocking
+gate dependencies (dep-guard 0.23.0): ran, exit 0, 0 blocking
+gate secrets (vault-guard 1.15.3): ran, exit 1, 1 blocking
 gate vulnerabilities (osv-scanner version unknown): did not run (binary-missing)
 
 findings: 14 (12 blocking), the first 10:
