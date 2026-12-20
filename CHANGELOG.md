@@ -14,7 +14,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
-## [1.3.0] - 2026-12-19
+## [1.3.0] - 2026-12-20
 
 **A minor release: the text report says when the vulnerabilities gate's
 coverage was partial, and when a family gate ran from `PATH` rather than

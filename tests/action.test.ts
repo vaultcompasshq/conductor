@@ -2493,7 +2493,7 @@ function tagVersion(prefix: string): string {
  * below 1.2.3, 33 dep-guard below 0.23.0, 44 vault-guard below 1.15.3 and 22
  * intent-guard below 1.13.0, 134 pins in all. The conductor constant has
  * since moved to 1.3.0, which puts 1.2.3 below it too: 36 conductor below
- * 1.3.0 on the registry of 2026-12-19, 135 pins in all.
+ * 1.3.0 on the registry of 2026-12-20, 135 pins in all.
  *
  * Each value here is a version somebody could really have pinned, not a number
  * invented to be low. A raised constant leaves them valid, since they only have
