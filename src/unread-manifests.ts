@@ -11,7 +11,7 @@
 // listed because it can pin actions and a Dockerfile because it can name a
 // base image, and nothing in the run was set to scan either.
 
-import { OSV_LOCKFILE_ECOSYSTEMS } from './products.js';
+import { OSV_LOCKFILE_ECOSYSTEMS, type OsvEcosystemFamily, osvLockfileFamily, osvLockfileKind } from './products.js';
 
 /** Manifests: their dependencies reach the scanner only through a lockfile. */
 const MANIFEST_NAMES = new Set([
@@ -69,7 +69,11 @@ function kindOf(file: string): Kind | null {
   if (CONTAINER_NAMES.has(base) || /^Dockerfile(\..+)?$/.test(base) || /^docker-compose.*\.ya?ml$/.test(base)) {
     return 'container';
   }
-  if (/^requirements.*\.txt$/.test(base)) {
+  // The same names the vulnerabilities gate hands over as requirements files
+  // (src/products.ts#osvLockfileKind, one pattern list): a file it would never
+  // read as one (requirements2.txt) is not a requirements file that failed
+  // the pin check, and one it does read (dev-requirements.txt) is.
+  if (osvLockfileKind(base) === 'requirements') {
     return 'requirements';
   }
   if (UNREADABLE_LOCKFILES.has(base)) {
@@ -154,4 +158,172 @@ export function unreadManifestsNote(
     `Tracked files not handed to ${product}, which is handed lockfiles only, so its verdict does not cover them: ` +
     `${groups.join('; ')}${more}.`
   );
+}
+
+/**
+ * The ecosystems the report's not-covered line names, in the order it
+ * names them. A CLOSED SET: that line is a closed shape
+ * (src/output-text.ts#notCoveredLines), and action.yml and
+ * scripts/lib/pr-comment.mjs spell these same words.
+ */
+export const UNCOVERED_ECOSYSTEMS = [
+  'JavaScript',
+  'Python',
+  'Go',
+  'Rust',
+  'Ruby',
+  'PHP',
+  'Maven',
+  'Gradle',
+  'Swift',
+  'CocoaPods',
+  'Elixir',
+  'Dart',
+  'Deno',
+] as const;
+
+export type UncoveredEcosystemName = (typeof UNCOVERED_ECOSYSTEMS)[number];
+
+/** Why an ecosystem is not covered, in the order the line names them. A closed set too. */
+export const UNCOVERED_REASONS = ['no lockfile', 'unreadable lockfile', 'requirements not pinned'] as const;
+
+export type UncoveredReason = (typeof UNCOVERED_REASONS)[number];
+
+/** One ecosystem the gate's verdict does not cover, with every reason seen. */
+export interface UncoveredEcosystem {
+  ecosystem: UncoveredEcosystemName;
+  reasons: UncoveredReason[];
+}
+
+/** The ecosystem of a manifest or unreadable lockfile, by base name. */
+const ECOSYSTEM_OF: Readonly<Record<string, UncoveredEcosystemName>> = {
+  'package.json': 'JavaScript',
+  'pyproject.toml': 'Python',
+  Pipfile: 'Python',
+  'setup.py': 'Python',
+  'go.mod': 'Go',
+  'go.sum': 'Go',
+  'Gopkg.lock': 'Go',
+  'Cargo.toml': 'Rust',
+  Gemfile: 'Ruby',
+  'composer.json': 'PHP',
+  'pom.xml': 'Maven',
+  'build.gradle': 'Gradle',
+  'build.gradle.kts': 'Gradle',
+  'Package.swift': 'Swift',
+  Podfile: 'CocoaPods',
+  'Podfile.lock': 'CocoaPods',
+  'mix.exs': 'Elixir',
+  'pubspec.yaml': 'Dart',
+  'deno.lock': 'Deno',
+};
+
+/**
+ * The lockfile family whose handed lockfile covers a manifest of this
+ * ecosystem, or null where osv-scanner reads no lockfile of it (pom.xml,
+ * CocoaPods, Deno).
+ */
+const COVERED_BY: Readonly<Record<UncoveredEcosystemName, OsvEcosystemFamily | null>> = {
+  JavaScript: 'javascript',
+  Python: 'python',
+  Go: 'go',
+  Rust: 'rust',
+  Ruby: 'ruby',
+  PHP: 'php',
+  Maven: null,
+  Gradle: 'jvm',
+  Swift: 'swift',
+  CocoaPods: null,
+  Elixir: 'hex',
+  Dart: 'dart',
+  Deno: null,
+};
+
+const directoryOf = (file: string): string => (file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '');
+
+/**
+ * A handed file's lockfile family (src/products.ts#osvLockfileFamily) and
+ * the directory it covers, or null. gradle's verification-metadata.xml,
+ * handed only under a `gradle` directory, covers the project above it.
+ */
+function handedCoverage(file: string): { family: OsvEcosystemFamily; directory: string } | null {
+  const family = osvLockfileFamily(file);
+  if (family === null) {
+    return null;
+  }
+  const directory = directoryOf(file);
+  return { family, directory: file.endsWith('/verification-metadata.xml') ? directoryOf(directory) : directory };
+}
+
+/**
+ * The ecosystems part of whose dependencies the vulnerabilities gate was
+ * not handed, each with why, for the report's not-covered line: "Python
+ * (no lockfile), Gradle (no lockfile)". Empty when the repository is fully
+ * covered.
+ *
+ * The same files the note above names (`unreadManifestsNote`), skipping the
+ * same vendored directories, with two differences, both so the line claims
+ * no more than it knows. Workflow and container files are a separate, lower
+ * class and stay in the note only: nothing in the run was set to scan them,
+ * and they are not a dependency ecosystem the gate's verdict could be read
+ * as covering. And a manifest or an unreadable lockfile is covered when a
+ * handed lockfile of its own ecosystem sits in its directory or an ancestor
+ * (a pyproject.toml beside a poetry.lock, a go.sum beside a go.mod, a member
+ * crate under a root Cargo.lock), the rule the note already applies to a
+ * package.json. A requirements file that failed the pin check is never
+ * covered: it is a list of its own that was not read.
+ *
+ * Only an ancestor's lockfile covers a manifest, never a descendant's: a
+ * root pyproject.toml or build.gradle whose only lockfiles sit in
+ * subdirectories (a Gradle multi-project build that locks each subproject,
+ * say) is named "no lockfile", since nothing here can tell whether the root
+ * declares dependencies of its own that no lockfile resolves.
+ *
+ * Reporting only. Nothing that decides a verdict or an exit code reads it.
+ */
+export function uncoveredEcosystems(
+  tracked: readonly string[],
+  handed: ReadonlySet<string>
+): UncoveredEcosystem[] {
+  const coverage = [...handed].map(handedCoverage).filter((entry) => entry !== null);
+  const covers = (file: string, ecosystem: UncoveredEcosystemName): boolean => {
+    const family = COVERED_BY[ecosystem];
+    const directory = directoryOf(file);
+    return coverage.some(
+      (entry) =>
+        entry.family === family &&
+        (entry.directory === '' || directory === entry.directory || directory.startsWith(`${entry.directory}/`))
+    );
+  };
+  const seen = new Map<UncoveredEcosystemName, Set<UncoveredReason>>();
+  for (const file of tracked) {
+    if (file.split('/').some((segment) => SKIPPED_DIRS.has(segment)) || handed.has(file)) {
+      continue;
+    }
+    const kind = kindOf(file) ?? (isUnresolvedPackageJson(file, handed) ? 'manifest' : null);
+    let ecosystem: UncoveredEcosystemName | undefined;
+    let reason: UncoveredReason;
+    if (kind === 'requirements') {
+      ecosystem = 'Python';
+      reason = 'requirements not pinned';
+    } else if (kind === 'manifest' || kind === 'lockfile') {
+      ecosystem = ECOSYSTEM_OF[file.slice(file.lastIndexOf('/') + 1)];
+      reason = kind === 'manifest' ? 'no lockfile' : 'unreadable lockfile';
+      if (ecosystem === undefined || covers(file, ecosystem)) {
+        continue;
+      }
+    } else {
+      continue;
+    }
+    seen.set(ecosystem, (seen.get(ecosystem) ?? new Set<UncoveredReason>()).add(reason));
+  }
+  return UNCOVERED_ECOSYSTEMS.filter((ecosystem) => seen.has(ecosystem)).map((ecosystem) => ({
+    ecosystem,
+    reasons: UNCOVERED_REASONS.filter((reason) => seen.get(ecosystem)?.has(reason) === true),
+  }));
+}
+
+/** The list as the gate's line prints it: "Python (no lockfile), Gradle (no lockfile)". */
+export function notCoveredClause(list: readonly UncoveredEcosystem[]): string {
+  return list.map((entry) => `${entry.ecosystem} (${entry.reasons.join(', ')})`).join(', ');
 }

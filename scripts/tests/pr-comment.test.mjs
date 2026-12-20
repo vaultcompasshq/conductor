@@ -218,7 +218,7 @@ describe('the comment above the collapsed report', () => {
       NEW,
       '',
     ].join('\n');
-    expect(headBlock(text)).toEqual({ token: 'could-not-run', runLevel: [], gates: [MISSING], findings: [] });
+    expect(headBlock(text)).toEqual({ token: 'could-not-run', runLevel: [], gates: [MISSING], findings: [], notCovered: [] });
     const above = buildCommentBody(text).split('<details>')[0];
     expect(above).not.toContain('ran, exit 0');
     expect(above).not.toContain('pass');
@@ -239,7 +239,7 @@ describe('the comment above the collapsed report', () => {
     ]) {
       expect([bad, headBlock(report('verdict-token: pass', bad, RAN))]).toEqual([
         bad,
-        { token: 'pass', runLevel: [], gates: [], findings: [] },
+        { token: 'pass', runLevel: [], gates: [], findings: [], notCovered: [] },
       ]);
     }
   });
@@ -250,6 +250,7 @@ describe('the comment above the collapsed report', () => {
       runLevel: [PRESENT],
       gates: [RAN],
       findings: [],
+      notCovered: [],
     });
   });
 
@@ -280,7 +281,7 @@ describe('the comment above the collapsed report', () => {
   it('takes the count line alone when nothing blocks, and nothing under it', () => {
     const NONE = 'findings: 77 (0 blocking)';
     const head = headBlock(report('verdict-token: pass', RAN, NONE, NAMED, RAN));
-    expect(head).toEqual({ token: 'pass', runLevel: [], gates: [RAN], findings: [NONE] });
+    expect(head).toEqual({ token: 'pass', runLevel: [], gates: [RAN], findings: [NONE], notCovered: [] });
     expect(buildCommentBody(report('verdict-token: pass', RAN, NONE)).split('\n').slice(3, 13)).toEqual([
       'conductor verdict: pass',
       '',

@@ -147,6 +147,19 @@ const NEXT_STEP_MAX = 5;
 // The line conductor prints directly under the head block on every report
 // that has gate lines. The nothing-scanned lines are believed only above it.
 const REPORT_COUNT_LINE = /^conductor run: [0-9]+ gate\(s\), [0-9]+ finding\(s\)$/;
+// THE NOT-COVERED LINE (src/output-text.ts, notCoveredLines): the ecosystems
+// the vulnerabilities gate's verdict does not cover, each with why, from two
+// closed sets. Directly UNDER the count line and never in the head block,
+// since every head-block reader an Action has shipped stops at the first
+// line it does not know; read only there (readHead).
+const COVERAGE_REASON = '(?:no lockfile|unreadable lockfile|requirements not pinned)';
+const COVERAGE_ITEM =
+  '(?:JavaScript|Python|Go|Rust|Ruby|PHP|Maven|Gradle|Swift|CocoaPods|Elixir|Dart|Deno) ' +
+  `\\(${COVERAGE_REASON}(?:, ${COVERAGE_REASON}){0,2}\\)`;
+const NOT_COVERED_LINE = new RegExp(
+  '^not-covered: (?:dependencies|secrets|intent|secrets-history|vulnerabilities) ' +
+    `\\((?:dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)\\): ${COVERAGE_ITEM}(?:, ${COVERAGE_ITEM}){0,12}$`
+);
 const RUN_LEVEL_LINE = new RegExp(
   '^(?:present-on-base: [0-9]+ reported, not blocking' +
     '|intent-spec: (?:none chosen, two or more specs matched the branch equally' +
@@ -225,7 +238,7 @@ function readHead(reportText) {
       return { head: null, pointerAt: -1 };
     }
   }
-  const head = { token: token[1], runLevel: [], gates: [], findings: [] };
+  const head = { token: token[1], runLevel: [], gates: [], findings: [], notCovered: [] };
   let named = 0;
   let pointerAt = -1;
   // The first line the loop below did not take.
@@ -293,6 +306,15 @@ function readHead(reportText) {
     if (pending.length > 0 && next < HEAD_LINES_MAX && REPORT_COUNT_LINE.test(lines[next] ?? '')) {
       head.runLevel.push(...pending);
     }
+    // The not-covered line: only directly under the count line the head block
+    // ends at, the one place it is printed, and only whole. Shown under the
+    // gate rows.
+    if (next < HEAD_LINES_MAX && REPORT_COUNT_LINE.test(lines[next] ?? '')) {
+      const line = lines[next + 1] ?? '';
+      if (line.length <= HEAD_LINE_MAX && NOT_COVERED_LINE.test(line)) {
+        head.notCovered.push(line);
+      }
+    }
   }
   return { head, pointerAt };
 }
@@ -321,7 +343,7 @@ function headLines(head) {
     ...head.runLevel
       .filter((line) => !NEW_IN_PR_LINE.test(line) && !leadsTheComment(line))
       .flatMap((line) => [line, '']),
-    ...fenced(head.gates),
+    ...fenced([...head.gates, ...head.notCovered]),
     ...fenced(head.findings),
   ];
 }

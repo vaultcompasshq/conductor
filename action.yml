@@ -1579,6 +1579,24 @@ runs:
               # the summary above the gate rows, with the run-level lines.
               nothing_scanned_shape='^nothing-scanned: (nothing is staged, so [0-9]+ gate\(s\) run on the staged set had nothing to scan|[0-9]+ gate\(s\) reported 0 files scanned)$'
               report_count_shape='^conductor run: [0-9]+ gate\(s\), [0-9]+ finding\(s\)$'
+              #
+              # THE NOT-COVERED LINE, directly UNDER the report's count line
+              # (src/output-text.ts#notCoveredLines): the ecosystems the
+              # vulnerabilities gate's verdict does not cover, each with why.
+              # It is not in the head block, because every head-block reader
+              # an Action has shipped stops at the first line it does not
+              # know: above the count line it cost an Action of 1.2.3 or
+              # earlier the gate rows, findings and next-step lines under it.
+              # Read at that ONE position: only when the scan below stopped
+              # at the count line, after gate lines, and only the line right
+              # under it. A closed shape (a role, a product, two closed sets
+              # of words), so a line a pull request wrote can never be it;
+              # copied into the gates fence, under the gate rows.
+              not_covered_reason='(no lockfile|unreadable lockfile|requirements not pinned)'
+              not_covered_item="(JavaScript|Python|Go|Rust|Ruby|PHP|Maven|Gradle|Swift|CocoaPods|Elixir|Dart|Deno) \\($not_covered_reason(, $not_covered_reason){0,2}\\)"
+              not_covered_shape="^not-covered: ($gate_role) \\((dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)\\): $not_covered_item(, $not_covered_item){0,12}\$"
+              not_covered_line=""
+              report_count_at=0
               nothing_scanned_lines=()
               nothing_scanned_pending=()
               gate_lines=()
@@ -1733,8 +1751,19 @@ runs:
                   nothing_scanned_lines=("${nothing_scanned_pending[@]}")
                   head_end=$((head_line_number - 1))
                 fi
+                # Where the scan stopped, when that is the count line itself:
+                # the not-covered line is read directly under it, below.
+                if [ "${#gate_lines[@]}" -gt 0 ] && [[ "$head_line" =~ $report_count_shape ]]; then
+                  report_count_at="$head_line_number"
+                fi
                 break
               done < "$TEXT_REPORT"
+              if [ "$report_count_at" -gt 0 ]; then
+                not_covered_candidate="$(sed -n "$((report_count_at + 1))p" "$TEXT_REPORT")"
+                if [ "${#not_covered_candidate}" -le 600 ] && [[ "$not_covered_candidate" =~ $not_covered_shape ]]; then
+                  not_covered_line="$not_covered_candidate"
+                fi
+              fi
               if [ "${#nothing_scanned_lines[@]}" -gt 0 ]; then
                 for nothing_scanned_line in "${nothing_scanned_lines[@]}"; do
                   printf '%s\n\n' "$nothing_scanned_line" >> "$GITHUB_STEP_SUMMARY"
@@ -1746,6 +1775,9 @@ runs:
                   for gate_line in "${gate_lines[@]}"; do
                     printf '%s\n' "$gate_line"
                   done
+                  if [ -n "$not_covered_line" ]; then
+                    printf '%s\n' "$not_covered_line"
+                  fi
                   printf '```\n\n'
                 } >> "$GITHUB_STEP_SUMMARY"
               fi

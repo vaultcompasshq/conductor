@@ -563,7 +563,12 @@ them. A `go.mod` or a pinned requirements file is handed over and so is
 never on that list. It says nothing about what other gates read. When
 other lockfiles WERE handed over, the same list (a `Podfile.lock` beside a
 scanned `mix.lock`, say) is printed as a `conductor/manifests-not-handed`
-note under the gate instead. Its 1 is
+note under the gate instead, and the ecosystems that list leaves uncovered
+are named on a line of their own directly under the report's count line
+(`not-covered: vulnerabilities (osv-scanner): Python (no lockfile)`) and
+under the gate's section header, leaving out workflow and container files
+and any manifest a handed lockfile of its own ecosystem (in its directory
+or an ancestor) covers. The gate's own line is unchanged. Its 1 is
 blocked. Its own 128 ("no package sources found") on lockfiles it WAS
 handed means they parsed to no packages; that is clean too, with a distinct
 `conductor/lockfiles-empty` note naming the files. When some handed

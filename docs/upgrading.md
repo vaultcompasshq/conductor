@@ -47,6 +47,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
+| Unreleased | package | not set yet | none stated yet. What to do: [Upgrading to the next release](#upgrading-to-the-next-release) |
 | v1.2.3 | package | 1.2.3 | dep-guard 0.23.0 (from 0.22.1), vault-guard 1.15.3 (from 1.15.2), intent-guard 1.13.0 (from 1.11.0). What to do: [Upgrading to v1.2.3](#upgrading-to-v123) |
 | v1.2.2 | package | 1.2.2 | vault-guard 1.15.2 (from 1.15.0); dep-guard 0.22.1 and intent-guard 1.11.0 unchanged. What to do: [Upgrading to v1.2.2](#upgrading-to-v122) |
 | v1.2.1 | package | 1.2.1 | none (gate defaults unchanged: dep-guard 0.22.1, vault-guard 1.15.0, intent-guard 1.11.0) |
@@ -77,6 +78,34 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.5.1 | action-only | 0.5.0 | dep-guard 0.8.0 (from 0.7.0), intent-guard 1.6.0 (from 1.5.2) |
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
+
+## Upgrading to the next release
+
+Not tagged yet. CHANGELOG.md, section Unreleased, has the detail.
+
+- **Text you may parse.** The gate lines are unchanged. When the
+  vulnerabilities gate was handed lockfiles while part of the repository's
+  dependencies was not handed to it, the text report has one new line,
+  directly after its count line (`conductor run: N gate(s), M finding(s)`):
+  `not-covered: vulnerabilities (osv-scanner): Python (no lockfile), Gradle (no lockfile)`.
+  The gate's section gains the same list under its header,
+  `  not covered: Python (no lockfile), Gradle (no lockfile)`, and the job
+  log line for that gate ends `; not covered: ` and the list. The
+  ecosystem names and the three reasons (`no lockfile`,
+  `unreadable lockfile`, `requirements not pinned`) are closed sets. The
+  one-line summary of a clean run can carry a new sentence,
+  `Not covered by vulnerabilities (osv-scanner): ...`, and the gate's SARIF
+  run a new property, `properties.notCovered`, a list of
+  `{ ecosystem, reasons }`. Rule ids, exit codes, blocking counts, the
+  verdict token and the wording of `conductor/manifests-not-handed` and
+  `conductor/requirements-not-scanned` are unchanged. If you read the
+  report line by line and stop at the count line, nothing changes for you.
+- **An older Action with this conductor.** An Action of 1.2.3 or earlier
+  that installs this conductor (an explicit `conductor-version` above its
+  default) stops reading the report at the count line, so it ignores the
+  not-covered line: its step summary and pull request comment keep every
+  gate row, finding and next-step line, and show no coverage line. Move the
+  action ref with the conductor version to see it.
 
 ## Upgrading to v1.2.3
 
