@@ -291,6 +291,57 @@ export function nodeModulesCandidate(gate: GatePolicy, repoRoot: string): string
   return null;
 }
 
+/**
+ * Where a family gate was looked for first and the PATH copy that ran
+ * instead (issue 185): the `conductor/path-fallback` note.
+ *
+ * Seen in the adoption dry runs: a project whose node_modules/.bin lacked one
+ * gate ran an older global copy, and nothing but the section header's "on
+ * path" said so. Rule 1b above prefers the repository's own copy; this says
+ * when there was none to prefer and the build that ran is whatever is
+ * installed on the machine.
+ *
+ * Non-null only when ALL of these hold, and each is a reason the note would
+ * be wrong otherwise:
+ *  - resolution found the gate on PATH (not node_modules/.bin, and not a
+ *    policy `command:`, which is the repository naming the file itself);
+ *  - it is not a pull-request run, where node_modules/.bin is not a location
+ *    at all and `conductor/node-modules-skipped` says so (rule 1c);
+ *  - the product is a family gate (`managed`): gitleaks and osv-scanner are
+ *    never installed in node_modules/.bin, so "not there" says nothing;
+ *  - the repository HAS a node_modules/.bin directory: one with none installs
+ *    nothing locally, and a global gate is then the only copy there is.
+ *
+ * `lookedFirst` is repository-relative and goes into every report; `path` is
+ * the absolute path of the program that ran and goes into the job log line
+ * only, since every other surface can be published.
+ *
+ * Reporting only. Resolution is decided before this is asked, and nothing
+ * that decides the exit code reads it.
+ */
+export function pathFallbackOf(
+  gate: GatePolicy,
+  binary: ResolvedBinary | null,
+  repoRoot: string,
+  options: ResolveOptions = {}
+): { lookedFirst: string; path: string } | null {
+  if (binary === null || binary.source !== 'path' || options.skipNodeModules === true) {
+    return null;
+  }
+  if (!profileFor(gate.product).managed || !isDirectory(path.join(repoRoot, 'node_modules', '.bin'))) {
+    return null;
+  }
+  return { lookedFirst: `node_modules/.bin/${binary.candidate}`, path: binary.program };
+}
+
+function isDirectory(candidate: string): boolean {
+  try {
+    return statSync(candidate).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** The candidate whose --version can be asked without running anything. */
 function versionProbeFor(
   product: Product,

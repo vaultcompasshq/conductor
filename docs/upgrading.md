@@ -106,6 +106,19 @@ Not tagged yet. CHANGELOG.md, section Unreleased, has the detail.
   not-covered line: its step summary and pull request comment keep every
   gate row, finding and next-step line, and show no coverage line. Move the
   action ref with the conductor version to see it.
+- **A gate run from PATH says so.** Outside a pull request, when the
+  repository has a `node_modules/.bin` but no copy of dep-guard,
+  vault-guard or intent-guard in it, conductor runs the copy on `PATH`, as
+  before, and now says so with the `conductor/path-fallback` note (issue
+  185): a note line under that gate's section header,
+  `  note conductor/path-fallback: dep-guard 0.11.1 ran from PATH: it is not in node_modules/.bin/dep-guard, where conductor looks first. ...`,
+  a sentence in the one-line report of a clean run
+  (`Ran from PATH, not from node_modules/.bin where conductor looks first: dependencies (dep-guard 0.11.1).`),
+  a SARIF tool execution notification, and a job log line that alone names
+  the absolute path that ran. The head block, the gate lines, rule ids,
+  exit codes and blocking counts are unchanged, and an Action of 1.2.3 or
+  earlier reads the report as before. See
+  [conductor/path-fallback](rule-ids.md#conductorpath-fallback).
 
 ## Upgrading to v1.2.3
 
@@ -209,6 +222,46 @@ either new form, so those findings come back on the runners still on them.
 vault-guard's own CHANGELOG has the detail, including when a secret should
 be rotated rather than only re-baselined.
 
+## Upgrading from 0.x to 1.x
+
+1.0.0 followed 0.19.2 and added no compatibility promise of its own
+(CHANGELOG.md, section 1.0.0). From any 0.x release, this is what can need
+action on the way to the current 1.x; each 1.x section above has the
+detail for its own release.
+
+- **Move the action ref, and drop or raise the version inputs in the same
+  pull request.** On a pull request the Action refuses a
+  `conductor-version` below the one its tag ships, and every 0.x version is
+  below 1.0.0; the same rule applies to `dep-guard-version`,
+  `vault-guard-version` and `intent-guard-version` against the defaults in
+  the table above. Leaving all four unset is the recommended shape. A
+  devDependency on a gate shadows the Action's install on a push run, and a
+  version other than the pin is could-not-run (`version-skew`, exit 2), so
+  move or remove it with the ref.
+- **vault-guard baselines.** Do not regenerate a baseline until every
+  runner that reads it is on vault-guard 1.15.0 or later; see
+  [Upgrading to v1.0.0: vault-guard baselines](#upgrading-to-v100-vault-guard-baselines).
+- **The pre-commit hook.** Re-run `conductor init --hook` from the main
+  checkout. A hook a 0.x init wrote carries conductor's marker; with the
+  manifest that init wrote still at `.guardrails/manifest.json` and the
+  hook unedited, it is replaced in place. Without that manifest (a
+  `git clean` removes `.guardrails/`), init cannot tell a 0.x hook from an
+  edited one and refuses it (`changed-since-init`); check that it holds
+  nothing of yours, then run `conductor init --hook --force`.
+- **Scripts around `conductor init --hook`.** Since 1.0.0 a refused hook
+  still writes `.guardrails.yaml` and the manifest, and exits 2. A script
+  that read exit 2 as "nothing was written" should read `hookRefused` in
+  the `--json` output.
+- **Scripts that read the SARIF log.** Since 1.0.0 a gate that ran and
+  failed has a run of its own with `invocations[0].executionSuccessful:
+  false` (issue 104). Count completed gates by that field, not by runs.
+- **Scripts that read the text report.** On a pull-request run the head
+  block ends with a `control-changes:` line (1.0.0). Lines 1 and 2 are
+  still the version and the verdict token.
+- **A repository that already runs gitleaks, osv-scanner or vault-guard on
+  its own.** The [adopter runbook](adopter-runbook.md) says which config
+  files carry over unchanged and when to retire the old workflow.
+
 ## Going back to a 0.x release
 
 To go back, move the action ref to the last 0.x tag you ran (a full commit
@@ -238,6 +291,92 @@ differs from the pin is could-not-run (`version-skew`, exit 2). Remove that
 devDependency, or hold the action ref, until the gate is old enough. Do not
 regenerate a vault-guard baseline until the hook and CI run the same
 vault-guard version; see [Upgrading to v1.0.0: vault-guard baselines](#upgrading-to-v100-vault-guard-baselines).
+
+## Chaining conductor into an existing pre-commit hook
+
+`conductor init --hook` writes a pre-commit hook only where there is none,
+or where the one there is conductor's own. What it does with a hook that is
+already there:
+
+- **A hook it did not write** (a `.git/hooks/pre-commit` script, the
+  `pre-commit` file in a `core.hooksPath` directory inside the repository
+  such as `.githooks/`, or husky's tracked `.husky/pre-commit` that runs
+  lint-staged): refused as `foreign-hook`. Init never edits or appends to
+  it. It still writes `.guardrails.yaml` (when there is none yet) and the
+  manifest, prints what it refused, and exits 2.
+- **lefthook and the pre-commit framework**: refused, with the stanza to
+  add to their own config file. **simple-git-hooks and yorkie**: refused,
+  naming the package.json entry to add; `--force` does not override this.
+- **husky with no hook yet**: init writes the tracked `.husky/pre-commit`,
+  not the dispatcher git runs. On a fresh clone it says husky's install
+  still has to run.
+- **A `core.hooksPath` outside the repository** (a global hooks
+  directory): refused as `hooks-path-outside-repository`.
+
+To chain conductor into a hook you keep, add one line to it yourself, where
+a failing command stops the commit:
+
+```sh
+conductor run --staged --stage commit || exit $?
+```
+
+conductor exits 0 when nothing blocked, 1 when an enforced gate blocked,
+and 2 when an enforced gate could not run or conductor itself could not
+(a usage error, a policy file that does not parse); any non-zero exit
+should stop the commit. What that line does not get: a hook init writes under
+`.git/hooks` records the node and conductor that ran init and uses them
+when the checkout has no `node_modules/.bin/conductor` of its own, while a
+line you add runs whatever `conductor` the PATH of the shell running git
+finds. If conductor is a devDependency, `pnpm exec conductor run --staged
+--stage commit` runs the repository's own copy. `conductor init --revert`
+removes only what init wrote, so it leaves a line you added by hand in
+place; remove it yourself. The hook is optional: the CI check is the one
+that holds for every clone.
+
+## A required check matches by job name
+
+Branch protection and rulesets match a required check by the job's check
+name, `gates` in the README's recipes, never by the workflow's name.
+Renaming the job, or splitting it into jobs with other names, leaves a
+required `gates` check waiting on a check that never reports, until the
+required-checks list is changed to match; that list is in the
+repository's settings, not the workflow file. A job skipped by a
+job-level `if:` reports Success and passes a required check. The README
+section [Running the gates as an advisory check](../README.md#running-the-gates-as-an-advisory-check)
+has both, under "Renaming the job changes what branch protection is
+watching for" and "A skipped job passes a required check".
+
+## A slow full-history secrets scan: `timeout-seconds`
+
+Each gate has its own time limit: 120 seconds for dep-guard, vault-guard
+and intent-guard, 600 for gitleaks and 300 for osv-scanner. The
+`secrets-history` gate (gitleaks) scans `<base>..HEAD` on a pull request,
+but every commit reachable from HEAD on a push, a schedule or a local run,
+so that run's cost grows with the history. One adopter's full scan took
+about 525 seconds on a repository of a few thousand commits, close to the
+600-second default. A gate stopped at its limit is could-not-run
+(`timed-out`), exit 2 when it is enforced, never a pass.
+
+Raise the limit for that gate alone with `timeout-seconds` beside
+`enforce`, a whole number of seconds from 10 to 21600:
+
+```yaml
+gates:
+  secrets-history:
+    product: gitleaks
+    enabled: true
+    stage: ci
+    timeout-seconds: 1200
+```
+
+Not under `options`: there `timeout-seconds` is refused, and `timeout` is
+gitleaks' own `--timeout`, not conductor's limit. On a pull request the
+limit is read from the base branch's policy, so a pull request cannot
+change its own. Measure the full scan once on the runner it runs on and
+leave headroom. An older conductor rejects the key, so move the Action
+first. See [The policy file](policy-file.md) and
+[What a history scan costs](../README.md#what-a-history-scan-costs) in the
+README.
 
 ## Upgrading intent-guard past its contract directory rename
 

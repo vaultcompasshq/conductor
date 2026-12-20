@@ -424,6 +424,19 @@ a could-not-run gate, the exit code comes from that gate's finding.
   not, the gate's `conductor/gate-missing` finding carries the install
   remedy.
 
+### conductor/path-fallback
+
+- **Means:** a family gate (dep-guard, vault-guard, intent-guard) was not
+  in the repository's own `node_modules/.bin`, where conductor looks
+  first, so the copy found on `PATH` ran instead. Raised only outside a
+  pull-request run and only when the repository has a `node_modules/.bin`
+  directory. One note per gate, naming the gate, its version and where
+  conductor looked first; the job log line also names the absolute path
+  that ran.
+- **What to do:** nothing, if the global copy is the one you mean to run.
+  To run the repository's own pin instead, add `@vaultcompass/<gate>` to
+  its devDependencies and install.
+
 ### conductor/version-skew
 
 - **Means:** under the Action, a gate reported a version other than the one

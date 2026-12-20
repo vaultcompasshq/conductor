@@ -475,6 +475,12 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
   if (gate.gateOwnOption !== undefined) {
     lines.push(`  note conductor/option-is-gate-own: ${gate.gateOwnOption}`);
   }
+  // Under the header too: a family gate run from PATH because the
+  // repository's own node_modules/.bin had no copy (issue 185).
+  const fallback = pathFallbackLine(gate);
+  if (fallback !== null) {
+    lines.push(fallback);
+  }
   // Under the header too: the header names the version and the location,
   // and this says that version is not the one the run was pinned to.
   const skew = versionSkewLine(gate);
@@ -1650,6 +1656,51 @@ export function versionSkewSummaryLines(result: RunResult): string[] {
 }
 
 /** The gate-block line of the text report. Repository-relative paths only. */
+/** A gate and its version as the path-fallback lines print them: "dep-guard 0.11.1", or "(version unknown)". */
+function fallbackGateVersion(gate: GateOutcome): string {
+  const version = gate.productVersion === null ? '' : versionCharacters(gate.productVersion);
+  return `${gate.product} ${version === '' ? '(version unknown)' : version}`;
+}
+
+/**
+ * THE PATH-FALLBACK NOTE in the gate's section, under its header (issue 185):
+ * the family gate that ran came from PATH because the repository's own
+ * node_modules/.bin, where conductor looks first, had no copy of it. Names
+ * the gate, its version and where conductor looked, never the machine path
+ * (that is the job log line's, `pathFallbackLogLines`). Below the count line,
+ * where no Action's head-block reader looks, so every head-block and gate
+ * line is what it was.
+ */
+function pathFallbackLine(gate: GateOutcome): string | null {
+  const fallback = gate.pathFallback;
+  if (fallback === undefined) {
+    return null;
+  }
+  return (
+    `  note conductor/path-fallback: ${fallbackGateVersion(gate)} ran from PATH: it is not in ` +
+    `${fallback.lookedFirst}, where conductor looks first. To run the repository's own copy, add ` +
+    `@vaultcompass/${gate.product} to its devDependencies.`
+  );
+}
+
+/**
+ * The job log's path-fallback lines, one per gate that carries the note, and
+ * the one place its absolute path is printed: the job log is the machine's
+ * own, where every other surface can be published (issue 185).
+ */
+export function pathFallbackLogLines(result: RunResult): string[] {
+  return result.gates.flatMap((gate) =>
+    gate.pathFallback === undefined
+      ? []
+      : [
+          oneLine(
+            `conductor: note: ${gate.role} (${fallbackGateVersion(gate)}) ran ${gate.pathFallback.path} from PATH: ` +
+              `it is not in ${gate.pathFallback.lookedFirst}, where conductor looks first.`
+          ),
+        ]
+  );
+}
+
 function versionSkewLine(gate: GateOutcome): string | null {
   const skew = gate.versionSkew;
   if (skew === undefined) {
@@ -2367,6 +2418,17 @@ function summaryLine(result: RunResult): string {
     if (list !== null) {
       parts.push(`Not covered by ${gate.role} (${gate.product}): ${notCoveredClause(list)}.`);
     }
+  }
+
+  // Same reasoning, for a family gate that ran from PATH because the
+  // repository's own node_modules/.bin had no copy (issue 185): on a clean
+  // run this line is the whole report, so the gate section's note would not
+  // be printed at all.
+  const fromPath = result.gates
+    .filter((gate) => gate.pathFallback !== undefined)
+    .map((gate) => `${gate.role} (${fallbackGateVersion(gate)})`);
+  if (fromPath.length > 0) {
+    parts.push(`Ran from PATH, not from node_modules/.bin where conductor looks first: ${fromPath.join(', ')}.`);
   }
 
   // Same reasoning again, for the gates the command line left out. This one

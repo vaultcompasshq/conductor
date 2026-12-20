@@ -46,6 +46,7 @@ import { renderSarif } from './output-sarif.js';
 import {
   findingLogLines,
   gateLogLines,
+  pathFallbackLogLines,
   jobLogSummary,
   previewLogLines,
   proposalLogLines,
@@ -1219,6 +1220,7 @@ export function buildProgram(): Command {
           ...proposalLogLines(result),
           ...previewLogLines(result),
           ...versionSkewWarnings(result),
+          ...pathFallbackLogLines(result),
         ];
         if (logLines.length > 0) {
           process.stderr.write(`${logLines.join('\n')}\n`);
