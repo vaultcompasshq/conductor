@@ -14,6 +14,31 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-19
+
+**A minor release: the text report says when the vulnerabilities gate's
+coverage was partial, and when a family gate ran from `PATH` rather than
+from the repository's own `node_modules/.bin` (issue 185).** It adds a rule
+id (`conductor/path-fallback`, a SARIF notification), one head-block line
+(`not-covered:`) printed after the count line, below every line an Action
+of 1.2.3 or earlier reads, and a SARIF run property
+(`properties.notCovered`), and removes or renames none; the stability
+policy lets a minor add rule ids and notifications, so it is a minor, not a
+patch. No exit code, blocking count, verdict token or gate line changes,
+and an Action of 1.2.3 or earlier that installs this conductor reads the
+report exactly as before. The rest is documentation: upgrading from 0.x to
+1.x, chaining the hook, required checks by job name, and the flip order for
+a required `gates` check. No gate default moves: the Action's defaults stay
+dep-guard 0.23.0, vault-guard 1.15.3 and intent-guard 1.13.0, and only the
+`conductor-version` default and its tag constant move, to 1.3.0. A pull
+request that pins `conductor-version` to 1.2.3 or lower is now refused by
+the backward-pin rule on a pull-request run; remove the input or raise it
+to the default.
+
+On upgrade: nothing is required. The pre-commit hook is unchanged from
+1.2.3, so there is no need to re-run `conductor init --hook`. See
+[Upgrading to v1.3.0](docs/upgrading.md#upgrading-to-v130).
+
 ### Added
 
 - A note when a family gate ran from `PATH` because the repository's own
