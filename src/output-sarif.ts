@@ -1398,6 +1398,11 @@ export function renderSarif(result: RunResult, umbrellaVersion: string): string 
         // only when there is something in it, so a gate that reports none of
         // this keeps the properties shape it had before.
         ...(Object.keys(runDetails(gate)).length === 0 ? {} : { details: runDetails(gate) }),
+        // The ecosystems the vulnerabilities gate's verdict does not cover,
+        // each with why, as the gate's line in the text report ends with
+        // them. Only on a partial run: a fully covered gate keeps the shape
+        // it had. Reporting only, like every other property here.
+        ...(gate.notCovered === undefined || gate.notCovered.length === 0 ? {} : { notCovered: gate.notCovered }),
       }, {
         executionSuccessful: gate.couldNotRun === null,
         notifications: didNotCompleteNotifications(gate),

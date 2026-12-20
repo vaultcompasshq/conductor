@@ -228,6 +228,14 @@ None of these counts toward the exit code.
   and is not in the SARIF log. With no lockfile handed, the same list is
   added to the `conductor/nothing-to-scan` message instead.
 - **Exit code:** no.
+- **Also shown on the gate's line:** the manifests, unreadable lockfiles
+  and requirements files on this list, minus any a handed lockfile of their
+  own ecosystem covers, end the vulnerabilities gate's own line as
+  `; not covered: ` and the ecosystems, each with why (for example
+  `Python (no lockfile), Gradle (no lockfile)`), in the text report, the
+  step summary, the pull request comment and the job log, and as
+  `properties.notCovered` on the gate's SARIF run. Container and workflow
+  files stay in this note only.
 - **What to do:** decide whether those files need scanning by another
   tool. The gate does not read them.
 

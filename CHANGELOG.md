@@ -14,6 +14,34 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Changed
+
+- The vulnerabilities gate's own line now says when its coverage was
+  partial. When osv-scanner was handed lockfiles but part of the
+  repository's dependencies was not handed to it (a `pyproject.toml` with
+  no lockfile, a requirements file that failed the pin check, an Android
+  `build.gradle`), the line used to read like a full run and only the
+  `conductor/manifests-not-handed` and `conductor/requirements-not-scanned`
+  notes lower down said otherwise. The line now ends with the ecosystems
+  the verdict does not cover, each with why, for example
+  `gate vulnerabilities (osv-scanner 2.4.0): ran, exit 1, 1 blocking; not covered: Python (no lockfile), Gradle (no lockfile)`.
+  The same clause ends the gate's line in the text report's head block, the
+  step summary and the pull request comment (both read it as part of the
+  line's closed shape), and the job log line; the one-line summary of a
+  clean run gains `Not covered by vulnerabilities (osv-scanner): ...`; and
+  the gate's SARIF run carries the list as `properties.notCovered`. The
+  ecosystems are a closed set (JavaScript, Python, Go, Rust, Ruby, PHP,
+  Maven, Gradle, Swift, CocoaPods, Elixir, Dart, Deno) and so are the
+  reasons (`no lockfile`, `unreadable lockfile`, `requirements not
+  pinned`). A manifest is covered when a handed lockfile of its own
+  ecosystem is in its directory or an ancestor. Workflow files and
+  Dockerfiles are not on the line; they stay in the note. A fully covered
+  gate's line is unchanged. Reporting only: no exit code, blocking count,
+  verdict token or rule id changes, and the two notes keep their wording.
+  An Action of 1.2.3 or earlier that is made to install this conductor
+  through `conductor-version` stops reading the head block at a partial
+  line; see docs/upgrading.md.
+
 ## [1.2.3] - 2026-12-18
 
 **A patch release with a security fix to the pre-commit hook (issue 269),

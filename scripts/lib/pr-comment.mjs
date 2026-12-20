@@ -163,10 +163,19 @@ const GATE_REASON =
   'binary-missing|configured-command-missing|spawn-failed|gate-error|unparseable-output|preparation-failed' +
   '|trust-base-unverified|gate-program-refused|gate-version-unsupported|report-missing|history-shallow|timed-out' +
   '|lockfile-emptied|version-skew|version-unverified|lockfile-emptied-unverified|trust base refused';
+// The clause a vulnerabilities gate's line ends with when part of the
+// repository's dependencies was not handed to it (src/output-text.ts,
+// notCoveredSuffix): an ecosystem and why, from two closed sets, at most one
+// item per ecosystem.
+const COVERAGE_REASON = '(?:no lockfile|unreadable lockfile|requirements not pinned)';
+const COVERAGE_ITEM =
+  '(?:JavaScript|Python|Go|Rust|Ruby|PHP|Maven|Gradle|Swift|CocoaPods|Elixir|Dart|Deno) ' +
+  `\\(${COVERAGE_REASON}(?:, ${COVERAGE_REASON}){0,2}\\)`;
+const NOT_COVERED = `(?:; not covered: ${COVERAGE_ITEM}(?:, ${COVERAGE_ITEM}){0,12})?`;
 const GATE_LINE = new RegExp(
   '^gate (?:dependencies|secrets|intent|secrets-history|vulnerabilities) ' +
     `\\((?:dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)(?: (?:${VERSION}|version unknown))?\\): (?:` +
-    'ran, (?:exit [0-9]{1,3}|no exit code), [0-9]{1,6} blocking(?:, checked nothing)?(?:, not enforced)?' +
+    `ran, (?:exit [0-9]{1,3}|no exit code), [0-9]{1,6} blocking(?:, checked nothing)?(?:, not enforced)?${NOT_COVERED}` +
     `|did not run \\((?:${GATE_REASON})\\)(?:, the action pinned ${VERSION})?(?:, not enforced)?` +
     '|skipped \\((?:deferred to stage (?:commit|push|ci)|no contract|spec waived|spec ambiguous' +
     '|--gate did not name it|head tree equals the base tree)\\)' +

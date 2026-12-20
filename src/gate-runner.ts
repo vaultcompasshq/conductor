@@ -66,7 +66,7 @@ import {
   nestedConfigProposals,
 } from './external-config.js';
 import { osvLockfileKind, profileFor } from './products.js';
-import { unreadManifestsNote } from './unread-manifests.js';
+import { type UncoveredEcosystem, uncoveredEcosystems, unreadManifestsNote } from './unread-manifests.js';
 import type { ProductProfile } from './products.js';
 import { oneLine } from './escape.js';
 import { escapeNonAscii } from './policy-diff.js';
@@ -1174,6 +1174,15 @@ export interface GateOutcome {
    * that needs the note. Information only; nothing decides on it.
    */
   gateOwnOption?: string;
+  /**
+   * The vulnerabilities gate only, and only when it was handed at least one
+   * lockfile and part of the repository's dependencies was still not handed
+   * to it: the ecosystems its verdict does not cover, each with why
+   * (src/unread-manifests.ts#uncoveredEcosystems). The gate's own line in
+   * every renderer ends with them. Absent when the repository is fully
+   * covered. Reporting only: nothing that decides the exit code reads it.
+   */
+  notCovered?: UncoveredEcosystem[];
 }
 
 export interface RunGateOptions {
@@ -2726,6 +2735,9 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
   // mix.lock is named without pushing a clean run off its one-line summary.
   // The nothing-to-scan branch below names them in its own diagnostic.
   let unreadNote: Diagnostic | null = null;
+  // The ecosystems the gate's own line names as not covered, on the same
+  // runs the note is written on: lockfiles were handed, and some were not.
+  let notCovered: UncoveredEcosystem[] = [];
   if (profile.lockfileMatcher !== null) {
     const listing = runGit(options.repoRoot, ['ls-files', '-z'], { maxBuffer: 64 * 1024 * 1024 });
     if (listing.error !== undefined || listing.status !== 0) {
@@ -2783,6 +2795,7 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
     if (external.lockfiles.length > 0) {
       const unread = unreadManifestsNote(tracked, new Set(selection.handed), gate.product);
       unreadNote = unread === null ? null : { code: 'conductor/manifests-not-handed', message: unread };
+      notCovered = uncoveredEcosystems(tracked, new Set(selection.handed));
     }
     if (external.lockfiles.length === 0) {
       // Nothing to scan, reported the same way as osv-scanner's own 128 below,
@@ -3094,6 +3107,7 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
                 `verdict is clean because there was nothing to read, not because a scan found nothing.`,
             },
       ],
+      ...(notCovered.length === 0 ? {} : { notCovered }),
     };
   }
 
@@ -3377,6 +3391,7 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
       ],
       ...(nothing === null ? {} : { nothingScanned: nothing.reason }),
       ...(baseComparison === undefined ? {} : { baseComparison }),
+      ...(notCovered.length === 0 ? {} : { notCovered }),
       // The gate's own answer about the control inputs, folded onto the
       // decision the umbrella made before spawning it. A gate that was NOT
       // put into pull-request mode reports no proposals, and its trustBase

@@ -1438,7 +1438,11 @@ many findings it marked blocking, or `did not run`, with the reason, or
 one that passed. A line such as `ran, exit 1, 0 blocking` under a `pass` is
 the gate's own exit code for findings that do not block this run: the
 vulnerabilities gate exits 1 on advisories that were already on the base
-branch, which conductor reports and does not block on. The findings line
+branch, which conductor reports and does not block on. A vulnerabilities line
+that ends `; not covered: Python (no lockfile), Gradle (no lockfile)` was
+handed lockfiles for part of the repository only: its verdict says nothing
+about the ecosystems named there (see
+[`conductor/manifests-not-handed`](docs/rule-ids.md#conductormanifests-not-handed)). The findings line
 counts every finding and names only the ones that block, the first ten of
 them; when none blocks it is the count alone, `findings: 77 (0 blocking)`,
 and the rest are in the report. When the installed gate is not the version the action

@@ -43,6 +43,7 @@ import { SPEC_DIR } from './intent-spec.js';
 import { POLICY_FILE_NAME, PRODUCT_FOR_ROLE } from './policy.js';
 import { oneLine, summaryField } from './escape.js';
 import { escapeNonAscii } from './policy-diff.js';
+import { notCoveredClause } from './unread-manifests.js';
 import {
   type RunResult,
   TRUST_BASE_REFUSED_DETAIL,
@@ -1159,7 +1160,8 @@ export function gateLogLines(result: RunResult, options: { terminal?: boolean } 
       `conductor: gate ${gate.role} (${gate.product} ${version}): ${outcome}, ${exit}` +
         (gate.enforce ? '' : ', not enforced') +
         (gate.couldNotRun?.gateSaid === undefined ? '' : `, gate said: "${gate.couldNotRun.gateSaid}"`) +
-        (conductorSaid === null ? '' : `, conductor said: "${conductorSaid}"`)
+        (conductorSaid === null ? '' : `, conductor said: "${conductorSaid}"`) +
+        notCoveredSuffix(gate)
     );
   }
   const notRun = (role: string, product: string, why: string): string =>
@@ -1191,6 +1193,22 @@ function summaryVersion(raw: string | null): string {
 }
 
 /**
+ * The clause a gate's line ends with when its verdict did not cover part of
+ * the repository's dependencies (`GateOutcome.notCovered`, the
+ * vulnerabilities gate only): "; not covered: Python (no lockfile), Gradle
+ * (no lockfile)". Empty for a gate that is fully covered and for one that
+ * did not run, whose line already says it checked nothing. Every word is
+ * from two closed sets (src/unread-manifests.ts), so the line stays a closed
+ * shape. LAST on the line, after ", not enforced", since the list carries
+ * commas of its own.
+ */
+function notCoveredSuffix(gate: GateOutcome): string {
+  return gate.couldNotRun !== null || gate.notCovered === undefined || gate.notCovered.length === 0
+    ? ''
+    : `; not covered: ${notCoveredClause(gate.notCovered)}`;
+}
+
+/**
  * ONE LINE FOR ONE GATE, from its outcome alone (issue 105): ran, with the
  * gate version, the exit code and the blocking count, or did not run, with
  * the reason. The line the step summary and the pull request comment lead
@@ -1207,6 +1225,13 @@ function summaryVersion(raw: string | null): string {
  * 0 blocking", which is what happened. A gate whose resolved version is not
  * the one the run expected is could-not-run (version-skew) since 0.13.0, so
  * that line is the one that prints both versions.
+ *
+ * PARTIAL COVERAGE. A vulnerabilities gate that was handed lockfiles while
+ * part of the repository's dependencies was not handed to it ends its line
+ * "; not covered: Python (no lockfile), Gradle (no lockfile)"
+ * (`notCoveredSuffix`), so the line does not read as a check of what it
+ * never saw. Ecosystem names and reasons are closed sets too. A fully
+ * covered gate's line is exactly what it was before.
  *
  * Describes, decides nothing: the exit code was composed before this is read.
  */
@@ -1235,7 +1260,7 @@ export function gateSummaryLine(gate: GateOutcome): string {
   const exit = gate.exitCode === null ? 'no exit code' : `exit ${gate.exitCode}`;
   const blocking = gate.findings.filter((finding) => finding.blocking).length;
   const nothing = gateCheckedNothing(gate) ? ', checked nothing' : '';
-  return `${head}ran, ${exit}, ${blocking} blocking${nothing}${enforcement}`;
+  return `${head}ran, ${exit}, ${blocking} blocking${nothing}${enforcement}${notCoveredSuffix(gate)}`;
 }
 
 /**
@@ -2290,6 +2315,15 @@ function summaryLine(result: RunResult): string {
   }
   for (const [lead, names] of skippedByWording) {
     parts.push(`${lead}: ${names.join(', ')}.`);
+  }
+
+  // Same reasoning, for the vulnerabilities gate that was not handed part of
+  // the repository's dependencies: this line has no gate line under it, and
+  // "clean" alone would read as a scan of Python or Gradle it never saw.
+  for (const gate of result.gates) {
+    if (notCoveredSuffix(gate) !== '') {
+      parts.push(`Not covered by ${gate.role} (${gate.product}): ${notCoveredClause(gate.notCovered ?? [])}.`);
+    }
   }
 
   // Same reasoning again, for the gates the command line left out. This one
