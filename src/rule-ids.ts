@@ -59,6 +59,9 @@ export const TRUST_BASE_NOT_PASSED = 'conductor/trust-base-not-passed';
 export const GATE_PROGRAM_REFUSED = 'conductor/gate-program-refused';
 export const NODE_MODULES_SKIPPED = 'conductor/node-modules-skipped';
 export const VERSION_SKEW = 'conductor/version-skew';
+// A family gate not in the repository's node_modules/.bin, run from PATH
+// instead (issue 185).
+export const PATH_FALLBACK = 'conductor/path-fallback';
 export const OPTION_IS_GATE_OWN = 'conductor/option-is-gate-own';
 export const INTENT_LEGACY_STATE_DIR = 'intent-guard/legacy-state-dir';
 // These five are written in src/output-sarif.ts as a template on the gate's
@@ -103,6 +106,7 @@ export const RULE_IDS: ReadonlyArray<{ id: string; class: RuleIdClass }> = [
   { id: GATE_PROGRAM_REFUSED, class: 'notification' },
   { id: NODE_MODULES_SKIPPED, class: 'notification' },
   { id: VERSION_SKEW, class: 'notification' },
+  { id: PATH_FALLBACK, class: 'notification' },
   { id: OPTION_IS_GATE_OWN, class: 'notification' },
   { id: INTENT_LEGACY_STATE_DIR, class: 'notification' },
   { id: INTENT_NO_CONTRACT, class: 'notification' },

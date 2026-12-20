@@ -134,10 +134,11 @@ import {
   type GateOutcome,
   cleanOutputLine,
   cleanPreviewLine,
+  versionCharacters,
 } from './gate-runner.js';
 import { NATIVE_CONTRACT_PATH, isLegacyContractPath } from './intent-prepare.js';
 import { INTENT_WARNING } from './normalize.js';
-import { GATE_DID_NOT_COMPLETE } from './rule-ids.js';
+import { GATE_DID_NOT_COMPLETE, PATH_FALLBACK } from './rule-ids.js';
 import {
   baseMovedSentences, gateOutcomeWords, intentEmptyChangeSet, intentNothingWording,
   intentCheckedNothing,
@@ -1100,6 +1101,39 @@ function nodeModulesSkippedNotifications(result: RunResult): Notification[] {
 }
 
 /**
+ * A family gate that ran from PATH because the repository's own
+ * node_modules/.bin, where resolution looks first, had no copy of it (issue
+ * 185). ONE PER GATE, unlike node-modules-skipped: it is a statement about
+ * one gate's install, not about the run's mode. A NOTE, by the discriminator
+ * above: the gate ran and nothing went wrong; it says which build ran. No
+ * machine path: the PATH copy's absolute path stays in the job log line.
+ */
+function pathFallbackNotifications(result: RunResult): Notification[] {
+  return result.gates.flatMap((gate) => {
+    const fallback = gate.pathFallback;
+    if (fallback === undefined) {
+      return [];
+    }
+    const version = gate.productVersion === null ? '' : versionCharacters(gate.productVersion);
+    return [
+      {
+        id: PATH_FALLBACK,
+        message:
+          `The ${gate.role} gate (${gate.product} ${version === '' ? '(version unknown)' : version}) ran from PATH: ` +
+          `it is not in ${fallback.lookedFirst}, where conductor looks first. Resolution and the verdict are unchanged.`,
+        details: {
+          role: gate.role,
+          product: gate.product,
+          lookedFirst: fallback.lookedFirst,
+          source: 'path',
+          version: version === '' ? null : version,
+        },
+      },
+    ];
+  });
+}
+
+/**
  * A gate whose resolved binary reported a version other than the one the
  * run was pinned to (the Action's CONDUCTOR_EXPECTED_* variables), from any
  * location: a node_modules/.bin devDependency, PATH, or a policy command.
@@ -1438,6 +1472,7 @@ export function renderSarif(result: RunResult, umbrellaVersion: string): string 
     ...proposalNotifications(result),
     ...trustBaseWithheldNotifications(result),
     ...nodeModulesSkippedNotifications(result),
+    ...pathFallbackNotifications(result),
     ...versionSkewNotifications(result),
     ...intentWarningNotifications(result),
     ...gateOwnOptionNotifications(result),

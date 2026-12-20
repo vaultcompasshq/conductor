@@ -83,6 +83,7 @@ import {
   candidateNames,
   codeArguments,
   nodeModulesCandidate,
+  pathFallbackOf,
   resolveGateBinary,
 } from './resolve.js';
 import type { ResolutionSource, ResolvedBinary } from './resolve.js';
@@ -1134,6 +1135,16 @@ export interface GateOutcome {
    */
   nodeModulesSkipped?: string;
   /**
+   * The `conductor/path-fallback` note (issue 185): a family gate that was not
+   * in the repository's own node_modules/.bin, where resolution looks first,
+   * and ran from PATH instead, on a run that is not a pull request and in a
+   * repository that has a node_modules/.bin (src/resolve.ts#pathFallbackOf).
+   * `lookedFirst` is repository-relative; `path` is the absolute path that
+   * ran, printed in the job log line only. Absent otherwise. Reporting only:
+   * nothing that decides the exit code reads it.
+   */
+  pathFallback?: { lookedFirst: string; path: string };
+  /**
    * Present only when the version this gate reported differs from the one
    * the run was told to expect (the Action's pin, handed over as an
    * environment variable), and both are known, WHEREVER the binary was
@@ -1890,7 +1901,12 @@ export function expectedVersionBeforePreparation(
   const timeLimit = resolveTimeLimit(gate, options.timeoutMs);
   // What runGate's outcome carries on the same path, so the two report alike.
   const skipped = options.trustBase === undefined ? null : nodeModulesCandidate(gate, options.repoRoot);
-  const carried = { timeLimit, ...(skipped === null ? {} : { nodeModulesSkipped: skipped }) };
+  const fallback = pathFallbackOf(gate, binary, options.repoRoot, { skipNodeModules: options.trustBase !== undefined });
+  const carried = {
+    timeLimit,
+    ...(skipped === null ? {} : { nodeModulesSkipped: skipped }),
+    ...(fallback === null ? {} : { pathFallback: fallback }),
+  };
   const started = Date.now();
   const probed = probeVersion(binary, gate.product, options.repoRoot, timeLimit);
   if (probed.kind === 'timed-out') {
@@ -2337,6 +2353,14 @@ function runGateInner(
       run: EMPTY_RUN,
       diagnostics: [],
     };
+  }
+
+  // Onto `progress`, like nodeModulesSkipped, so every outcome from here on
+  // says the gate came from PATH when the repository's own node_modules/.bin
+  // had no copy (issue 185). Reporting only.
+  const fallback = pathFallbackOf(gate, binary, options.repoRoot, { skipNodeModules });
+  if (fallback !== null) {
+    Object.assign(progress, { pathFallback: fallback });
   }
 
   // BEFORE the version probe, and that ordering is the whole of it: the probe

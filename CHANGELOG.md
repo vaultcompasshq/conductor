@@ -14,6 +14,23 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Added
+
+- A note when a family gate ran from `PATH` because the repository's own
+  `node_modules/.bin`, where conductor looks first, has no copy of it
+  (issue 185; the adoption dry runs found an older global copy running
+  with nothing but "on path" in the section header to say so). New
+  notification `conductor/path-fallback`: one per gate in the SARIF log,
+  a note line under the gate's section header in the text report, a
+  sentence in the one-line report of a clean run, and a job log line,
+  which alone prints the absolute path that ran, for example
+  `conductor: note: dependencies (dep-guard 0.11.1) ran /usr/local/bin/dep-guard from PATH: it is not in node_modules/.bin/dep-guard, where conductor looks first.`
+  Only outside a pull-request run, only for the three family gates, and
+  only in a repository that has a `node_modules/.bin`. Reporting only:
+  resolution, the exit code, the blocking count, the head block and every
+  gate line are unchanged, and an Action of 1.2.3 or earlier reads the
+  report exactly as before.
+
 ### Changed
 
 - Documentation only. README and docs/adopter-runbook.md: making the

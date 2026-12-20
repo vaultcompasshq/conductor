@@ -5103,6 +5103,51 @@ note is `intent-guard/spec-weak-match` and the tie is
 `intent-guard/spec-ambiguous`, both notifications by the rule above: each
 says how much of the intent policy this run's verdict covered.
 
+## A family gate run from PATH in a repository with a node_modules/.bin says so
+
+Resolution prefers the repository's own copy of a gate over a global one
+(rule 1b in src/resolve.ts). When the repository has a `node_modules/.bin`
+but no copy of a family gate in it, resolution falls through to `PATH`, and
+the adoption dry runs found that an older global copy then ran with nothing
+but the section header's "on path" to say so (issue 185). The run now says
+so: the `conductor/path-fallback` note (`pathFallbackOf`,
+src/resolve.ts#pathFallbackOf), carried on the outcome as `pathFallback`
+(src/gate-runner.ts#runGate, and for the intent gate's early version check
+src/gate-runner.ts#expectedVersionBeforePreparation).
+
+It is owed only when the gate was found on `PATH`, the run is not a
+pull-request run (there `node_modules/.bin` is not a location at all and
+`conductor/node-modules-skipped` speaks), the product is a family gate
+(gitleaks and osv-scanner are never installed there), and the repository
+has a `node_modules/.bin` directory (with none, a global copy is the only
+copy there is, and a note on every run would be a standing alert). A policy
+`command:` is never a fallback. Each condition is pinned in
+tests/path-fallback.test.ts ("pathFallbackOf: when the note is owed").
+
+A NOTIFICATION, by the discriminator in "Reporting": nothing went wrong and
+the gate ran; it says which build ran. One per gate in the SARIF log
+(`pathFallbackNotifications`, src/output-sarif.ts#pathFallbackNotifications),
+one note line under the gate's section header in the text report
+(`pathFallbackLine`, src/output-text.ts#pathFallbackLine), one sentence in
+the one-line report of a clean run (src/output-text.ts#summaryLine), and one
+job log line (`pathFallbackLogLines`, src/output-text.ts#pathFallbackLogLines),
+which is the only surface that prints the absolute path that ran. Every
+other surface names `PATH` and the repository-relative place conductor
+looked first, since it can be published.
+
+REPORTING ONLY. Resolution is decided before the note is asked for, and
+nothing that decides the exit code or the blocking count reads it:
+tests/path-fallback.test.ts ("reports the fallback and keeps the exit code
+and the blocking count"). Nothing it prints is above the count line or on a
+gate line, so every head-block line, every gate line and every job log gate
+line is byte for byte what it was, and the readers of an Action of 1.2.3
+(tests/fixtures/action-v1.2.3/) and of this release write the same step
+summary and comment lead with the note as without it:
+tests/path-fallback.test.ts ("keeps every line down to the count line, and
+every gate line, byte for byte") and tests/path-fallback.test.ts ("writes
+the same step summary and the same comment lead with the note as without
+it").
+
 ## The clean-run summary line, and what it may not swallow
 
 A fully clean run prints one line rather than a screenful
