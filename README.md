@@ -557,12 +557,18 @@ required.
    base branch, and a change to that policy shows up as a proposal line and
    takes effect after its own merge.
 
-4. **Go required.** Once a few ordinary pull requests have shown the report
-   reads the way you expect, remove `advisory: true` from the conductor step
-   and require the job's own check context in branch protection: `gates`
-   in the recipes below, the job name, never the context the SARIF-upload
-   step reports under. That is the whole of turning this from an advisory
-   job into the one required check. The
+4. **Go required, in this order.** Once a few ordinary pull requests have
+   shown the report reads the way you expect, first merge a pull request
+   that removes `advisory: true` from the conductor step, and only then
+   require the job's own check context in branch protection or a ruleset:
+   `gates` in the recipes below, the job name, never the context the
+   SARIF-upload step reports under. The order matters. An advisory run
+   exits 0 on a blocking finding, so a `gates` check that is required while
+   `advisory: true` is still set passes and enforces nothing. Keep the job
+   named `gates` (a required check matches by job name) and give it no
+   job-level `if:` that can skip it, such as a fork condition; see "A
+   skipped job passes a required check" below. That is the whole of turning
+   this from an advisory job into the one required check. The
    [adopter runbook](docs/adopter-runbook.md) is the same path on one page,
    with the checklist to go through first.
 
@@ -617,7 +623,9 @@ first pull request gets switched off. The order that works:
 
 4. **Switch to enforce.** When a few ordinary pull requests report only what
    you expect, remove `advisory: true`, and set `enforce: true` on the gates
-   you want to be able to refuse a merge. `conductor init` writes the intent
+   you want to be able to refuse a merge. Merge that before you make the
+   `gates` check required: a required check on an advisory run passes on a
+   blocking finding. `conductor init` writes the intent
    gate with `enforce: false` and `require-frozen: false` until a contract is
    frozen, so a repository with no contract is not blocked by that gate.
 
@@ -1323,6 +1331,51 @@ the required-checks list in
 the branch protection ruleset to match. That edit lives on the repository's
 settings, not in the workflow file, so it is easy to make the workflow
 change and forget the other half.
+
+**A skipped job passes a required check.** GitHub's
+[Troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks)
+page, under "Handling skipped but required checks", says a job skipped by
+a conditional reports Success and does not block merging, and lists
+`success`, `skipped` and `neutral` as the successful check statuses. (A
+whole workflow skipped by a `paths:` or branch filter is different: it
+reports nothing and stays pending, as above.) So a job-level condition
+such as
+
+```yaml
+jobs:
+  gates:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+```
+
+turns every pull request from a fork into a green `gates` check with no
+gate run, and that pull request can merge. The same holds for a `needs:` on
+the `gates` job: when the job it needs fails, `gates` is skipped, and
+skipped passes.
+
+The recipes in this README carry no job-level `if:` and no `needs:`, and
+they run on a fork's pull request as written: the `pull_request` event
+gives a fork a read-only token and no secrets, the action reads the base
+branch with that token's `contents: read` and needs no secret, and
+`pr-comment` warns and continues (see "The report as a pull request
+comment"). Keep it that way. If one step must not run for a fork, put the
+`if:` on that step, never on the job. If you will not run the gates on a
+fork's pull request at all, make the `gates` job fail for one rather than
+skip, so the check is red and the pull request cannot merge until a
+maintainer brings the change into a branch of the repository itself:
+
+```yaml
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse a fork pull request
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::The gates do not run on a pull request from a fork here."
+          exit 1
+      # The checkout, setup-node and conductor steps follow unchanged.
+      # After the failed step they do not run, and the job stays red.
+```
 
 ### Adopting conductor
 

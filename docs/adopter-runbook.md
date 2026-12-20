@@ -608,6 +608,12 @@ otherwise turn into a blocked pull request or a false green.
 - [ ] There is no `continue-on-error` on the conductor step or the job, and
   no `paths:` filter on the workflow. A required check whose workflow a
   `paths:` filter skipped stays pending, and the pull request cannot merge.
+- [ ] The `gates` job has no job-level `if:` and no `needs:`. GitHub
+  reports a job skipped by a condition as Success, and that satisfies a
+  required check, so a condition that skips pull requests from forks lets
+  them merge with no gate run. The workflow above runs on a fork's pull
+  request as written. If a fork must not run it, make the job fail for one;
+  see [A skipped job passes a required check](../README.md#a-skipped-job-passes-a-required-check).
 - [ ] Branch protection requires review for `.github/workflows`. On a pull
   request the workflow file is the pull request's own, and nothing in the
   action replaces that review.
@@ -641,10 +647,14 @@ Then make two changes, in this order.
    finding on an enforced gate exits 1. If older workflows or hooks run the
    same tools, retire them in this same pull request; see
    [If you already run some of these](#if-you-already-run-some-of-these).
-2. **Require the job's own check** in branch protection: `gates`, the job
-   name in the workflow above. Not the workflow name, and not the
-   code-scanning check the SARIF upload can add. Only the job carries
-   conductor's exit code.
+2. **Require the job's own check** in branch protection or a ruleset, only
+   after the pull request in step 1 is merged: `gates`, the job name in the
+   workflow above. Not the workflow name, and not the code-scanning check
+   the SARIF upload can add. Only the job carries conductor's exit code.
+
+Never the other way round. With `advisory: true` a blocking finding exits
+0, so a required `gates` check on an advisory run passes and enforces
+nothing.
 
 Afterwards:
 

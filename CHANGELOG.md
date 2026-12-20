@@ -16,6 +16,17 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Changed
 
+- Documentation only. README and docs/adopter-runbook.md: making the
+  `gates` check required comes after the pull request that removes
+  `advisory: true` is merged, never before, since an advisory run exits 0
+  on a blocking finding and a required check would then enforce nothing.
+  New README section "A skipped job passes a required check": GitHub
+  reports a job skipped by a condition as Success, so a job-level `if:` that
+  skips pull requests from forks (or a `needs:` on a failed job) lets them
+  merge with no gate run. The recipes keep the job unconditional and named
+  `gates`; a repository that will not run the gates on a fork's pull request
+  gets a step that fails the job for one instead of skipping it.
+
 - The text report now says when the vulnerabilities gate's coverage was
   partial. When osv-scanner was handed lockfiles but part of the
   repository's dependencies was not handed to it (a `pyproject.toml` with
