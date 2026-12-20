@@ -47,7 +47,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
-| Unreleased | package | not set yet | none stated yet. What to do: [Upgrading to the next release](#upgrading-to-the-next-release) |
+| v1.3.0 | package | 1.3.0 | none (gate defaults unchanged: dep-guard 0.23.0, vault-guard 1.15.3, intent-guard 1.13.0). What to do: [Upgrading to v1.3.0](#upgrading-to-v130) |
 | v1.2.3 | package | 1.2.3 | dep-guard 0.23.0 (from 0.22.1), vault-guard 1.15.3 (from 1.15.2), intent-guard 1.13.0 (from 1.11.0). What to do: [Upgrading to v1.2.3](#upgrading-to-v123) |
 | v1.2.2 | package | 1.2.2 | vault-guard 1.15.2 (from 1.15.0); dep-guard 0.22.1 and intent-guard 1.11.0 unchanged. What to do: [Upgrading to v1.2.2](#upgrading-to-v122) |
 | v1.2.1 | package | 1.2.1 | none (gate defaults unchanged: dep-guard 0.22.1, vault-guard 1.15.0, intent-guard 1.11.0) |
@@ -79,10 +79,15 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
 
-## Upgrading to the next release
+## Upgrading to v1.3.0
 
-Not tagged yet. CHANGELOG.md, section Unreleased, has the detail.
+Nothing is required. CHANGELOG.md, section 1.3.0, has the detail.
 
+- **The conductor pin.** The gate defaults do not move. On a pull request
+  a `conductor-version` of 1.2.3 or lower is refused by the backward-pin
+  rule: remove the input, or raise it to at least the default, in the same
+  pull request that moves the action ref. The pre-commit hook is unchanged
+  from 1.2.3; there is no need to re-run `conductor init --hook`.
 - **Text you may parse.** The gate lines are unchanged. When the
   vulnerabilities gate was handed lockfiles while part of the repository's
   dependencies was not handed to it, the text report has one new line,
