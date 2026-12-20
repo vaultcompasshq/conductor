@@ -33,6 +33,16 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Changed
 
+- Documentation only. docs/upgrading.md gains four sections: upgrading
+  from 0.x to 1.x (the version inputs and the backward-pin rule, vault-guard
+  baselines, re-running `conductor init --hook` and `--force` for a 0.x hook
+  whose manifest is gone, and what 1.0.0 changed for scripts reading
+  `init --json`, the SARIF log and the text report); chaining conductor into
+  an existing pre-commit hook (husky, a `.githooks` script, lint-staged),
+  with what `conductor init --hook` does and does not do there; that a
+  required check matches by job name; and `timeout-seconds` for a slow
+  full-history secrets scan.
+
 - Documentation only. README and docs/adopter-runbook.md: making the
   `gates` check required comes after the pull request that removes
   `advisory: true` is merged, never before, since an advisory run exits 0
