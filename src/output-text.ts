@@ -461,6 +461,14 @@ function conventionLines(gate: GateOutcome): { under: string[]; chosenBy: string
 function gateSection(gate: GateOutcome, verbose: boolean): string[] {
   const lines: string[] = ['', header(gate, verbose)];
 
+  // Directly under the header: what this gate's verdict does not cover
+  // (the vulnerabilities gate only), so the section does not read as a scan
+  // of ecosystems it was never handed.
+  const notCovered = notCoveredOf(gate);
+  if (notCovered !== null) {
+    lines.push(`  not covered: ${notCoveredClause(notCovered)}`);
+  }
+
   // Under the header, on every outcome that carries it: gitleaks' own
   // --timeout is not conductor's limit, and the gate-error it produces is the
   // outcome a reader most needs this on.
@@ -1193,19 +1201,55 @@ function summaryVersion(raw: string | null): string {
 }
 
 /**
- * The clause a gate's line ends with when its verdict did not cover part of
- * the repository's dependencies (`GateOutcome.notCovered`, the
- * vulnerabilities gate only): "; not covered: Python (no lockfile), Gradle
- * (no lockfile)". Empty for a gate that is fully covered and for one that
- * did not run, whose line already says it checked nothing. Every word is
- * from two closed sets (src/unread-manifests.ts), so the line stays a closed
- * shape. LAST on the line, after ", not enforced", since the list carries
- * commas of its own.
+ * What a gate's verdict did not cover (`GateOutcome.notCovered`, the
+ * vulnerabilities gate only), or null for a gate that is fully covered and
+ * for one that did not run, whose line already says it checked nothing.
+ * Every place that says it reads it here, so the two cases stay the same
+ * everywhere.
+ */
+function notCoveredOf(gate: GateOutcome): NonNullable<GateOutcome['notCovered']> | null {
+  return gate.couldNotRun !== null || gate.notCovered === undefined || gate.notCovered.length === 0
+    ? null
+    : gate.notCovered;
+}
+
+/**
+ * The clause the gate's JOB LOG line ends with when its verdict did not
+ * cover part of the repository's dependencies: "; not covered: Python (no
+ * lockfile), Gradle (no lockfile)". Empty otherwise (`notCoveredOf`). Only
+ * the job log line: the per-gate line of the head block (`gateSummaryLine`)
+ * is a shape an Action of 1.2.3 or earlier matches whole, so it is never
+ * changed by this; the report says it on its own line instead
+ * (`notCoveredLines`).
  */
 function notCoveredSuffix(gate: GateOutcome): string {
-  return gate.couldNotRun !== null || gate.notCovered === undefined || gate.notCovered.length === 0
-    ? ''
-    : `; not covered: ${notCoveredClause(gate.notCovered)}`;
+  const list = notCoveredOf(gate);
+  return list === null ? '' : `; not covered: ${notCoveredClause(list)}`;
+}
+
+/**
+ * THE NOT-COVERED LINE of the text report, one per gate whose verdict did
+ * not cover part of the repository's dependencies, and so in practice at
+ * most one: the vulnerabilities gate is the only one that carries the list.
+ * "not-covered: vulnerabilities (osv-scanner): Python (no lockfile), Gradle
+ * (no lockfile)". A closed shape: a role, a product, and items from two
+ * closed sets (src/unread-manifests.ts).
+ *
+ * Printed DIRECTLY UNDER THE REPORT'S COUNT LINE ("conductor run: N
+ * gate(s), M finding(s)"), and nowhere in the head block above it. Every
+ * reader of the head block an Action has shipped stops at the first line it
+ * does not know, and at the count line at the latest, so a line above the
+ * count line cost an Action of 1.2.3 or earlier the gate rows, findings and
+ * next-step lines under it; one under the count line is never read by them.
+ * The readers of this release (action.yml's gates step and
+ * scripts/lib/pr-comment.mjs) read that one position, and only when the
+ * line above it is the count line their own head-block scan stopped at.
+ */
+export function notCoveredLines(result: RunResult): string[] {
+  return result.gates.flatMap((gate) => {
+    const list = notCoveredOf(gate);
+    return list === null ? [] : [`not-covered: ${gate.role} (${gate.product}): ${notCoveredClause(list)}`];
+  });
 }
 
 /**
@@ -1226,12 +1270,10 @@ function notCoveredSuffix(gate: GateOutcome): string {
  * the one the run expected is could-not-run (version-skew) since 0.13.0, so
  * that line is the one that prints both versions.
  *
- * PARTIAL COVERAGE. A vulnerabilities gate that was handed lockfiles while
- * part of the repository's dependencies was not handed to it ends its line
- * "; not covered: Python (no lockfile), Gradle (no lockfile)"
- * (`notCoveredSuffix`), so the line does not read as a check of what it
- * never saw. Ecosystem names and reasons are closed sets too. A fully
- * covered gate's line is exactly what it was before.
+ * PARTIAL COVERAGE is NOT on this line: an Action of 1.2.3 or earlier
+ * matches it whole and stops reading at a line it does not match. The
+ * report says it on its own line under the count line (`notCoveredLines`)
+ * and under the gate's own section header.
  *
  * Describes, decides nothing: the exit code was composed before this is read.
  */
@@ -1260,7 +1302,7 @@ export function gateSummaryLine(gate: GateOutcome): string {
   const exit = gate.exitCode === null ? 'no exit code' : `exit ${gate.exitCode}`;
   const blocking = gate.findings.filter((finding) => finding.blocking).length;
   const nothing = gateCheckedNothing(gate) ? ', checked nothing' : '';
-  return `${head}ran, ${exit}, ${blocking} blocking${nothing}${enforcement}${notCoveredSuffix(gate)}`;
+  return `${head}ran, ${exit}, ${blocking} blocking${nothing}${enforcement}`;
 }
 
 /**
@@ -2321,8 +2363,9 @@ function summaryLine(result: RunResult): string {
   // the repository's dependencies: this line has no gate line under it, and
   // "clean" alone would read as a scan of Python or Gradle it never saw.
   for (const gate of result.gates) {
-    if (notCoveredSuffix(gate) !== '') {
-      parts.push(`Not covered by ${gate.role} (${gate.product}): ${notCoveredClause(gate.notCovered ?? [])}.`);
+    const list = notCoveredOf(gate);
+    if (list !== null) {
+      parts.push(`Not covered by ${gate.role} (${gate.product}): ${notCoveredClause(list)}.`);
     }
   }
 
@@ -2676,6 +2719,9 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
     refused
       ? 'conductor run: no gate ran and nothing was checked'
       : `conductor run: ${result.gates.length} gate(s), ${result.findings.length} finding(s)`,
+    // Directly under the count line, where no Action's head-block reader
+    // before this release looks (notCoveredLines says why).
+    ...(refused ? [] : notCoveredLines(result)),
   ];
 
   if (!refused) {

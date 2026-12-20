@@ -1178,8 +1178,10 @@ export interface GateOutcome {
    * The vulnerabilities gate only, and only when it was handed at least one
    * lockfile and part of the repository's dependencies was still not handed
    * to it: the ecosystems its verdict does not cover, each with why
-   * (src/unread-manifests.ts#uncoveredEcosystems). The gate's own line in
-   * every renderer ends with them. Absent when the repository is fully
+   * (src/unread-manifests.ts#uncoveredEcosystems). The text report prints
+   * them on a not-covered line under its count line and under the gate's
+   * section header, never on the gate's own line, which is left as it was
+   * (src/output-text.ts#notCoveredLines). Absent when the repository is fully
    * covered. Reporting only: nothing that decides the exit code reads it.
    */
   notCovered?: UncoveredEcosystem[];
@@ -2735,7 +2737,7 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
   // mix.lock is named without pushing a clean run off its one-line summary.
   // The nothing-to-scan branch below names them in its own diagnostic.
   let unreadNote: Diagnostic | null = null;
-  // The ecosystems the gate's own line names as not covered, on the same
+  // The ecosystems the report names as not covered, on the same
   // runs the note is written on: lockfiles were handed, and some were not.
   let notCovered: UncoveredEcosystem[] = [];
   if (profile.lockfileMatcher !== null) {

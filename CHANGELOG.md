@@ -16,31 +16,40 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Changed
 
-- The vulnerabilities gate's own line now says when its coverage was
+- The text report now says when the vulnerabilities gate's coverage was
   partial. When osv-scanner was handed lockfiles but part of the
   repository's dependencies was not handed to it (a `pyproject.toml` with
   no lockfile, a requirements file that failed the pin check, an Android
-  `build.gradle`), the line used to read like a full run and only the
+  `build.gradle`), the gate's line read like a full run and only the
   `conductor/manifests-not-handed` and `conductor/requirements-not-scanned`
-  notes lower down said otherwise. The line now ends with the ecosystems
-  the verdict does not cover, each with why, for example
-  `gate vulnerabilities (osv-scanner 2.4.0): ran, exit 1, 1 blocking; not covered: Python (no lockfile), Gradle (no lockfile)`.
-  The same clause ends the gate's line in the text report's head block, the
-  step summary and the pull request comment (both read it as part of the
-  line's closed shape), and the job log line; the one-line summary of a
-  clean run gains `Not covered by vulnerabilities (osv-scanner): ...`; and
-  the gate's SARIF run carries the list as `properties.notCovered`. The
-  ecosystems are a closed set (JavaScript, Python, Go, Rust, Ruby, PHP,
-  Maven, Gradle, Swift, CocoaPods, Elixir, Dart, Deno) and so are the
-  reasons (`no lockfile`, `unreadable lockfile`, `requirements not
-  pinned`). A manifest is covered when a handed lockfile of its own
-  ecosystem is in its directory or an ancestor. Workflow files and
-  Dockerfiles are not on the line; they stay in the note. A fully covered
-  gate's line is unchanged. Reporting only: no exit code, blocking count,
-  verdict token or rule id changes, and the two notes keep their wording.
-  An Action of 1.2.3 or earlier that is made to install this conductor
-  through `conductor-version` stops reading the head block at a partial
-  line; see docs/upgrading.md.
+  notes lower down said otherwise. The report now prints one more line,
+  directly AFTER its count line (`conductor run: N gate(s), M finding(s)`),
+  naming the ecosystems the verdict does not cover, each with why, for
+  example
+  `not-covered: vulnerabilities (osv-scanner): Python (no lockfile), Gradle (no lockfile)`,
+  and the same list under the gate's own section header. The gate's own
+  line is unchanged, byte for byte. The Action's step summary and the pull
+  request comment read the new line at that one position and show it under
+  the gate rows; the job log line ends `; not covered: ` and the list; the
+  one-line summary of a clean run gains
+  `Not covered by vulnerabilities (osv-scanner): ...`; and the gate's SARIF
+  run carries the list as `properties.notCovered`. The ecosystems are a
+  closed set (JavaScript, Python, Go, Rust, Ruby, PHP, Maven, Gradle,
+  Swift, CocoaPods, Elixir, Dart, Deno) and so are the reasons
+  (`no lockfile`, `unreadable lockfile`, `requirements not pinned`). A
+  manifest is covered when a handed lockfile of its own ecosystem is in its
+  directory or an ancestor. Workflow files and Dockerfiles are not named;
+  they stay in the note. Reporting only: no exit code, blocking count,
+  verdict token or rule id changes. An Action of 1.2.3 or earlier that
+  installs this conductor through `conductor-version` stops reading the
+  report at the count line, so it ignores the new line and keeps every
+  gate row, finding and next-step line it showed before (tested against the
+  1.2.3 readers themselves).
+- `conductor/manifests-not-handed` and the not-covered line take a
+  requirements file by the same names the vulnerabilities gate hands over
+  as one: an unpinned `dev-requirements.txt` is now named, and a
+  `requirements2.txt`, which the gate never reads as a requirements file,
+  no longer is.
 
 ## [1.2.3] - 2026-12-18
 

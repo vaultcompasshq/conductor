@@ -450,3 +450,11 @@ output: conductor's own released code, kept because a workflow can pin the
 Action at 1.1.0 while installing a newer conductor, and only the released
 bytes show what that Action does with a newer report.
 tests/nothing-scanned.test.ts feeds real reports through both.
+
+## The Action's head-block readers as v1.2.3 shipped them
+
+`action-v1.2.3/gates-step.sh` and `action-v1.2.3/pr-comment.mjs` are the
+same two readers at the `v1.2.3` tag, taken out the same way and
+unchanged. tests/partial-coverage.test.ts feeds the report of a partial
+vulnerabilities run through both and checks that every gate row, finding
+and next-step line survives the not-covered line under the count line.

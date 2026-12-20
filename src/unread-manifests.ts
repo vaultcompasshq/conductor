@@ -11,7 +11,7 @@
 // listed because it can pin actions and a Dockerfile because it can name a
 // base image, and nothing in the run was set to scan either.
 
-import { OSV_LOCKFILE_ECOSYSTEMS, type OsvEcosystemFamily, osvLockfileFamily } from './products.js';
+import { OSV_LOCKFILE_ECOSYSTEMS, type OsvEcosystemFamily, osvLockfileFamily, osvLockfileKind } from './products.js';
 
 /** Manifests: their dependencies reach the scanner only through a lockfile. */
 const MANIFEST_NAMES = new Set([
@@ -69,7 +69,11 @@ function kindOf(file: string): Kind | null {
   if (CONTAINER_NAMES.has(base) || /^Dockerfile(\..+)?$/.test(base) || /^docker-compose.*\.ya?ml$/.test(base)) {
     return 'container';
   }
-  if (/^requirements.*\.txt$/.test(base)) {
+  // The same names the vulnerabilities gate hands over as requirements files
+  // (src/products.ts#osvLockfileKind, one pattern list): a file it would never
+  // read as one (requirements2.txt) is not a requirements file that failed
+  // the pin check, and one it does read (dev-requirements.txt) is.
+  if (osvLockfileKind(base) === 'requirements') {
     return 'requirements';
   }
   if (UNREADABLE_LOCKFILES.has(base)) {
@@ -157,9 +161,9 @@ export function unreadManifestsNote(
 }
 
 /**
- * The ecosystems the vulnerabilities gate's own line names as not covered,
- * in the order the line names them. A CLOSED SET: the per-gate line is a
- * closed shape (src/output-text.ts#gateSummaryLine), and action.yml and
+ * The ecosystems the report's not-covered line names, in the order it
+ * names them. A CLOSED SET: that line is a closed shape
+ * (src/output-text.ts#notCoveredLines), and action.yml and
  * scripts/lib/pr-comment.mjs spell these same words.
  */
 export const UNCOVERED_ECOSYSTEMS = [
@@ -253,7 +257,7 @@ function handedCoverage(file: string): { family: OsvEcosystemFamily; directory: 
 
 /**
  * The ecosystems part of whose dependencies the vulnerabilities gate was
- * not handed, each with why, for the gate's own line: "not covered: Python
+ * not handed, each with why, for the report's not-covered line: "Python
  * (no lockfile), Gradle (no lockfile)". Empty when the repository is fully
  * covered.
  *
@@ -268,6 +272,12 @@ function handedCoverage(file: string): { family: OsvEcosystemFamily; directory: 
  * crate under a root Cargo.lock), the rule the note already applies to a
  * package.json. A requirements file that failed the pin check is never
  * covered: it is a list of its own that was not read.
+ *
+ * Only an ancestor's lockfile covers a manifest, never a descendant's: a
+ * root pyproject.toml or build.gradle whose only lockfiles sit in
+ * subdirectories (a Gradle multi-project build that locks each subproject,
+ * say) is named "no lockfile", since nothing here can tell whether the root
+ * declares dependencies of its own that no lockfile resolves.
  *
  * Reporting only. Nothing that decides a verdict or an exit code reads it.
  */

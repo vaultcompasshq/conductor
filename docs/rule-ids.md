@@ -228,14 +228,16 @@ None of these counts toward the exit code.
   and is not in the SARIF log. With no lockfile handed, the same list is
   added to the `conductor/nothing-to-scan` message instead.
 - **Exit code:** no.
-- **Also shown on the gate's line:** the manifests, unreadable lockfiles
-  and requirements files on this list, minus any a handed lockfile of their
-  own ecosystem covers, end the vulnerabilities gate's own line as
-  `; not covered: ` and the ecosystems, each with why (for example
-  `Python (no lockfile), Gradle (no lockfile)`), in the text report, the
-  step summary, the pull request comment and the job log, and as
-  `properties.notCovered` on the gate's SARIF run. Container and workflow
-  files stay in this note only.
+- **Also shown as a not-covered line:** the manifests, unreadable
+  lockfiles and requirements files on this list, minus any a handed
+  lockfile of their own ecosystem covers, are named by ecosystem, each with
+  why, on a line of their own directly under the text report's count line,
+  `not-covered: vulnerabilities (osv-scanner): Python (no lockfile), Gradle
+  (no lockfile)`, and under the gate's section header; the step summary and
+  the pull request comment show that line under the gate rows, the job log
+  line ends `; not covered: ` and the same list, and the gate's SARIF run
+  carries it as `properties.notCovered`. The gate's own line is unchanged.
+  Container and workflow files stay in this note only.
 - **What to do:** decide whether those files need scanning by another
   tool. The gate does not read them.
 

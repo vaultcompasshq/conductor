@@ -1479,15 +1479,7 @@ runs:
               run_level_shape='^(present-on-base: [0-9]+ reported, not blocking|intent-spec: (none chosen, two or more specs matched the branch equally|none chosen, this branch chose a spec before conductor 0\.11\.0|a different spec chosen than before conductor 0\.11\.0, see the report|weak match, see the intent gate in the report)|trust-base: (refused|not given on a pull-request job), no rules were read and no gate ran|new in this pull request: [0-9]+ \(vulnerabilities gate; [0-9]+ already on the base\)|proposal: no \.guardrails\.yaml on the base branch, so nothing here was enforced; [0-9]+ would block once this policy is on the base branch|no-policy: this workflow checks nothing until \.guardrails\.yaml is on the base branch; run conductor init and merge it|policy-removed: this pull request deletes \.guardrails\.yaml; once merged, nothing is enforced on the base branch and every pull-request run is refused until a policy is back on it)$'
               gate_version='[0-9A-Za-z.+-]{1,64}'
               gate_reason='binary-missing|configured-command-missing|spawn-failed|gate-error|unparseable-output|preparation-failed|trust-base-unverified|gate-program-refused|gate-version-unsupported|report-missing|history-shallow|timed-out|lockfile-emptied|version-skew|version-unverified|lockfile-emptied-unverified|trust base refused'
-              # A vulnerabilities gate that was handed lockfiles while part of
-              # the repository's dependencies was not handed to it ends its
-              # line "; not covered: " and the ecosystems, each with why
-              # (src/output-text.ts#notCoveredSuffix). Two closed sets, at
-              # most one item per ecosystem, so at most thirteen items.
-              gate_coverage_reason='(no lockfile|unreadable lockfile|requirements not pinned)'
-              gate_coverage_item="(JavaScript|Python|Go|Rust|Ruby|PHP|Maven|Gradle|Swift|CocoaPods|Elixir|Dart|Deno) \\($gate_coverage_reason(, $gate_coverage_reason){0,2}\\)"
-              gate_not_covered="(; not covered: $gate_coverage_item(, $gate_coverage_item){0,12})?"
-              gate_shape="^gate (dependencies|secrets|intent|secrets-history|vulnerabilities) \\((dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)( ($gate_version|version unknown))?\\): (ran, (exit [0-9]{1,3}|no exit code), [0-9]{1,6} blocking(, checked nothing)?(, not enforced)?$gate_not_covered|did not run \\(($gate_reason)\\)(, the action pinned $gate_version)?(, not enforced)?|skipped \\((deferred to stage (commit|push|ci)|no contract|spec waived|spec ambiguous|--gate did not name it|head tree equals the base tree)\\)|disabled \\(enabled: false\\))\$"
+              gate_shape="^gate (dependencies|secrets|intent|secrets-history|vulnerabilities) \\((dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)( ($gate_version|version unknown))?\\): (ran, (exit [0-9]{1,3}|no exit code), [0-9]{1,6} blocking(, checked nothing)?(, not enforced)?|did not run \\(($gate_reason)\\)(, the action pinned $gate_version)?(, not enforced)?|skipped \\((deferred to stage (commit|push|ci)|no contract|spec waived|spec ambiguous|--gate did not name it|head tree equals the base tree)\\)|disabled \\(enabled: false\\))\$"
               #
               # THE NAMED FINDINGS (issue 144), under the per-gate lines: one
               # count line in a closed shape, then one "finding: BLOCKING "
@@ -1587,6 +1579,24 @@ runs:
               # the summary above the gate rows, with the run-level lines.
               nothing_scanned_shape='^nothing-scanned: (nothing is staged, so [0-9]+ gate\(s\) run on the staged set had nothing to scan|[0-9]+ gate\(s\) reported 0 files scanned)$'
               report_count_shape='^conductor run: [0-9]+ gate\(s\), [0-9]+ finding\(s\)$'
+              #
+              # THE NOT-COVERED LINE, directly UNDER the report's count line
+              # (src/output-text.ts#notCoveredLines): the ecosystems the
+              # vulnerabilities gate's verdict does not cover, each with why.
+              # It is not in the head block, because every head-block reader
+              # an Action has shipped stops at the first line it does not
+              # know: above the count line it cost an Action of 1.2.3 or
+              # earlier the gate rows, findings and next-step lines under it.
+              # Read at that ONE position: only when the scan below stopped
+              # at the count line, after gate lines, and only the line right
+              # under it. A closed shape (a role, a product, two closed sets
+              # of words), so a line a pull request wrote can never be it;
+              # copied into the gates fence, under the gate rows.
+              not_covered_reason='(no lockfile|unreadable lockfile|requirements not pinned)'
+              not_covered_item="(JavaScript|Python|Go|Rust|Ruby|PHP|Maven|Gradle|Swift|CocoaPods|Elixir|Dart|Deno) \\($not_covered_reason(, $not_covered_reason){0,2}\\)"
+              not_covered_shape="^not-covered: ($gate_role) \\((dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)\\): $not_covered_item(, $not_covered_item){0,12}\$"
+              not_covered_line=""
+              report_count_at=0
               nothing_scanned_lines=()
               nothing_scanned_pending=()
               gate_lines=()
@@ -1715,8 +1725,8 @@ runs:
                     # Role and product are closed sets of letters and hyphens,
                     # so they are safe in a regex as they are.
                     next_step_gate_head="^gate $next_step_role \\($next_step_product( $gate_version| version unknown)?\\): ran, "
-                    next_step_counted_shape="$next_step_gate_head(exit [0-9]{1,3}|no exit code), [1-9][0-9]{0,5} blocking(, checked nothing)?$gate_not_covered\$"
-                    next_step_exit_shape="${next_step_gate_head}exit [1-9][0-9]{0,2}, 0 blocking(, checked nothing)?$gate_not_covered\$"
+                    next_step_counted_shape="$next_step_gate_head(exit [0-9]{1,3}|no exit code), [1-9][0-9]{0,5} blocking(, checked nothing)?\$"
+                    next_step_exit_shape="${next_step_gate_head}exit [1-9][0-9]{0,2}, 0 blocking(, checked nothing)?\$"
                     next_step_listed=0
                     for gate_line in "${gate_lines[@]}"; do
                       if [[ "$gate_line" =~ $next_step_exit_shape ]] || { [ "$findings_blocking_read" -eq 1 ] && [[ "$gate_line" =~ $next_step_counted_shape ]]; }; then
@@ -1741,8 +1751,19 @@ runs:
                   nothing_scanned_lines=("${nothing_scanned_pending[@]}")
                   head_end=$((head_line_number - 1))
                 fi
+                # Where the scan stopped, when that is the count line itself:
+                # the not-covered line is read directly under it, below.
+                if [ "${#gate_lines[@]}" -gt 0 ] && [[ "$head_line" =~ $report_count_shape ]]; then
+                  report_count_at="$head_line_number"
+                fi
                 break
               done < "$TEXT_REPORT"
+              if [ "$report_count_at" -gt 0 ]; then
+                not_covered_candidate="$(sed -n "$((report_count_at + 1))p" "$TEXT_REPORT")"
+                if [ "${#not_covered_candidate}" -le 600 ] && [[ "$not_covered_candidate" =~ $not_covered_shape ]]; then
+                  not_covered_line="$not_covered_candidate"
+                fi
+              fi
               if [ "${#nothing_scanned_lines[@]}" -gt 0 ]; then
                 for nothing_scanned_line in "${nothing_scanned_lines[@]}"; do
                   printf '%s\n\n' "$nothing_scanned_line" >> "$GITHUB_STEP_SUMMARY"
@@ -1754,6 +1775,9 @@ runs:
                   for gate_line in "${gate_lines[@]}"; do
                     printf '%s\n' "$gate_line"
                   done
+                  if [ -n "$not_covered_line" ]; then
+                    printf '%s\n' "$not_covered_line"
+                  fi
                   printf '```\n\n'
                 } >> "$GITHUB_STEP_SUMMARY"
               fi

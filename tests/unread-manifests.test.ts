@@ -170,6 +170,26 @@ describe('uncoveredEcosystems', () => {
     ).toEqual([{ ecosystem: 'Python', reasons: ['requirements not pinned'] }]);
   });
 
+  it('takes a requirements file by the names the gate hands as one, and no other', () => {
+    const lock = new Set(['package-lock.json']);
+    for (const name of ['dev-requirements.txt', 'test_requirements.txt', 'requirements.dev.txt', 'api/requirements-prod.txt']) {
+      expect([name, uncoveredEcosystems(['package-lock.json', name], lock)]).toEqual([
+        name,
+        [{ ecosystem: 'Python', reasons: ['requirements not pinned'] }],
+      ]);
+    }
+    for (const name of ['requirements2.txt', 'requirementsfoo.txt', 'requirements.in', 'constraints.txt']) {
+      expect([name, uncoveredEcosystems(['package-lock.json', name], lock)]).toEqual([name, []]);
+      expect([name, unreadManifestsNote(['package-lock.json', name], lock, 'osv-scanner')]).toEqual([name, null]);
+    }
+  });
+
+  it('leaves a root manifest whose only lockfile sits in a subdirectory named (documented)', () => {
+    expect(
+      uncoveredEcosystems(['build.gradle', 'settings.gradle', 'app/build.gradle', 'app/gradle.lockfile'], new Set(['app/gradle.lockfile']))
+    ).toEqual([{ ecosystem: 'Gradle', reasons: ['no lockfile'] }]);
+  });
+
   it('gives each ecosystem once, in a fixed order, with every reason in a fixed order', () => {
     const list = uncoveredEcosystems(
       [

@@ -83,33 +83,29 @@ tag with no row here has an entry that does not state its defaults; read
 
 Not tagged yet. CHANGELOG.md, section Unreleased, has the detail.
 
-- **Text you may parse.** A vulnerabilities gate that was handed lockfiles
-  while part of the repository's dependencies was not handed to it ends
-  its line with `; not covered: ` and the ecosystems, each with why, for
-  example
-  `gate vulnerabilities (osv-scanner 2.4.0): ran, exit 1, 1 blocking; not covered: Python (no lockfile), Gradle (no lockfile)`.
-  This is the line in the text report's head block, the step summary and
-  the pull request comment; the job log line ends with the same clause.
-  The clause is last on the line, after `, not enforced`. The ecosystem
-  names and the three reasons (`no lockfile`, `unreadable lockfile`,
-  `requirements not pinned`) are closed sets. The one-line summary of a
-  clean run can carry a new sentence, `Not covered by vulnerabilities
-  (osv-scanner): ...`, and the gate's SARIF run a new property,
-  `properties.notCovered`, a list of `{ ecosystem, reasons }`. A fully
-  covered gate's line is unchanged. Rule ids, exit codes, blocking counts,
-  the verdict token and the wording of `conductor/manifests-not-handed`
-  and `conductor/requirements-not-scanned` are unchanged. If you match the
-  gate line with a pattern anchored at its end, allow the clause.
-- **An older Action with this conductor.** The Action's gates step and its
-  pull request comment read the head block only while each line matches a
-  shape they know, and stop at the first that does not. An Action of 1.2.3
-  or earlier that installs this conductor (an explicit `conductor-version`
-  above its default) does not know the clause, so on a partial run it
-  stops at the vulnerabilities line: that row, the rows after it and the
-  named findings are left out of the step summary and the comment lead.
-  The verdict, the exit code and the full report in the comment are not
-  affected. Move the action ref with the conductor version, which is what
-  leaving `conductor-version` unset does.
+- **Text you may parse.** The gate lines are unchanged. When the
+  vulnerabilities gate was handed lockfiles while part of the repository's
+  dependencies was not handed to it, the text report has one new line,
+  directly after its count line (`conductor run: N gate(s), M finding(s)`):
+  `not-covered: vulnerabilities (osv-scanner): Python (no lockfile), Gradle (no lockfile)`.
+  The gate's section gains the same list under its header,
+  `  not covered: Python (no lockfile), Gradle (no lockfile)`, and the job
+  log line for that gate ends `; not covered: ` and the list. The
+  ecosystem names and the three reasons (`no lockfile`,
+  `unreadable lockfile`, `requirements not pinned`) are closed sets. The
+  one-line summary of a clean run can carry a new sentence,
+  `Not covered by vulnerabilities (osv-scanner): ...`, and the gate's SARIF
+  run a new property, `properties.notCovered`, a list of
+  `{ ecosystem, reasons }`. Rule ids, exit codes, blocking counts, the
+  verdict token and the wording of `conductor/manifests-not-handed` and
+  `conductor/requirements-not-scanned` are unchanged. If you read the
+  report line by line and stop at the count line, nothing changes for you.
+- **An older Action with this conductor.** An Action of 1.2.3 or earlier
+  that installs this conductor (an explicit `conductor-version` above its
+  default) stops reading the report at the count line, so it ignores the
+  not-covered line: its step summary and pull request comment keep every
+  gate row, finding and next-step line, and show no coverage line. Move the
+  action ref with the conductor version to see it.
 
 ## Upgrading to v1.2.3
 

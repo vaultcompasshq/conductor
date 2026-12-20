@@ -247,13 +247,9 @@ describe('the per-gate summary line (issue 105)', () => {
 const ROLE = `(${GATE_ROLES.join('|')})`;
 const PRODUCT = `(${PRODUCTS.join('|')})`;
 const VERSION = '([0-9A-Za-z.+-]{1,64}|version unknown)';
-const COVERAGE_ITEM =
-  '(JavaScript|Python|Go|Rust|Ruby|PHP|Maven|Gradle|Swift|CocoaPods|Elixir|Dart|Deno) ' +
-  '\\((no lockfile|unreadable lockfile|requirements not pinned)(, (no lockfile|unreadable lockfile|requirements not pinned)){0,2}\\)';
 const GATE_LINE = new RegExp(
   `^gate ${ROLE} \\(${PRODUCT}( ${VERSION})?\\): (` +
     'ran, (exit [0-9]{1,3}|no exit code), [0-9]{1,6} blocking(, checked nothing)?(, not enforced)?' +
-    `(; not covered: ${COVERAGE_ITEM}(, ${COVERAGE_ITEM}){0,12})?` +
     '|did not run \\(([a-z-]{1,40}|trust base refused)\\)(, the action pinned [0-9A-Za-z.+-]{1,64})?(, not enforced)?' +
     `|skipped \\((deferred to stage (${GATE_STAGES.join('|')})|no contract|spec waived|spec ambiguous|--gate did not name it|head tree equals the base tree)\\)` +
     '|disabled \\(enabled: false\\))$'
@@ -320,16 +316,6 @@ describe('the head block of the text report', () => {
           versionSkew: { expected: '0.20.0', found: '0.17.0', source: 'path', path: '/x' },
         }),
         outcome({ productVersion: '`<script>\n::error::', exitCode: 0 }),
-        outcome({
-          role: 'vulnerabilities',
-          product: 'osv-scanner',
-          productVersion: '2.4.0',
-          enforce: false,
-          notCovered: [
-            { ecosystem: 'Python', reasons: ['no lockfile', 'requirements not pinned'] },
-            { ecosystem: 'Gradle', reasons: ['no lockfile'] },
-          ],
-        }),
       ],
       2,
       {
@@ -341,10 +327,7 @@ describe('the head block of the text report', () => {
       }
     );
     const lines = [...gateSummaryLines(everything), ...refusedTrustBase(POLICY, 'main', REFUSAL, {}).gates.map(gateSummaryLine)];
-    expect(lines).toHaveLength(13);
-    expect(lines).toContain(
-      'gate vulnerabilities (osv-scanner 2.4.0): ran, exit 0, 0 blocking, not enforced; not covered: Python (no lockfile, requirements not pinned), Gradle (no lockfile)'
-    );
+    expect(lines).toHaveLength(12);
     for (const line of lines) {
       expect([line, GATE_LINE.test(line)]).toEqual([line, true]);
     }
