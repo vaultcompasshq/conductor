@@ -14,6 +14,49 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-21
+
+**A patch release that moves the three gate defaults and nothing else:
+dep-guard 0.23.1, vault-guard 1.15.4 and intent-guard 1.13.1.** conductor
+itself changes no behaviour and no output text. The gate defaults are on
+their own clock under the stability policy, and a newer gate can change a
+verdict in a patch. The `conductor-version` default and its tag constant
+move to 1.3.1.
+
+Behaviour changes, stated plainly:
+
+- dep-guard 0.23.1 (from 0.23.0). Messages only: a scan that reads Python
+  manifests with online checks off now says that only offline name checks
+  ran and why, and a finding on an npm alias quotes the alias's dependency
+  key only when it is shaped like an npm package name. No finding,
+  severity, fingerprint, exit code, rule id or JSON field changes, so no
+  baseline needs regenerating; a consumer that parses those messages sees
+  new wording.
+- vault-guard 1.15.4 (from 1.15.3) is a security fix (vault-guard issue
+  304): a private key folded narrower than 40 columns and written as quoted
+  string lines, behind a `#` or `//` comment leader, or with a trailing
+  ` +` continuation, was declined as documentation and is now reported. So
+  the secrets gate can newly block on such a key. It stops blocking
+  nothing, and no exit status, JSON key or config key changes. Still
+  missed, per its own CHANGELOG: among others a `//` comment leader with no
+  space before the body and a key written out by `echo "..." >>` lines.
+- intent-guard 1.13.1 (from 1.13.0). Nothing that blocked changes. A config
+  file refused for unknown keys gets one message naming every unknown key
+  (still exit 2), and a config file that sets
+  `drift.hard_block_on_critical_constraints` gets one deprecation notice on
+  stderr, once per file per run; the key never had an effect and is
+  removed in 2.0.
+- A pull request that pins `dep-guard-version` to 0.23.0,
+  `vault-guard-version` to 1.15.3, `intent-guard-version` to 1.13.0, or
+  `conductor-version` to 1.3.0 is now refused by the backward-pin rule on
+  a pull-request run; remove the input or raise it to the default. The
+  `TRUST_BASE_MIN_VERSION` floors stay dep-guard 0.10.1, vault-guard 1.9.1
+  and intent-guard 1.8.1.
+
+On upgrade: nothing is required. The pre-commit hook is unchanged from
+1.2.3, so there is no need to re-run `conductor init --hook`. See
+[Upgrading to v1.3.1](docs/upgrading.md#upgrading-to-v131).
+
 ## [1.3.0] - 2026-12-20
 
 **A minor release: the text report says when the vulnerabilities gate's

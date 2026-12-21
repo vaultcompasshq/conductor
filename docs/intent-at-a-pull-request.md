@@ -239,7 +239,7 @@ log, and `verdict-token: nothing-checked` when nothing else ran). These
 are the steps that give it a contract, using intent-guard's own CLI.
 Every command and flag below is from `intent-guard --help` and each
 command's `--help` on intent-guard 1.11.0, the version the Action pinned by
-default when this page was checked (the default is 1.13.0 since v1.2.3),
+default when this page was checked (the default is 1.13.1 since v1.3.1),
 and the sequence was run end to end in a scratch repository with
 conductor 1.2.0. intent-guard's own documentation is the reference:
 [intent-guard on GitHub](https://github.com/vaultcompasshq/intent-guard),
