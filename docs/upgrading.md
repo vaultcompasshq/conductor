@@ -47,6 +47,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
+| v1.3.1 | package | 1.3.1 | dep-guard 0.23.1 (from 0.23.0), vault-guard 1.15.4 (from 1.15.3), intent-guard 1.13.1 (from 1.13.0). What to do: [Upgrading to v1.3.1](#upgrading-to-v131) |
 | v1.3.0 | package | 1.3.0 | none (gate defaults unchanged: dep-guard 0.23.0, vault-guard 1.15.3, intent-guard 1.13.0). What to do: [Upgrading to v1.3.0](#upgrading-to-v130) |
 | v1.2.3 | package | 1.2.3 | dep-guard 0.23.0 (from 0.22.1), vault-guard 1.15.3 (from 1.15.2), intent-guard 1.13.0 (from 1.11.0). What to do: [Upgrading to v1.2.3](#upgrading-to-v123) |
 | v1.2.2 | package | 1.2.2 | vault-guard 1.15.2 (from 1.15.0); dep-guard 0.22.1 and intent-guard 1.11.0 unchanged. What to do: [Upgrading to v1.2.2](#upgrading-to-v122) |
@@ -78,6 +79,42 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.5.1 | action-only | 0.5.0 | dep-guard 0.8.0 (from 0.7.0), intent-guard 1.6.0 (from 1.5.2) |
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
+
+## Upgrading to v1.3.1
+
+Two things can need action. CHANGELOG.md, section 1.3.1, has the detail.
+
+- **The gate pins.** All three defaults move: dep-guard 0.23.1,
+  vault-guard 1.15.4 and intent-guard 1.13.1. On a pull request a
+  `dep-guard-version` of 0.23.0 or lower, a `vault-guard-version` of 1.15.3
+  or lower, an `intent-guard-version` of 1.13.0 or lower, or a
+  `conductor-version` of 1.3.0 or lower, is refused by the backward-pin
+  rule: remove the input, or raise it to at least the default, in the same
+  pull request that moves the action ref. conductor itself changes nothing
+  else: no flag, rule id, exit code or output text. The pre-commit hook is
+  unchanged from 1.2.3; there is no need to re-run `conductor init --hook`.
+- **What the newer gates change.**
+  - vault-guard 1.15.4 is a security patch, so a repository can see new
+    findings. A private key folded narrower than 40 columns and written as
+    quoted string lines, behind a `#` or `//` comment leader, or with a
+    trailing ` +` continuation, was declined as documentation by 1.15.3 and
+    is now reported (vault-guard issue 304); explicit-parameter EC keys were
+    hit hardest. So the secrets gate can newly block on such a key. No exit
+    status, JSON key or config key changes. The vault-guard CHANGELOG lists
+    the shapes it still misses.
+  - intent-guard 1.13.1 changes nothing that blocks. A config file refused
+    for unknown keys now gets one message naming every unknown key and the
+    fix (still exit 2), and a config file that sets
+    `drift.hard_block_on_critical_constraints` gets one deprecation notice on
+    stderr, once per file per run. The key never had an effect and is
+    removed in 2.0; delete it to silence the notice.
+  - dep-guard 0.23.1 changes messages only: the `pypi-names-not-checked`
+    note and the `names:` line now say that only offline name checks ran
+    when online checks were off, and a finding on an npm alias quotes the
+    alias's dependency key only when it is shaped like an npm package name.
+    No finding, severity, fingerprint, exit code or rule id changes, and no
+    baseline needs regenerating; a consumer that parses those messages sees
+    the new wording.
 
 ## Upgrading to v1.3.0
 
