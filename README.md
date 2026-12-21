@@ -119,9 +119,14 @@ jobs:
       # The Action does not install Node itself; it uses the one on the
       # runner, and refuses an npm older than 10.5.2 (Node 22.0.0 ships
       # 10.5.1). Pin an exact release, as every recipe below does.
+      # package-manager-cache is off because setup-node otherwise restores an
+      # npm cache into this job when the pull request's package.json names npm
+      # as its package manager, and nothing the pull request picks should land
+      # on the runner before the gates.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.4'
+          package-manager-cache: false
       - name: Install gitleaks and osv-scanner
         run: |
           set -euo pipefail
@@ -857,6 +862,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.4'
+          package-manager-cache: false
       - id: conductor
         uses: vaultcompasshq/conductor@bd6e84403cf05e0920eb1be598e29a47c409f87d # v1.3.1
         with:
@@ -960,6 +966,7 @@ jobs:
           # security release; the gates run over pull-request content under
           # whatever Node you pick.
           node-version: '22.23.4'
+          package-manager-cache: false
       # NOTHING FROM THE PULL REQUEST RUNS BEFORE THE ACTION IN THIS JOB.
       # No `pnpm install`, `npm ci`, build or test step: an install runs the
       # repository's own lifecycle scripts (a root postinstall), and that code
@@ -1243,6 +1250,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.4'
+          package-manager-cache: false
       - id: conductor
         # The enabled gates' own limits (all five at their defaults: 1260
         # seconds) plus 300 seconds for the preview, rounded up. A step

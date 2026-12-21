@@ -239,6 +239,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.4'
+          # Off, so a pull request whose package.json names npm cannot have
+          # a cache restored into this job before the gates.
+          package-manager-cache: false
       # Nothing from the pull request runs before the action in this job:
       # no install, build or test step. Those belong in a separate job.
       - name: Install gitleaks and osv-scanner
