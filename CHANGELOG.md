@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Changed
+
+- Documentation only: the gates-job recipes in README.md and docs/adopter-runbook.md set `package-manager-cache: false` on `actions/setup-node`. That input defaults to true, and setup-node then restores an npm cache into the job when the pull request's package.json names npm as its package manager; the gates job should take nothing the pull request picks before the gates run. Add the line to an existing workflow by hand; nothing in the Action or the package changes.
+
 ## [1.3.1] - 2026-12-21
 
 **A patch release that moves the three gate defaults and nothing else:
