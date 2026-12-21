@@ -256,7 +256,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       - id: conductor
         timeout-minutes: 30
-        uses: vaultcompasshq/conductor@3d0f6d935537aaef259b041fb473e3dbc5f62b49 # v1.3.0
+        uses: vaultcompasshq/conductor@bd6e84403cf05e0920eb1be598e29a47c409f87d # v1.3.1
         with:
           stage: ${{ github.event_name == 'push' && 'push' || 'ci' }}
           advisory: true
