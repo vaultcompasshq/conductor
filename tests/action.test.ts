@@ -3260,9 +3260,11 @@ describe('action.yml: the verdict token from the gates step', () => {
     expect(verdicts[0]).toBe('verdict=could-not-run');
     expect(run.githubOutput).not.toContain('\r');
     expect(run.githubOutput).not.toContain('\t');
-    // Every line of the output file is one of the three keys this step writes.
+    // Every line of the output file is one of the keys this step writes: the
+    // three it always has, and the judged commit and its second parent, each
+    // only as a full commit id (tests/action-summary.test.ts).
     for (const line of run.githubOutput.split(/\r\n|\r|\n/).filter((l) => l.length > 0)) {
-      expect(line).toMatch(/^(sarif|text-report|verdict)=/);
+      expect(line).toMatch(/^(?:(?:sarif|text-report|verdict)=|judged-commit=[0-9a-f]{40}$|judged-merge-of=[0-9a-f]{40}$|judged-shallow-merge=true$)/);
     }
     expect(run.summary).not.toContain('\r');
     expect(run.summary).not.toContain('\t');

@@ -2,14 +2,20 @@
 // The CLI wrapper `action.yml`'s pull-request-comment step invokes:
 //
 //   "$NODE_BIN" "$ACTION_PATH/scripts/pr-comment.mjs" \
-//     --report <file> --pr <number> --repo <owner/repo> --gh "$GH_BIN"
+//     --report <file> --pr <number> --repo <owner/repo> --gh "$GH_BIN" \
+//     [--commit <sha>] [--merge-of <sha>] [--shallow-merge]
 //
 // NODE_BIN and GH_BIN are absolute paths the action resolved in its first
 // step, before any gate package was installed.
 //
 // It reads conductor's own text report off disk and hands it to
 // `postReport` (scripts/lib/pr-comment.mjs) to post or update as a sticky
-// pull request comment.
+// pull request comment, with the summary above it (scripts/lib/summary.mjs,
+// the same code the step summary is rendered by). The two commit ids, and
+// --shallow-merge (the judged commit is the merge GitHub made for the pull
+// request, with no second parent to read), are for the summary's one line
+// about which commit was judged; each id is used only when it is a full
+// commit id.
 //
 // NOTHING HERE MAY EXIT NON-ZERO OR THROW UNCAUGHT. This step is opt-in and
 // advisory: a comment that fails to post -- a fork pull_request's read-only
@@ -25,11 +31,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { postReport } from './lib/pr-comment.mjs';
+import { buildCommentBody, postReport } from './lib/pr-comment.mjs';
+import { composeCommentBody } from './lib/summary.mjs';
 
-/** `--report <file> --pr <number> --repo <owner/repo> [--marker <text>] [--gh <path>]`. */
+/**
+ * `--report <file> --pr <number> --repo <owner/repo> [--marker <text>] [--gh <path>]
+ * [--commit <sha>] [--merge-of <sha>] [--shallow-merge]`.
+ */
 export function parseArgs(argv) {
-  const opts = { report: null, pr: null, repo: null, marker: undefined, gh: undefined };
+  const opts = {
+    report: null,
+    pr: null,
+    repo: null,
+    marker: undefined,
+    gh: undefined,
+    commit: undefined,
+    mergeOf: undefined,
+    shallowMerge: false,
+  };
+  const ids = { '--commit': 'commit', '--merge-of': 'mergeOf' };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--report') {
@@ -46,6 +66,11 @@ export function parseArgs(argv) {
       i += 1;
     } else if (arg === '--gh') {
       opts.gh = argv[i + 1];
+      i += 1;
+    } else if (arg === '--shallow-merge') {
+      opts.shallowMerge = true;
+    } else if (ids[arg] !== undefined) {
+      opts[ids[arg]] = argv[i + 1];
       i += 1;
     }
   }
@@ -91,7 +116,7 @@ function warn(message) {
 }
 
 function main() {
-  const { report, pr, repo, marker, gh } = parseArgs(process.argv.slice(2));
+  const { report, pr, repo, marker, gh, commit, mergeOf, shallowMerge } = parseArgs(process.argv.slice(2));
 
   if (!report || !pr || !repo) {
     warn(
@@ -137,7 +162,9 @@ function main() {
   };
 
   const run = (argv) => ghRun(argv, gh === undefined || gh === '' ? 'gh' : gh);
-  const result = postReport({ run, repo, pr, reportText, marker, writeBodyFile });
+  const buildBody = (text, bodyMarker) =>
+    composeCommentBody(text, bodyMarker, { commit, mergeOf, shallowMerge }, buildCommentBody);
+  const result = postReport({ run, repo, pr, reportText, marker, writeBodyFile, buildBody });
   if (!result.posted) {
     warn(result.warning);
   }

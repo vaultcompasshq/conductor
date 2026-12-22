@@ -1476,9 +1476,107 @@ comment every time, the way the manual recipe below does. It runs on a
 gates step passed or failed, since a blocking run is the one an advisory
 check most needs a developer to actually see.
 
-**What the comment looks like.** It leads with the verdict, then one row per
-gate, then the findings by name, and the whole report is collapsed under
-them, one click away:
+**What the comment looks like.** First a short summary for a person to read
+(unreleased; see the CHANGELOG): a heading with the verdict in words and
+the counts, the report's own lines about the run as a whole (a pull
+request that changes the rules it is judged by, by proposing control
+changes or deleting the policy, is listed first, under its own title, and
+named in the heading), which commit was judged, one table row per gate with
+blocked gates first, what to do for each gate that blocked, and the notes
+that narrow the verdict. For demo pull request 8, a planted secret (the
+commit ids here are placeholders):
+
+```markdown
+### Conductor: blocked, 2 blocking findings in 2 of 5 enforced gates
+
+The report's verdict: `verdict: exit 1, 2 blocking finding(s) in 2 of 5 enforced gate(s).`
+
+Judged commit a1b2c3d, a merge commit whose second parent is e4f5a6b. Rules read from the base branch (commit f9c2072).
+
+| Gate | Result | What it found |
+|---|---|---|
+| secrets (vault-guard) | blocked | 1 blocking: `doppler-token` in `tests/fixtures/config.json` line 2 |
+| secrets-history (gitleaks) | blocked | 1 blocking: `generic-api-key` in `tests/fixtures/config.json` line 2 |
+| dependencies (dep-guard) | passed | no registry lookups |
+| intent (intent-guard) | passed |  |
+| vulnerabilities (osv-scanner) | passed |  |
+
+What to do:
+
+- secrets (vault-guard) blocked. Full detail: the folded report below, section secrets. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+- secrets-history (gitleaks) blocked. Full detail: the folded report below, section secrets-history. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+
+Limits of this run:
+
+- dependencies (dep-guard), note pnpm-no-install-script-flag: `pnpm-lock.yaml: pnpm lockfiles do not record install-script metadata; the install-script check is skipped for this lockfile`
+- vulnerabilities (osv-scanner), note conductor/manifests-not-handed: `Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: workflow files, which can pin actions (.github/workflows/gates.yml, .github/workflows/security.yml).`
+
+This is a short reading of the report below; the report is the record.
+```
+
+Every fact in the summary is read from the report, except which commit was
+judged, which the Action reads from git in the checkout: the checked-out
+commit, and the second parent when it is a merge commit. On a
+`pull_request` run whose shallow checkout of GitHub's merge ref has no
+second parent to read, the line says `Judged commit <id>, the merge GitHub
+made for this pull request (shallow checkout: the pushed head it merges is
+not shown).` and names no head. Each of the report's lines about the run as
+a whole is shown in its own words, from a closed list; a line outside it
+means no summary. The Result word is read off
+the gate's own line: `blocked`, `would block (advisory run)`, `would block
+(proposal)`, `not enforced`, `missing`, `could not run`, `checked nothing`,
+`skipped`, `disabled`, `passed` or `nothing would block (proposal)`, and
+any other state is shown in the line's own words, never as `passed`. The
+report's verdict sentence is shown whole under the heading, and the
+heading says no more than it: `passed, nothing blocked` only for the plain
+sentence with every gate passed, no finding reported and nothing listed
+under Limits or above the table; otherwise it says where to look (`see the
+limits below`, `see the lines about this run below`, or both), and a pass
+of anything less is `passed what ran` with how many gates ran;
+the blocked heading's counts are the sentence's own. Findings that were
+reported and do not block are counted, in the heading (`passed; 1 finding
+reported, not blocking`) and in the gate's row (`1 reported, not
+blocking`, or `2 blocking, 1 more reported`), and the rows have to add
+up to the report's count line. A reported finding is named by its rule,
+with a file and a line only for the two secrets gates and only when
+certain; reported dependencies, intent and vulnerabilities findings show
+the rule alone. A row also says, in fixed words, what its result does not:
+`no registry lookups` when dep-guard made none (`registry lookups not
+requested` when dep-guard makes no claim and conductor asked for none), a
+dependencies threshold that is not dep-guard's default, an unfrozen draft
+intent contract, or an intent base that is the git index. Advisories that
+`osv-scanner.toml` ignored are counted in the vulnerabilities row (`4
+suppressed by osv-scanner.toml`) and listed under "Limits of this run", every
+advisory id first and then the reasons the file gives. A file and a line are
+shown only for the two secrets gates, only when nothing in the finding's
+line could make them the wrong place, and a history finding is never paired
+with a working-tree one. Every line of the report between its count line
+and its verdict sentence has to be of a known shape, and inside a gate
+section that is a closed list: a blocking finding line, a reported
+finding line, a note line, the facts line, the threshold line, one of the
+renderer's other fixed lines, the output of a gate that did not run, or a
+detail line directly under a finding (or the clearing steps), indented
+deeper than it. Every gate note is
+in one of two closed lists, the notes listed under "Limits of this run" in
+their own words and the notes left in the full report, or there is no
+summary. The summary never says a run has no limits: with nothing to list
+there is no Limits block, and it always ends with the sentence that it is a
+short reading of the report, which is the record.
+Text the pull request chose (a path, a package, a rule id, a note) is shown
+inside a code span, where GitHub links, mentions and formats nothing. When
+any part of the report does not add up (a count the gate lines do not
+reach, a pass beside a gate that did not pass, a report cut short) there
+is no summary, only one line saying why in fixed words, such as
+`Summary not shown: the report has a note this version does not know, so
+only the full text below is given.` A report
+with no head block, such as the Action's own note that conductor could not
+run, gets nothing above it.
+
+Under the summary, under its own `### Conductor report` heading, is the
+comment as it was before: the verdict, then one row per gate, then the
+findings by name, and the whole report collapsed under them, one click
+away (the hidden marker stays the first line of the body, above the
+summary):
 
 ```text
 conductor verdict: blocked (1)
@@ -1553,7 +1651,11 @@ could not be verified and no gate ran, the summary says
 `could-not-run`. The output is empty when the installed `conductor-version`
 predates the token.
 
-**The job summary names the gates and the findings too.** Under the verdict
+**The job summary names the gates and the findings too.** It starts with
+the same short summary as the comment, rendered by the same code
+(scripts/lib/summary.mjs, run by scripts/step-summary.mjs with the node the
+Action resolved before installing anything; with none resolved, the job
+summary is what it was before). Under the verdict
 line the summary carries the same rows the comment leads with: one line per
 gate (`ran`, `did not run`, `skipped` or `disabled`, as above), then the
 count of findings and the first ten that block, by gate, rule, place and

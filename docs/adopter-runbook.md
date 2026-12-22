@@ -316,9 +316,10 @@ before you open a pull request against it. The full rules are under
 After the merge every pull request is judged by the policy on the base
 branch. The push and scheduled triggers start running too.
 
-Each run says its state in three places: the job summary (`conductor
-verdict: <token>`, then one line per gate, then the blocking findings), the
-pull request comment, and the action's `verdict` output. Read the token, not
+Each run says its state in three places: the job summary (a short summary
+with one table row per gate, then `conductor verdict: <token>`, then one
+line per gate, then the blocking findings), the pull request comment (the
+same summary above the same lines), and the action's `verdict` output. Read the token, not
 the colour of the check. With `advisory: true` a run that would have failed
 on a finding exits 0.
 
