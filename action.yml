@@ -1128,6 +1128,18 @@ runs:
         # outside the workspace, so the tree being judged can neither
         # pre-place nor read it.
         TEXT_REPORT: ${{ runner.temp }}/conductor-text-report.txt
+        # THE SUMMARY AT THE TOP OF THE STEP SUMMARY is rendered by
+        # scripts/step-summary.mjs, the same code (scripts/lib/summary.mjs)
+        # the pull request comment's summary is rendered by. It runs by the
+        # absolute node path the first step resolved before anything was
+        # installed, from this action's own tree, never the checkout's. Unset
+        # (no node found), the step summary is what it was before.
+        NODE_BIN: ${{ steps.tools.outputs.node }}
+        ACTION_PATH: ${{ github.action_path }}
+        # The pull request's head commit, display only: the summary says
+        # whether the judged commit is that head or GitHub's merge of it.
+        # Empty outside a pull request.
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -eu
         # Inherited by conductor and every gate it spawns. A gate reads its own
@@ -1349,6 +1361,16 @@ runs:
         # them. (Whatever else the caller put in the job's own env is theirs:
         # a job-level GH_TOKEN or GITHUB_TOKEN that the calling workflow sets
         # is inherited by every step and is not stripped.)
+        # THE COMMIT THIS RUN JUDGES, read before conductor runs: the checkout's
+        # HEAD, and its second parent when HEAD is a merge commit (GitHub's
+        # merge of a pull request's head into its base). Display only: the
+        # summary's one line about which commit was judged, here and on the
+        # pull request comment (published below for the post step). Nothing
+        # reads them for a decision, and a value that is not a full commit id
+        # is dropped (checked below, in the C locale).
+        judged_commit_raw="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+        judged_merge_of_raw="$(git rev-parse --verify --quiet 'HEAD^2^{commit}' 2>/dev/null || true)"
+
         status=0
         env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
           "$CONDUCTOR_BIN" "${ARGS[@]}" || status=$?
@@ -1368,6 +1390,16 @@ runs:
         # treats such a letter varies by build. In the C locale a range is
         # its bytes and nothing else, and a length is a count of bytes.
         LC_ALL=C
+        commit_shape='^([0-9a-f]{40}|[0-9a-f]{64})$'
+        judged_commit=""
+        judged_merge_of=""
+        if [[ "$judged_commit_raw" =~ $commit_shape ]]; then
+          judged_commit="$judged_commit_raw"
+          if [[ "$judged_merge_of_raw" =~ $commit_shape ]]; then
+            judged_merge_of="$judged_merge_of_raw"
+          fi
+        fi
+        printf 'judged-commit=%s\njudged-merge-of=%s\n' "$judged_commit" "$judged_merge_of" >> "$GITHUB_OUTPUT"
         if [ "$text_report_supported" -eq 1 ]; then
           # The token line is the SECOND line of the report conductor wrote,
           # read from the file and from no other source, and taken as data:
@@ -1437,6 +1469,29 @@ runs:
           fi
           printf 'verdict=%s\n' "$verdict_token" >> "$GITHUB_OUTPUT"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            # THE SUMMARY ABOVE EVERYTHING BELOW, which is unchanged. The
+            # script prints the one line saying no summary was built when the
+            # report does not add up, and when it is not there: a token that
+            # failed the check above deleted it. Its output is appended only
+            # when it exits 0; it is never handed the report's bytes, only the
+            # path, and nothing it does can change this step's exit status.
+            if [ -n "${NODE_BIN:-}" ] && [ -n "${ACTION_PATH:-}" ]; then
+              summary_args=(--report "$TEXT_REPORT")
+              if [ -n "$judged_commit" ]; then
+                summary_args+=(--commit "$judged_commit")
+              fi
+              if [ -n "$judged_merge_of" ]; then
+                summary_args+=(--merge-of "$judged_merge_of")
+              fi
+              if [[ "${PR_HEAD_SHA:-}" =~ $commit_shape ]]; then
+                summary_args+=(--pr-head "$PR_HEAD_SHA")
+              fi
+              if summary_text="$(env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" 2>/dev/null)"; then
+                printf '%s\n\n' "$summary_text" >> "$GITHUB_STEP_SUMMARY"
+              else
+                printf '%s\n\n' 'Summary not shown: the summary script did not run.' >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
             printf 'conductor verdict: %s\n\n' "$verdict_token" >> "$GITHUB_STEP_SUMMARY"
             if [ "$verdict_token" = "nothing-checked" ] || [ "$verdict_token" = "proposal-nothing-checked" ]; then
               printf 'No gate checked anything (none ran, or every gate that ran had nothing to check), so this exit status 0 is not a clean result. Nothing was checked.\n\n' >> "$GITHUB_STEP_SUMMARY"
@@ -2255,6 +2310,13 @@ runs:
         # finding F1). Never resolved by name in this step.
         NODE_BIN: ${{ steps.tools.outputs.node }}
         GH_BIN: ${{ steps.tools.outputs.gh }}
+        # For the summary's line about which commit was judged: what the
+        # gates step recorded (each a full commit id or empty) and the pull
+        # request's head. Display only; the poster drops anything that is not
+        # a full commit id.
+        JUDGED_COMMIT: ${{ steps.gates.outputs.judged-commit }}
+        JUDGED_MERGE_OF: ${{ steps.gates.outputs.judged-merge-of }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -eu
 
@@ -2267,5 +2329,14 @@ runs:
         NODE_ARGS=(--report "$REPORT_FILE" --pr "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --gh "$GH_BIN")
         if [ -n "$PR_COMMENT_MARKER" ]; then
           NODE_ARGS+=(--marker "$PR_COMMENT_MARKER")
+        fi
+        if [ -n "${JUDGED_COMMIT:-}" ]; then
+          NODE_ARGS+=(--commit "$JUDGED_COMMIT")
+        fi
+        if [ -n "${JUDGED_MERGE_OF:-}" ]; then
+          NODE_ARGS+=(--merge-of "$JUDGED_MERGE_OF")
+        fi
+        if [ -n "${PR_HEAD_SHA:-}" ]; then
+          NODE_ARGS+=(--pr-head "$PR_HEAD_SHA")
         fi
         "$NODE_BIN" "$ACTION_PATH/scripts/pr-comment.mjs" "${NODE_ARGS[@]}"
