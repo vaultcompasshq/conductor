@@ -132,6 +132,7 @@ describe('the demo pull requests', () => {
       '',
       'Limits of this run:',
       '',
+      '- dependencies (dep-guard), note pnpm-no-install-script-flag: `pnpm-lock.yaml: pnpm lockfiles do not record install-script metadata; the install-script check is skipped for this lockfile`',
       '- vulnerabilities (osv-scanner), note conductor/manifests-not-handed: `Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: workflow files, which can pin actions (.github/workflows/gates.yml, .github/workflows/security.yml).`',
       '',
       CLOSING,
@@ -142,6 +143,7 @@ describe('the demo pull requests', () => {
   it('demo 16: four advisories on one gate, the cell capped with the count of the rest', () => {
     const summary = buildSummary(demo('demo-pr-16.txt'), { commit: COMMIT });
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines).toContain('- dependencies (dep-guard), note delta-new-lock-entries: `pnpm-lock.yaml: 1 lockfile entry is new in this change with no earlier resolution behind them, so the lockfile-tamper signals that work by comparison (integrity-removed, integrity-changed, integrity-downgraded, tarball-repointed, tarball-repointed-unverified, host-changed, scheme-downgrade, local-source-changed, resolution-unreadable) could not be evaluated for it`');
     expect(summary.lines.slice(0, 17)).toEqual([
       '### Conductor: blocked, 4 blocking findings in 1 of 5 enforced gates; 1 line about this run below',
       '',
@@ -365,7 +367,7 @@ describe('the limits of a run', () => {
       token: 'pass',
       head: [DEP(CLEAN), VUL(CLEAN)],
       sections: [
-        ['dependencies  dep-guard 0.23.0  exit 0', '  note pypi-names-not-checked: requirements.txt: only offline name checks ran', '  note pnpm-no-install-script-flag: pnpm-lock.yaml: not lifted'],
+        ['dependencies  dep-guard 0.23.0  exit 0', '  note pypi-names-not-checked: requirements.txt: only offline name checks ran', '  note pnpm-no-install-script-flag: pnpm-lock.yaml: lifted too'],
         ['vulnerabilities  osv-scanner 2.6.0  exit 0', '  note conductor/lockfiles-empty: osv-scanner read no packages from a.lock (exit 128); treated as clean.', '  note conductor/path-fallback: kept in the report'],
       ],
       gates: 2,
@@ -377,6 +379,7 @@ describe('the limits of a run', () => {
       'Limits of this run:',
       '',
       '- dependencies (dep-guard), note pypi-names-not-checked: `requirements.txt: only offline name checks ran`',
+      '- dependencies (dep-guard), note pnpm-no-install-script-flag: `pnpm-lock.yaml: lifted too`',
       '- vulnerabilities (osv-scanner), note conductor/lockfiles-empty: `osv-scanner read no packages from a.lock (exit 128); treated as clean.`',
       '',
       CLOSING,
@@ -628,7 +631,7 @@ describe('a pull request that changes the rules it is judged by', () => {
     const summary = buildSummary(prReport({ token: 'pass', head: [DEP(CLEAN), SEC(CLEAN)], changes: 2 }), { commit: COMMIT });
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 10)).toEqual([
-      '### Conductor: passed under the base rules, nothing blocked; 2 of 2 gates ran; 2 control changes proposed',
+      '### Conductor: passed under the base rules; see the limits below; 2 of 2 gates ran; 2 control changes proposed',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
@@ -646,7 +649,7 @@ describe('a pull request that changes the rules it is judged by', () => {
     const summary = buildSummary(prReport({ token: 'pass', head: [POLICY_REMOVED, DEP(CLEAN), SEC(CLEAN)] }), { commit: COMMIT });
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 8)).toEqual([
-      '### Conductor: passed under the base rules, nothing blocked; 2 of 2 gates ran; this pull request deletes the policy file',
+      '### Conductor: passed under the base rules; see the limits below; 2 of 2 gates ran; this pull request deletes the policy file',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',

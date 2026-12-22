@@ -7651,9 +7651,11 @@ same file.
 THE VERDICT SENTENCE IS SHOWN IN ITS OWN WORDS, AND THE HEADING SAYS NO MORE
 THAN IT. The report's verdict sentence is printed whole, through inert,
 directly under the heading, and its exit status has to be the one the token
-stands beside. Plain "passed" is printed only when the sentence is the
-renderer's plain one ("every enabled gate ran and none blocked.") and every
-row passed; any other pass, a qualified sentence or a gate that was skipped,
+stands beside. "passed, nothing blocked" is printed only when the sentence
+is the renderer's plain one ("every enabled gate ran and none blocked."),
+every row passed and nothing is listed under Limits or shown above the
+table; with something there it is "passed; see the limits below". Any other
+pass, a qualified sentence or a gate that was skipped,
 disabled, deferred, left out or not enforced, is "passed what ran" with the
 count of the gates that ran. The blocked heading's "N blocking findings in
 X of Y enforced gates" is the sentence's own N, X and Y, and the
@@ -7665,7 +7667,8 @@ Pinned by scripts/tests/summary.test.mjs ("a qualified pass sentence: passed wha
 "a could-not-run heading names the gates the verdict sentence names, or no summary"),
 and on renderText's output by tests/summary-render.test.ts
 ("a gate skipped by the pull request body: passed what ran, with the verdict sentence under the heading",
-"every gate deferred: nothing checked, and nothing anywhere says passed" and
+"every gate deferred: nothing checked, and nothing anywhere says passed",
+"dependency lookups cut off by the deadline: the note and the skipped count, under Limits" and
 "the blocked heading takes its gate count from the verdict sentence, enforced gates only").
 
 A PULL REQUEST THAT CHANGES ITS OWN RULES NEVER READS AS A CLEAN RUN. Every

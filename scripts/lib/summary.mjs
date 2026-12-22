@@ -93,6 +93,7 @@ const DEP_GUARD_LIFTED = [
   'check-single-name-only',
   'classification-input-unread',
   'delta-ambiguous-lock-entry',
+  'delta-new-lock-entries',
   'delta-unknown-earlier-entry',
   'deny-entries-unread',
   'deny-entry-kept-from-comparison-side',
@@ -137,6 +138,7 @@ const DEP_GUARD_LIFTED = [
   'path-outside-root',
   'pnpm-lockfile-invalid-entry',
   'pnpm-multi-document-lockfile',
+  'pnpm-no-install-script-flag',
   'publish-age-allowed',
   'publish-age-package-unknown',
   'publish-age-private-origin-skipped',
@@ -182,21 +184,10 @@ export const LIFTED_NOTES = [
 ];
 
 /**
- * NOT_LIFTED_NOTES: notes that stay in the full report only, each with why.
- * The first two do narrow what the dependencies gate checked; they are left
- * out by the owner's decision, because they are on every run of their kind.
+ * NOT_LIFTED_NOTES: notes known not to narrow the verdict, each with why.
+ * They stay in the full report only.
  */
 export const NOT_LIFTED_NOTES = [
-  {
-    id: 'pnpm-no-install-script-flag',
-    gate: 'dependencies',
-    why: 'left out of Limits by the owner: pnpm lockfiles never record install scripts, so it is on every pnpm run and says nothing about this change',
-  },
-  {
-    id: 'delta-new-lock-entries',
-    gate: 'dependencies',
-    why: 'left out of Limits by the owner: a new lockfile entry has no earlier resolution to compare, which is true of every added package',
-  },
   {
     id: 'conductor/path-fallback',
     gate: null,
@@ -698,10 +689,14 @@ function headingWords(kind, count, rows, facts, verdict) {
       // Plain "passed" only for the renderer's own plain sentence, with every
       // gate line a pass. Anything less is "passed what ran", and the verdict
       // sentence under the heading says what was not checked, in its words.
+      // And "passed, nothing blocked" only when nothing is lifted into Limits
+      // or shown above the table either: otherwise the heading points there.
       const plain = verdict === PLAIN_PASS && rows.every((row) => row.result === RESULTS.passed);
-      return (
-        'Conductor: passed' + (plain ? '' : ' what ran') + (facts.rules.length > 0 ? ' under the base rules' : '') + ', nothing blocked; ' + gatesRan
-      );
+      const rules = facts.rules.length > 0 ? ' under the base rules' : '';
+      if (!plain) {
+        return 'Conductor: passed what ran' + rules + ', nothing blocked; ' + gatesRan;
+      }
+      return 'Conductor: passed' + rules + (facts.shown ? '; see the limits below; ' : ', nothing blocked; ') + gatesRan;
     }
     case 'nothing-checked':
       return 'Conductor: nothing checked, so exit 0 here is not a clean result';
@@ -1013,6 +1008,21 @@ function summaryLines(reportText, context) {
     ],
   };
 
+  // LIMITS: only what the report says narrows the run, in its own words.
+  // Nothing here ever says there is none: with nothing to lift, there is no
+  // Limits block at all.
+  const partial = rows.filter((row) =>
+    [RESULTS.missing, RESULTS.couldNotRun, RESULTS.checkedNothing, RESULTS.unenforced, RESULTS.unenforcedBlocks].includes(row.result)
+  ).length;
+  const limits = [
+    ...(partial === 0
+      ? []
+      : [
+          '- ' + partial + ' of ' + rows.length + ' gate' + (rows.length === 1 ? '' : 's') + ' did not give a full answer (missing, could not run, checked nothing or not enforced): see the table above.',
+        ]),
+    ...new Set([...head.notCovered.map((line) => '- ' + inert(line, NOTE_MAX)), ...body.limits]),
+  ];
+  facts.shown = limits.length > 0 || other.length > 0 || facts.rules.length > 0;
   const order = [...rows].sort((a, b) => a.result.group - b.result.group);
   const out = ['### ' + heading(kind, count, rows, facts, verdict), '', 'The report\'s verdict: ' + inert(verdict, VERDICT_MAX), ''];
   if (facts.rules.length > 0) {
@@ -1057,20 +1067,6 @@ function summaryLines(reportText, context) {
     }
     out.push('');
   }
-  // LIMITS: only what the report says narrows the run, in its own words.
-  // Nothing here ever says there is none: with nothing to lift, there is no
-  // Limits block at all.
-  const partial = rows.filter((row) =>
-    [RESULTS.missing, RESULTS.couldNotRun, RESULTS.checkedNothing, RESULTS.unenforced, RESULTS.unenforcedBlocks].includes(row.result)
-  ).length;
-  const limits = [
-    ...(partial === 0
-      ? []
-      : [
-          '- ' + partial + ' of ' + rows.length + ' gate' + (rows.length === 1 ? '' : 's') + ' did not give a full answer (missing, could not run, checked nothing or not enforced): see the table above.',
-        ]),
-    ...new Set([...head.notCovered.map((line) => '- ' + inert(line, NOTE_MAX)), ...body.limits]),
-  ];
   if (limits.length > 0) {
     out.push('Limits of this run:', '', ...limits.slice(0, LIMITS_MAX));
     if (limits.length > LIMITS_MAX) {

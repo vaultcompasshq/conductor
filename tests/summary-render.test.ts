@@ -194,7 +194,7 @@ describe('a pull request that changes the rules it is judged by, as renderText r
     const summary = buildSummary(render(run), context);
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 9)).toEqual([
-      '### Conductor: passed under the base rules, nothing blocked; 2 of 2 gates ran; this pull request deletes the policy file',
+      '### Conductor: passed under the base rules; see the limits below; 2 of 2 gates ran; this pull request deletes the policy file',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
@@ -219,7 +219,7 @@ describe('a pull request that changes the rules it is judged by, as renderText r
     const summary = buildSummary(render(run), context);
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 9)).toEqual([
-      '### Conductor: passed under the base rules, nothing blocked; 2 of 2 gates ran; 2 control changes proposed',
+      '### Conductor: passed under the base rules; see the limits below; 2 of 2 gates ran; 2 control changes proposed',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
@@ -253,6 +253,7 @@ describe('the summary never says more than the report, as renderText reports it'
 
   it('a clean run: no Limits block, nothing that says there are none, and the closing sentence', () => {
     const summary = ok([clean('dependencies', 'dep-guard'), clean('secrets', 'vault-guard')], 0);
+    expect(summary.lines[0]).toBe('### Conductor: passed, nothing blocked; 2 of 2 gates ran');
     expect(summary.lines.join('\n')).not.toMatch(/Limits of this run|lists none|no gate notes/);
     expect(summary.lines.slice(-2)).toEqual([CLOSING, '']);
   });
@@ -263,6 +264,8 @@ describe('the summary never says more than the report, as renderText reports it'
       details: { 'skipped-by-deadline': 40 },
     });
     const summary = ok([dep, clean('secrets', 'vault-guard')], 0);
+    // A plain verdict, every row passed, but something lifted: the heading points at it.
+    expect(summary.lines[0]).toBe('### Conductor: passed; see the limits below; 2 of 2 gates ran');
     expect(summary.lines).toContain('- dependencies (dep-guard): `skipped-by-deadline 40`');
     expect(summary.lines).toContain('- dependencies (dep-guard), note online-deadline-exceeded: `online lookups stopped at the deadline; 40 packages not looked up`');
   });

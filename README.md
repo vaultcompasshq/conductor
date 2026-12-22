@@ -1508,6 +1508,7 @@ What to do:
 
 Limits of this run:
 
+- dependencies (dep-guard), note pnpm-no-install-script-flag: `pnpm-lock.yaml: pnpm lockfiles do not record install-script metadata; ...`
 - vulnerabilities (osv-scanner), note conductor/manifests-not-handed: `Tracked files not handed to osv-scanner, ...`
 
 This is a short reading of the report below; the report is the record.
@@ -1527,8 +1528,10 @@ the gate's own line: `blocked`, `would block (advisory run)`, `would block
 `skipped`, `disabled`, `passed` or `nothing would block (proposal)`, and
 any other state is shown in the line's own words, never as `passed`. The
 report's verdict sentence is shown whole under the heading, and the
-heading says no more than it: plain `passed` only for the plain sentence
-with every gate passed, otherwise `passed what ran` and how many gates ran;
+heading says no more than it: `passed, nothing blocked` only for the plain
+sentence with every gate passed and nothing listed under Limits or above
+the table, `passed; see the limits below` when something is, otherwise
+`passed what ran` and how many gates ran;
 the blocked heading's counts are the sentence's own. A file and a line are
 shown only for the two secrets gates, only when nothing in the finding's
 line could make them the wrong place, and a history finding is never paired
