@@ -45,6 +45,8 @@ export const SUMMARY_LIMIT = 12000;
 export const FINDINGS_PER_GATE = 3;
 export const LIMITS_MAX = 10;
 const NOTE_MAX = 400;
+/** The existing-findings block, joined: longer than a note, and cut (marked) past this. */
+const EXISTING_MAX = 2000;
 
 /** A backslash and a u: the start of the escape escapeNonAscii writes. */
 const ESC = String.fromCharCode(92) + 'u';
@@ -664,7 +666,9 @@ function readBody(lines, countAt, rows) {
     }
     if (block[0].startsWith('existing findings: ')) {
       need(block.slice(1).every((line) => line.startsWith('  ')), 'an existing-findings line of no known shape');
-      runLines.push(...block);
+      // One line about the run: the renderer wraps its sentences, so the
+      // wrapped lines are joined back into them.
+      runLines.push({ line: block.map((line) => line.trim()).join(' '), max: EXISTING_MAX });
       continue;
     }
     throw new Unreadable('a block of no known shape under the count line');
@@ -674,13 +678,30 @@ function readBody(lines, countAt, rows) {
   return { limits, runLines, notInPr, verdictAt: i };
 }
 
-/** A facts line's `key value` parts, or null for a line of another shape. */
+/**
+ * A facts line's `key value` parts, or null for a line of another shape. A
+ * key is recognised only at the start of the line or after the three-space
+ * separator, and only when it is in the closed list; any other text after a
+ * separator belongs to the value before it, since a value can hold a path a
+ * pull request chose (`lockfiles 1 (x   zzz y/package-lock.json)`).
+ */
 function factParts(line) {
   if (!line.startsWith('  ') || line.startsWith('   ')) {
     return null;
   }
-  const parts = line.slice(2).split('   ').map((part) => FACT_PART.exec(part));
-  return parts.every((part) => part !== null) && FACT_KEYS.has(parts[0][1]) ? parts : null;
+  const parts = [];
+  for (const chunk of line.slice(2).split('   ')) {
+    const part = FACT_PART.exec(chunk);
+    if (part !== null && FACT_KEYS.has(part[1])) {
+      parts.push([chunk, part[1], part[2]]);
+    } else if (parts.length > 0) {
+      const last = parts[parts.length - 1];
+      last[2] += '   ' + chunk;
+    } else {
+      return null;
+    }
+  }
+  return parts.length > 0 ? parts : null;
 }
 
 const indentOf = (line) => line.length - line.trimStart().length;
@@ -1113,7 +1134,9 @@ function foundCell(row, entries) {
       parts.push(row.state);
     }
     if (row.reported > 0) {
-      // Named under the same rules as blocking findings, counted in findings.
+      // Named by the rule, with a place only for the two secrets gates and
+      // only when certain (readReported); every other gate's reported
+      // finding shows its rule alone. Counted in findings.
       const shown = row.reportedEntries.slice(0, FINDINGS_PER_GATE);
       const more = row.reported - shown.reduce((sum, entry) => sum + entry.weight, 0);
       const named = shown.length === 0 ? '' : ': ' + shown.map(entryWords).join('; ') + (more > 0 ? '; and ' + more + ' more' : '');
@@ -1323,12 +1346,65 @@ function previewNotRun(lines, verdictAt) {
     .map((line) => ({ lead: PREVIEW_LEAD, line }));
 }
 
+/**
+ * THE COMPACT REFUSAL: a pull-request run whose trust base was refused (or
+ * not given) before any gate was listed prints no gate line at all, only
+ * the token, the trust-base line, the verdict sentence, its lead line and
+ * the refusal under it (src/output-text.ts#refusalLines). That exact shape,
+ * and no other report without gate lines, gets the refused heading and the
+ * verdict sentence, with no table.
+ */
+const COMPACT_REFUSALS = [
+  {
+    runLevel: 'trust-base: refused, no rules were read and no gate ran',
+    verdict: /^verdict: exit 2, the trust base "[^"]*" could not be used, so no gate ran and nothing here is a result of any kind\.$/,
+    lead: /^conductor: refused the trust base "[^"]*"\. Nothing was checked\.$/,
+  },
+  {
+    runLevel: 'trust-base: not given on a pull-request job, no rules were read and no gate ran',
+    verdict: /^verdict: exit 2, this is a pull-request job and no trust base was given, so no rules were read, no gate ran and nothing here is a result of any kind\.$/,
+    lead: /^conductor: this is a pull-request job and no trust base was given, so no rules were read\. Nothing was checked\.$/,
+  },
+];
+function compactRefusal(lines, head, context) {
+  const shape = COMPACT_REFUSALS.find((each) => head.runLevel.length === 1 && head.runLevel[0] === each.runLevel);
+  need(shape !== undefined && head.token === 'could-not-run' && head.findings.length === 0 && head.notCovered.length === 0, 'no gate lines');
+  const body = lines.slice(5);
+  while (body.length > 0 && body[body.length - 1] === '') {
+    body.pop();
+  }
+  need(
+    /^conductor [^ ]+$/.test(lines[0] ?? '') &&
+      lines[1] === 'verdict-token: could-not-run' &&
+      lines[2] === shape.runLevel &&
+      shape.verdict.test(lines[3] ?? '') &&
+      shape.lead.test(lines[4] ?? '') &&
+      body.length > 0 &&
+      body.every((line) => line.startsWith('  ')),
+    'no gate lines'
+  );
+  need(lines[3].length <= VERDICT_MAX, 'a verdict sentence too long to show whole');
+  return [
+    '### Conductor: could not run, so this is not a verdict on the change',
+    '',
+    "The report's verdict: " + inert(lines[3], Infinity),
+    '',
+    commitLine(context),
+    '',
+    context.surface === 'step-summary' ? CLOSING_STEP_SUMMARY : CLOSING,
+    '',
+  ];
+}
+
 function summaryLines(reportText, context) {
   const lines = reportText.split('\n');
   const { head, pointerAt, nextSteps, countAt } = readHead(reportText);
   need(head !== null, 'no head block');
   const runLevel = head.runLevel.map((line) => ({ line, kind: RUN_LEVEL_LINES.find((entry) => entry.shape.test(line)) }));
   need(runLevel.every((entry) => entry.kind !== undefined), 'a run-level line outside the closed list');
+  if (head.gates.length === 0) {
+    return compactRefusal(lines, head, context);
+  }
   need(head.gates.length > 0, 'no gate lines');
   const token = /^([a-z-]+)(?: \(([0-9]+)\))?$/.exec(head.token);
   need(token !== null, 'an unreadable token');
@@ -1419,7 +1495,7 @@ function summaryLines(reportText, context) {
   const changing = runLevel.filter((entry) => entry.kind.rules);
   const other = [
     ...runLevel.filter((entry) => !entry.kind.rules).map((entry) => ({ lead: '', line: entry.line })),
-    ...body.runLines.map((line) => ({ lead: '', line })),
+    ...body.runLines.map((entry) => (typeof entry === 'string' ? { lead: '', line: entry } : { lead: '', ...entry })),
     ...previewNotRun(lines, body.verdictAt),
   ];
   const facts = {
@@ -1462,7 +1538,7 @@ function summaryLines(reportText, context) {
     out.push('This pull request changes the rules it is judged by:', '', ...facts.rules, '');
   }
   if (other.length > 0) {
-    out.push('What the report says about this run as a whole:', '', ...other.map((entry) => '- ' + entry.lead + inert(entry.line.trim(), NOTE_MAX)), '');
+    out.push('What the report says about this run as a whole:', '', ...other.map((entry) => '- ' + entry.lead + inert(entry.line.trim(), entry.max ?? NOTE_MAX)), '');
   }
   out.push(
     commitLine(context, rules.sentence),

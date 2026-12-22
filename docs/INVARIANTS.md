@@ -7701,6 +7701,24 @@ and on renderText's output by tests/summary-render.test.ts
 ("the policy removed: the line under its own title, the heading says so, and Limits never says none" and
 "a gate not in pull-request mode: its line above the table, and the rules sentence names it").
 
+A PATH A PULL REQUEST CHOSE NEVER MAKES ITS SUMMARY VANISH, AND A REFUSAL
+WITH NO GATE LINES STILL GETS ITS HEADING. On the facts line a key is
+recognised only at the start of the line or after the three-space
+separator, and only when it is in the closed list; any other text after a
+separator belongs to the value before it, so a lockfile under a directory
+named with three spaces is read as one value. The existing-findings block
+is one line about the run, its wrapped lines joined back into its
+sentences. A refused run whose report is the compact refusal the renderer
+prints (the token, the trust-base line, the verdict sentence, its lead line
+and the refusal under it, no gate line) gets the refused heading, the
+verdict sentence and the commit line, with no table; any other report with
+no gate lines still gets no summary. Pinned by
+scripts/tests/summary.test.mjs ("a lockfile under a directory with three spaces in its name: the text belongs to the value before it",
+"an unknown key at the start of the line is still no summary",
+"its wrapped lines are joined, and it is counted once",
+"the compact refusal the renderer prints: the refused heading and the verdict sentence, no table" and
+"%s: no summary" in the describe block "a refused run with no gate lines").
+
 EVERY LINE UNDER THE COUNT LINE IS READ BY A CLOSED GRAMMAR, AND AN UNKNOWN
 ONE MEANS NO SUMMARY. From the count line to the verdict sentence the
 report is read as blocks one blank line apart (scripts/lib/summary.mjs#buildSummary):
@@ -7740,8 +7758,8 @@ umbrella's own and is not counted, as the count line does not count it. A
 pass with reported findings is headed "passed; N findings reported, not
 blocking", any other heading adds "N more findings reported, not blocking"
 (or "N findings" where it counts no blocking findings), a passed row says
-"N reported, not blocking" with up to three named under the same rules as
-blocking findings, and a blocked row says "N blocking, M more reported".
+"N reported, not blocking" with up to three named by their rule, with a file and a line only for the two secrets gates and only when certain (the whole subject is one file:line:column with no run of two spaces, no "..." and no more than 160 characters); a reported dependencies, intent or vulnerabilities finding is named by its rule alone, and a blocked row says "N
+blocking, M more reported".
 Pinned by scripts/tests/summary.test.mjs (the describe block
 "findings that do not block are counted and shown, never dropped"), and on
 renderText's output by tests/summary-render.test.ts

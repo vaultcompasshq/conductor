@@ -984,7 +984,6 @@ describe('round three: each guard pinned alone', () => {
 
   it.each([
     ['a facts key this does not know', '  sampledFiles 1000   filesScanned 3'],
-    ['a facts key this does not know, after a known one', '  filesScanned 3   sampledFiles 1000'],
     ['a section line of no known shape', '  scanned only the first 1000 files'],
     ['a marked line with no id', '  ! the scan was sampled'],
   ])('%s in a gate section: no summary', (_name, line) => {
@@ -1219,7 +1218,7 @@ describe('notes and lines the summary lifts, each pinned', () => {
       CONTEXT
     ).lines;
     expect(text).toContain('What the report says about this run as a whole:');
-    expect(text).toContain('- `existing findings: 2 on the base, not blocking`');
+    expect(text).toContain('- `existing findings: 2 on the base, not blocking a.js:1 k`');
   });
 
   it('the option-overridden note is kept for what it says: options.no-resolve was not passed', () => {
@@ -1368,5 +1367,117 @@ describe('the verdict sentence is never cut', () => {
     expect(buildSummary(report({ token: 'pass', head: [SEC(CLEAN)], verdict: long, gates: 1 }), CONTEXT).reason).toBe(
       'a verdict sentence too long to show whole'
     );
+  });
+});
+
+// Round five: a path a pull request chose never makes its summary vanish,
+// the compact refusal, the existing-findings block, and the last gaps.
+describe('a path with spaces in it, on the facts line', () => {
+  it('a lockfile under a directory with three spaces in its name: the text belongs to the value before it', () => {
+    const summary = buildSummary(demo('spaced-directory.txt'), CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+  });
+
+  it('a key is recognised only when it is in the closed list: an unknown one after a known one is part of its value', () => {
+    const text = report({ token: 'pass', head: [VUL(CLEAN)], sections: [['vulnerabilities  osv-scanner 2.6.0  exit 0  1ms', '  lockfiles 1 (a   sampledFiles 9/package-lock.json)   sources-with-findings 0']], gates: 1 });
+    expect(buildSummary(text, CONTEXT).built).toBe(true);
+  });
+
+  it('a lifted fact after a value with spaces is still read', () => {
+    const text = report({ token: 'pass', head: [SEC(CLEAN)], sections: [['secrets  vault-guard 1.15.3  exit 0  1ms', '  filesScanned 5   patternsActive 59   placeholderSkips 2']], gates: 1 });
+    expect(buildSummary(text, CONTEXT).lines).toContain('- secrets (vault-guard): `placeholderSkips 2`');
+  });
+
+  it('an unknown key at the start of the line is still no summary', () => {
+    const text = report({ token: 'pass', head: [SEC(CLEAN)], sections: [['secrets  vault-guard 1.15.3  exit 0  1ms', '  sampledFiles 1000   filesScanned 3']], gates: 1 });
+    expect(buildSummary(text, CONTEXT).reason).toBe('a gate section line of no known shape');
+  });
+});
+
+describe('a refused run with no gate lines', () => {
+  it('the compact refusal the renderer prints: the refused heading and the verdict sentence, no table', () => {
+    const summary = buildSummary(demo('refused-invalid-policy.txt'), CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines[0]).toBe('### Conductor: could not run, so this is not a verdict on the change');
+    expect(summary.lines[2]).toMatch(/^The report's verdict: `verdict: exit 2, the trust base ".*" could not be used, so no gate ran and nothing here is a result of any kind\.`$/);
+    expect(summary.lines.some((line) => line.startsWith('| '))).toBe(false);
+    expect(summary.lines).toContain(CLOSING);
+  });
+
+  it.each([
+    ['a line of another shape under the refusal', (text) => text.replace('Nothing was checked.\n', 'Nothing was checked.\nsomething else\n')],
+    ['a verdict sentence of another shape', (text) => text.replace('so no gate ran and nothing here is a result of any kind.', 'so all is well.')],
+    ['a token other than could-not-run', (text) => text.replace('verdict-token: could-not-run', 'verdict-token: pass')],
+  ])('%s: no summary', (_name, change) => {
+    expect(buildSummary(change(demo('refused-invalid-policy.txt')), CONTEXT).built).toBe(false);
+  });
+});
+
+describe('the existing-findings block is one line about the run', () => {
+  it('its wrapped lines are joined, and it is counted once', () => {
+    const text = report({
+      token: 'pass',
+      head: [SEC(CLEAN)],
+      sections: [['secrets  vault-guard 1.15.3  exit 0  1ms'], ['existing findings: 2 on the base, not blocking.', '  first: read them. A key that was ever', '  live must be rotated.']],
+      gates: 1,
+    });
+    const lines = buildSummary(text, CONTEXT).lines;
+    expect(lines).toContain('- `existing findings: 2 on the base, not blocking. first: read them. A key that was ever live must be rotated.`');
+    expect(lines.filter((line) => line.startsWith('- '))).toHaveLength(1);
+    const blocked = buildSummary(
+      report({
+        token: 'blocked (1)',
+        head: [SEC('ran, exit 1, 1 blocking'), 'findings: 1 (1 blocking):', 'finding: BLOCKING vault-guard vault-guard/k a.js:1: m', nextStep('secrets', 'vault-guard')],
+        sections: [['secrets  vault-guard 1.15.3  exit 1  1ms', '  BLOCKING  high      vault-guard/k  a.js:1:1', '      m'], ['existing findings: 1 blocking finding(s) in secrets.', '  a', '  b']],
+        gates: 1,
+      }),
+      CONTEXT
+    ).lines;
+    expect(blocked[0]).toBe('### Conductor: blocked, 1 blocking finding in 1 of 1 enforced gate; 1 line about this run below');
+  });
+});
+
+describe('the last gaps the mutations found', () => {
+  const pass = (sectionLines, count = 0) =>
+    report({
+      token: 'pass',
+      head: [SEC(CLEAN), ...(count > 0 ? [`findings: ${count} (0 blocking)`] : [])],
+      sections: [['secrets  vault-guard 1.15.3  exit 0  1ms', ...sectionLines]],
+      gates: 1,
+    });
+
+  it('a line at the same indent as the finding above it is no detail: no summary', () => {
+    expect(buildSummary(pass([REPORTED, '    anything at all'], 1), CONTEXT).reason).toBe('a gate section line of no known shape');
+  });
+
+  it('an ignored count above 0 is shown in the row', () => {
+    expect(tableRows(buildSummary(pass(['  threshold medium   suppressed 0   ignored 4']), CONTEXT).lines)).toEqual(['| secrets (vault-guard) | passed | ignored 4 |']);
+  });
+
+  it('the intent note line is listed under Limits', () => {
+    const lines = buildSummary(
+      report({ token: 'pass', head: [INT(CLEAN)], sections: [['intent  intent-guard 1.13.1  exit 0  1ms', '  contract: spec docs/specs/a.md   base: main', '  note: the spec changed since it was chosen']], gates: 1 }),
+      CONTEXT
+    ).lines;
+    expect(lines).toContain('- intent (intent-guard): `note: the spec changed since it was chosen`');
+  });
+
+  it.each([
+    ['a run of two spaces in the subject', '    report  low       vault-guard/k  a  b.js:2:3'],
+    ['a cut subject', '    report  low       vault-guard/k  a...b.js:2:3'],
+    ['a subject over the longest', `    report  low       vault-guard/k  ${'d/'.repeat(80)}a.js:2:3`],
+  ])('a reported secrets finding with %s: its rule and no place', (_name, line) => {
+    expect(tableRows(buildSummary(pass([line], 1), CONTEXT).lines)).toEqual(['| secrets (vault-guard) | passed | 1 reported, not blocking: `k` |']);
+  });
+});
+
+describe('the README sample', () => {
+  it('is demo 8 as rendered, whole, so it cannot drift', () => {
+    const readme = readFileSync(path.join(HERE, '..', '..', 'README.md'), 'utf8');
+    const start = readme.indexOf('```markdown\n### Conductor: blocked, 2 blocking');
+    expect(start).toBeGreaterThan(0);
+    const block = readme.slice(start + '```markdown\n'.length, readme.indexOf('```\n', start + 10));
+    const rendered = buildSummary(demo('demo-pr-8.txt'), { commit: 'a1b2c3d'.padEnd(40, '0'), mergeOf: 'e4f5a6b'.padEnd(40, '0') }).lines;
+    expect(block).toBe(rendered.join('\n').trimEnd() + '\n');
   });
 });

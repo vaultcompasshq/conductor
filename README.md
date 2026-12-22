@@ -1504,12 +1504,12 @@ Judged commit a1b2c3d, a merge commit whose second parent is e4f5a6b. Rules read
 What to do:
 
 - secrets (vault-guard) blocked. Full detail: the folded report below, section secrets. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
-- secrets-history (gitleaks) blocked. ...
+- secrets-history (gitleaks) blocked. Full detail: the folded report below, section secrets-history. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
 
 Limits of this run:
 
-- dependencies (dep-guard), note pnpm-no-install-script-flag: `pnpm-lock.yaml: pnpm lockfiles do not record install-script metadata; ...`
-- vulnerabilities (osv-scanner), note conductor/manifests-not-handed: `Tracked files not handed to osv-scanner, ...`
+- dependencies (dep-guard), note pnpm-no-install-script-flag: `pnpm-lock.yaml: pnpm lockfiles do not record install-script metadata; the install-script check is skipped for this lockfile`
+- vulnerabilities (osv-scanner), note conductor/manifests-not-handed: `Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: workflow files, which can pin actions (.github/workflows/gates.yml, .github/workflows/security.yml).`
 
 This is a short reading of the report below; the report is the record.
 ```
@@ -1537,8 +1537,12 @@ the blocked heading's counts are the sentence's own. Findings that were
 reported and do not block are counted, in the heading (`passed; 1 finding
 reported, not blocking`) and in the gate's row (`1 reported, not
 blocking`, or `2 blocking, 1 more reported`), and the rows have to add
-up to the report's count line. A row also says, in fixed words, what its
-result does not: `no registry lookups` when dep-guard made none, a
+up to the report's count line. A reported finding is named by its rule,
+with a file and a line only for the two secrets gates and only when
+certain; reported dependencies, intent and vulnerabilities findings show
+the rule alone. A row also says, in fixed words, what its result does not:
+`no registry lookups` when dep-guard made none (`registry lookups not
+requested` when dep-guard makes no claim and conductor asked for none), a
 dependencies threshold that is not dep-guard's default, an unfrozen draft
 intent contract, or an intent base that is the git index. A file and a line are
 shown only for the two secrets gates, only when nothing in the finding's

@@ -1,0 +1,35 @@
+conductor 1.3.1
+verdict-token: pass
+gate dependencies (dep-guard 0.23.0): ran, exit 0, 0 blocking
+gate secrets (vault-guard 1.15.3): ran, exit 0, 0 blocking
+gate secrets-history (gitleaks 8.30.1): ran, exit 0, 0 blocking
+gate vulnerabilities (osv-scanner 2.6.0): ran, exit 0, 0 blocking
+gate intent (intent-guard): skipped (no contract)
+control-changes: count at report line 33; 0 proposed; verdict at report line 35
+conductor run: 4 gate(s), 0 finding(s)
+not-covered: vulnerabilities (osv-scanner): JavaScript (no lockfile)
+
+dependencies  dep-guard 0.23.0  exit 0  1263ms  via dep-guard on path
+  threshold medium   suppressed 0   ignored 0
+  mode base   corpusBuiltAt 2026-12-19T04:46:53.821Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
+  note delta-new-lock-entries: x   zzz y/package-lock.json: 1 lockfile entry is new in this change with no earlier resolution behind them, so the lockfile-tamper signals that work by comparison (integrity-removed, integrity-changed, integrity-downgraded, tarball-repointed, tarball-repointed-unverified, host-changed, scheme-downgrade, local-source-changed, resolution-unreadable) could not be evaluated for it
+
+secrets  vault-guard 1.15.3  exit 0  733ms  via vault-guard on path
+  threshold medium   suppressed 0   ignored not reported
+  filesScanned 5   patternsActive 59   placeholderSkips 0
+
+secrets-history  gitleaks 8.30.1  exit 0  217ms  via gitleaks on path
+  threshold any   suppressed 0   ignored 0
+  entries-raw 0   entries-distinct 0
+
+vulnerabilities  osv-scanner 2.6.0  exit 0  544ms  via osv-scanner on path
+  not covered: JavaScript (no lockfile)
+  threshold any   suppressed 0   ignored 0
+  lockfiles 1 (x   zzz y/package-lock.json)   sources-with-findings 0
+  note conductor/manifests-not-handed: Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: manifests, whose dependencies it sees only through a lockfile (package.json).
+
+  skipped   intent  intent-guard  no contract: No contract on the base: "29e4edbd1f59d7d9ec31bb7cac32d4a6e0cf88b9" has no intent contract or spec for branch "feature". See https://github.com/vaultcompasshq/conductor/blob/main/docs/intent-at-a-pull-request.md The branch name "feature" has no word of three or more letters that is not a common branch word (fix, feat, wip, ...), so it cannot choose a spec.
+
+  pull-request mode: rules from 29e4edbd1f59d7d9ec31bb7cac32d4a6e0cf88b9. 0 control change(s) proposed in this pull request.
+
+verdict: exit 0, no gate blocked, but not every enabled gate checked something: intent had no contract to check against.

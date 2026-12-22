@@ -1,0 +1,6 @@
+conductor 1.3.1
+verdict-token: could-not-run
+trust-base: refused, no rules were read and no gate ran
+verdict: exit 2, the trust base "27d3fe4e957be28533b14f4e09dac5c513d76528" could not be used, so no gate ran and nothing here is a result of any kind.
+conductor: refused the trust base "27d3fe4e957be28533b14f4e09dac5c513d76528". Nothing was checked.
+  The .guardrails.yaml on "27d3fe4e957be28533b14f4e09dac5c513d76528" is not a policy this run can use: 27d3fe4e957be28533b14f4e09dac5c513d76528:.guardrails.yaml is not a valid policy file: /gates/intent must NOT have additional properties: require-frozen. On a pull-request run every rule comes from the base ref, so nothing was checked. Fix the file on the base branch; the pull request that does so is judged against this same base, so it has to be merged by someone allowed to merge without this check passing.
