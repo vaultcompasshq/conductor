@@ -479,19 +479,11 @@ export const RUN_LEVEL_LINES = [
 
 /**
  * THE FACTS LINE of a gate section: `key value` pairs, three spaces apart,
- * by a closed list of keys (the scalar run details the normalizers in
- * src/normalize.ts write). An unknown key means no summary. The two that say
- * less was checked are lifted when above 0.
+ * by a closed list of keys, each with its own value shape (FACT_VALUES,
+ * below). An unknown key means no summary. The two that say less was checked
+ * are lifted when above 0.
  */
-const FACT_KEYS = new Set([
-  'mode', 'corpusBuiltAt', 'lockfileFormat', 'online-flag', 'online', 'lookups', 'skipped-by-deadline',
-  'filesScanned', 'patternsActive', 'placeholderSkips',
-  'contractFound', 'contractFrozen', 'driftOverall', 'driftAction', 'budgetAction',
-  'entries-raw', 'entries-distinct',
-  'lockfiles', 'sources-with-findings',
-]);
 const LIFTED_FACTS = new Set(['skipped-by-deadline', 'placeholderSkips']);
-const FACT_PART = /^([A-Za-z][A-Za-z0-9-]*) (\S.*)$/;
 
 /**
  * THE LINES OF A GATE SECTION, a closed list of shapes, enumerated from
@@ -679,29 +671,77 @@ function readBody(lines, countAt, rows) {
 }
 
 /**
- * A facts line's `key value` parts, or null for a line of another shape. A
- * key is recognised only at the start of the line or after the three-space
- * separator, and only when it is in the closed list; any other text after a
- * separator belongs to the value before it, since a value can hold a path a
- * pull request chose (`lockfiles 1 (x   zzz y/package-lock.json)`).
+ * THE VALUE OF EACH FACT, a closed shape per key (the scalar run details the
+ * normalizers in src/normalize.ts write). Only a LISTED value, one the
+ * renderer builds from repository paths (lockfiles, describeLockfiles in
+ * src/normalize.ts: `0`, or `N (path, path [no packages read])`), may hold
+ * the three-space separator, and only inside its parentheses: it ends at the
+ * last closing parenthesis on the line, the one the renderer writes after
+ * every path, since no other value can hold one. Every other value is read up
+ * to the next separator and has to match its own shape, and whatever follows
+ * it has to be another known key, or the line is of no known shape.
  */
+const INTEGER = /^[0-9]{1,12}$/;
+const WORD = /^[A-Za-z][A-Za-z0-9_.-]{0,40}$/;
+const BOOLEAN = /^(?:true|false)$/;
+const FACT_VALUES = {
+  mode: WORD,
+  corpusBuiltAt: /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{1,20}Z$/,
+  lockfileFormat: WORD,
+  'online-flag': /^(?:passed|not passed)$/,
+  online: BOOLEAN,
+  lookups: INTEGER,
+  'skipped-by-deadline': INTEGER,
+  filesScanned: INTEGER,
+  patternsActive: INTEGER,
+  placeholderSkips: INTEGER,
+  contractFound: BOOLEAN,
+  contractFrozen: BOOLEAN,
+  driftOverall: /^-?[0-9]{1,6}(?:\.[0-9]{1,12})?$/,
+  driftAction: WORD,
+  budgetAction: WORD,
+  'entries-raw': INTEGER,
+  'entries-distinct': INTEGER,
+  lockfiles: /^(?:0|[0-9]{1,6} \(.*\))$/,
+  'sources-with-findings': INTEGER,
+};
+const LISTED_FACTS = new Set(['lockfiles']);
+const FACT_KEY = /^([A-Za-z][A-Za-z0-9-]*) /;
+
+/** A facts line's `[part, key, value]` parts, or null for a line of another shape. */
 function factParts(line) {
   if (!line.startsWith('  ') || line.startsWith('   ')) {
     return null;
   }
+  const text = line.slice(2);
   const parts = [];
-  for (const chunk of line.slice(2).split('   ')) {
-    const part = FACT_PART.exec(chunk);
-    if (part !== null && FACT_KEYS.has(part[1])) {
-      parts.push([chunk, part[1], part[2]]);
-    } else if (parts.length > 0) {
-      const last = parts[parts.length - 1];
-      last[2] += '   ' + chunk;
-    } else {
+  let at = 0;
+  for (;;) {
+    const key = FACT_KEY.exec(text.slice(at));
+    if (key === null || !Object.hasOwn(FACT_VALUES, key[1])) {
       return null;
     }
+    const start = at + key[0].length;
+    let end;
+    if (LISTED_FACTS.has(key[1]) && /^[0-9]+ \(/.test(text.slice(start))) {
+      end = text.lastIndexOf(')') + 1;
+    } else {
+      const next = text.indexOf('   ', start);
+      end = next < 0 ? text.length : next;
+    }
+    const value = text.slice(start, end);
+    if (!FACT_VALUES[key[1]].test(value)) {
+      return null;
+    }
+    parts.push([key[0] + value, key[1], value]);
+    if (end === text.length) {
+      return parts;
+    }
+    if (!text.startsWith('   ', end)) {
+      return null;
+    }
+    at = end + 3;
   }
-  return parts.length > 0 ? parts : null;
 }
 
 const indentOf = (line) => line.length - line.trimStart().length;
@@ -764,7 +804,7 @@ function readSection(block, row, limits) {
         break;
       case 'facts':
         for (const [, key, value] of factParts(line)) {
-          need(FACT_KEYS.has(key), 'a fact this does not know');
+          need(Object.hasOwn(FACT_VALUES, key), 'a fact this does not know');
           if (LIFTED_FACTS.has(key) && value !== '0') {
             limits.push({ group: label, text: '- ' + label + ': ' + inert(key + ' ' + value, NOTE_MAX) });
           }

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { GateOutcome } from '../src/gate-runner.js';
-import { normalizeGitleaks, normalizeMissingGate, normalizeVaultGuard } from '../src/normalize.js';
+import { normalizeGitleaks, normalizeMissingGate, normalizeOsvScanner, normalizeVaultGuard } from '../src/normalize.js';
 import { renderText } from '../src/output-text.js';
 import type { RunResult } from '../src/run.js';
 
@@ -380,5 +380,23 @@ describe('findings that do not block, as renderText reports them', () => {
     const summary = buildSummary(text);
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(rows(summary)[0]).toMatch(/^\| secrets \(vault-guard\) \| blocked \| 1 blocking, 25 more reported; blocking: /);
+  });
+});
+
+describe('a lockfile path a pull request chose, as renderText prints it', () => {
+  const osv = (lockfiles: string[]): GateOutcome => {
+    const normalized = normalizeOsvScanner(fixture('osv-scanner-2.6.0-clean.json'), '2.6.0', false, [], lockfiles);
+    return outcome({ role: 'vulnerabilities', product: 'osv-scanner', productVersion: '2.6.0', findings: normalized.findings, run: normalized.run });
+  };
+
+  it.each([
+    ['three spaces in a directory name', 'x   zzz y/package-lock.json'],
+    ['a closing parenthesis and a fact in a directory name', 'x)   placeholderSkips 7/package-lock.json'],
+  ])('%s: built, and nothing in the path is read as a fact', (_name, lockfile) => {
+    const text = render(result([osv([lockfile])], 0));
+    expect(text).toContain(`lockfiles 1 (${lockfile})`);
+    const summary = buildSummary(text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines.join('\n')).not.toContain('placeholderSkips');
   });
 });

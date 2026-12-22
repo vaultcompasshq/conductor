@@ -1378,7 +1378,7 @@ describe('a path with spaces in it, on the facts line', () => {
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
   });
 
-  it('a key is recognised only when it is in the closed list: an unknown one after a known one is part of its value', () => {
+  it('inside the parentheses of a listed value, an unknown key is part of the value', () => {
     const text = report({ token: 'pass', head: [VUL(CLEAN)], sections: [['vulnerabilities  osv-scanner 2.6.0  exit 0  1ms', '  lockfiles 1 (a   sampledFiles 9/package-lock.json)   sources-with-findings 0']], gates: 1 });
     expect(buildSummary(text, CONTEXT).built).toBe(true);
   });
@@ -1479,5 +1479,38 @@ describe('the README sample', () => {
     const block = readme.slice(start + '```markdown\n'.length, readme.indexOf('```\n', start + 10));
     const rendered = buildSummary(demo('demo-pr-8.txt'), { commit: 'a1b2c3d'.padEnd(40, '0'), mergeOf: 'e4f5a6b'.padEnd(40, '0') }).lines;
     expect(block).toBe(rendered.join('\n').trimEnd() + '\n');
+  });
+});
+
+describe('only a listed value may hold the separator, and only inside its parentheses', () => {
+  const facts = (line, head = VUL(CLEAN), header = 'vulnerabilities  osv-scanner 2.6.0  exit 0  1ms') =>
+    buildSummary(report({ token: 'pass', head: [head], sections: [[header, line]], gates: 1 }), CONTEXT);
+
+  it('an unknown key after a scalar one means no summary, as before', () => {
+    const sec = (line) => facts(line, SEC(CLEAN), 'secrets  vault-guard 1.15.3  exit 0  1ms');
+    expect(sec('  filesScanned 0   sampled 10').reason).toBe('a gate section line of no known shape');
+    expect(sec('  suppressed 0   sampled 10').reason).toBe('a gate section line of no known shape');
+  });
+
+  it('a scalar value outside its own shape means no summary', () => {
+    expect(facts('  lockfiles 1 (a.lock)   sources-with-findings many').reason).toBe('a gate section line of no known shape');
+  });
+
+  it.each([
+    ['a plain reason', 'GHSA-x (accepted)'],
+    ['a reason that holds a parenthesis and the facts after it', 'GHSA-x (x)   sources-with-findings 0)'],
+  ])('a value after the listed one that is not a known fact is no summary, even with a parenthesis in it: %s', (_name, ids) => {
+    const line = `  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml ${ids}; counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner`;
+    expect(facts(line).reason).toBe('a gate section line of no known shape');
+  });
+
+  it('the spaced directory still builds', () => {
+    expect(buildSummary(demo('spaced-directory.txt'), CONTEXT).built).toBe(true);
+  });
+
+  it('a directory whose name holds a closing parenthesis and a fact cannot forge that fact: the list ends at the last parenthesis', () => {
+    const summary = facts('  lockfiles 1 (x)   placeholderSkips 7/package-lock.json)   sources-with-findings 0');
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines.join('\n')).not.toContain('placeholderSkips');
   });
 });

@@ -7702,11 +7702,16 @@ and on renderText's output by tests/summary-render.test.ts
 "a gate not in pull-request mode: its line above the table, and the rules sentence names it").
 
 A PATH A PULL REQUEST CHOSE NEVER MAKES ITS SUMMARY VANISH, AND A REFUSAL
-WITH NO GATE LINES STILL GETS ITS HEADING. On the facts line a key is
-recognised only at the start of the line or after the three-space
-separator, and only when it is in the closed list; any other text after a
-separator belongs to the value before it, so a lockfile under a directory
-named with three spaces is read as one value. The existing-findings block
+WITH NO GATE LINES STILL GETS ITS HEADING. On the facts line every key
+has its own closed value shape (scripts/lib/summary.mjs#FACT_VALUES): a
+number, a fixed word, a date. Only a value the renderer builds from
+repository paths, the lockfiles list (src/normalize.ts#describeLockfiles),
+may hold the three-space separator, and only inside its parentheses: it
+ends at the last closing parenthesis on the line, which the renderer
+writes after every path. So a lockfile under a directory named with three
+spaces is one value, a directory named to hold a closing parenthesis and a
+fact forges no fact, and an unknown key after any other value still means
+no summary. The existing-findings block
 is one line about the run, its wrapped lines joined back into its
 sentences. A refused run whose report is the compact refusal the renderer
 prints (the token, the trust-base line, the verdict sentence, its lead line
@@ -7715,6 +7720,9 @@ verdict sentence and the commit line, with no table; any other report with
 no gate lines still gets no summary. Pinned by
 scripts/tests/summary.test.mjs ("a lockfile under a directory with three spaces in its name: the text belongs to the value before it",
 "an unknown key at the start of the line is still no summary",
+"an unknown key after a scalar one means no summary, as before",
+"a directory whose name holds a closing parenthesis and a fact cannot forge that fact: the list ends at the last parenthesis",
+"a value after the listed one that is not a known fact is no summary, even with a parenthesis in it: %s",
 "its wrapped lines are joined, and it is counted once",
 "the compact refusal the renderer prints: the refused heading and the verdict sentence, no table" and
 "%s: no summary" in the describe block "a refused run with no gate lines").
