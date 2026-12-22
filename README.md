@@ -1476,9 +1476,56 @@ comment every time, the way the manual recipe below does. It runs on a
 gates step passed or failed, since a blocking run is the one an advisory
 check most needs a developer to actually see.
 
-**What the comment looks like.** It leads with the verdict, then one row per
-gate, then the findings by name, and the whole report is collapsed under
-them, one click away:
+**What the comment looks like.** First a short summary for a person to read
+(unreleased; see the CHANGELOG): a heading with the verdict in words and
+the counts, which commit was judged, one table row per gate with blocked
+gates first, the report's own next-step line for each gate that blocked,
+and the notes that narrow the verdict. For demo pull request 8, a planted
+secret (the commit ids here are placeholders):
+
+```markdown
+### Conductor: blocked, 2 blocking findings in 2 of 5 gates
+
+Judged commit a1b2c3d, the merge of this pull request's head e4f5a6b into its base. Rules read from the base branch (commit f9c2072).
+
+| Gate | Result | What it found |
+|---|---|---|
+| secrets (vault-guard) | blocked | 1 blocking: `doppler-token` in `tests/fixtures/config.json` line 2 (same file and line as the secrets-history finding) |
+| secrets-history (gitleaks) | blocked | 1 blocking: `generic-api-key` in `tests/fixtures/config.json` line 2 (same file and line as the secrets finding) |
+| dependencies (dep-guard) | passed |  |
+| intent (intent-guard) | passed |  |
+| vulnerabilities (osv-scanner) | passed |  |
+
+What to do:
+
+- secrets (vault-guard) blocked. Full report: add `--gate secrets --verbose` to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+- secrets-history (gitleaks) blocked. ...
+
+Limits of this run:
+
+- vulnerabilities (osv-scanner), note conductor/manifests-not-handed: `Tracked files not handed to osv-scanner, ...`
+```
+
+The summary says nothing the report does not. The Result word is read off
+the gate's own line: `blocked`, `would block (advisory run)`, `would block
+(proposal)`, `not enforced`, `missing`, `could not run`, `checked nothing`,
+`skipped`, `disabled`, `passed` or `nothing would block (proposal)`, and
+any other state is shown in the line's own words, never as `passed`. Two
+findings are said to be on the same line only when one is from each
+secrets gate and file and line are both equal; both are still counted. The
+limits are lifted by a closed list of note ids, in the note's own words.
+Text the pull request chose (a path, a package, a rule id, a note) is shown
+inside a code span, where GitHub links, mentions and formats nothing. When
+any part of the report does not add up (a count the gate lines do not
+reach, a pass beside a gate that did not pass, a report cut short) there
+is no summary, only the line `Summary not shown: this report could not be
+read into a short summary, so only the full text below is given.`
+
+Under the summary, under its own `### Conductor report` heading, is the
+comment as it was before: the verdict, then one row per gate, then the
+findings by name, and the whole report collapsed under them, one click
+away (the hidden marker stays the first line of the body, above the
+summary):
 
 ```text
 conductor verdict: blocked (1)
@@ -1553,7 +1600,11 @@ could not be verified and no gate ran, the summary says
 `could-not-run`. The output is empty when the installed `conductor-version`
 predates the token.
 
-**The job summary names the gates and the findings too.** Under the verdict
+**The job summary names the gates and the findings too.** It starts with
+the same short summary as the comment, rendered by the same code
+(scripts/lib/summary.mjs, run by scripts/step-summary.mjs with the node the
+Action resolved before installing anything; with none resolved, the job
+summary is what it was before). Under the verdict
 line the summary carries the same rows the comment leads with: one line per
 gate (`ran`, `did not run`, `skipped` or `disabled`, as above), then the
 count of findings and the first ten that block, by gate, rule, place and

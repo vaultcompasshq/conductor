@@ -691,7 +691,8 @@ outside printable ASCII as a `\uXXXX` escape, and `::` and `##[` are
 broken up with a space. The gate's own section of the report keeps the
 gate's text. The Action
 copies those lines to the job summary and the pull request comment leads
-with them. On a run that read its rules from a trust base the head block
+with them, under a short summary built from the same lines (README, "The
+report as a pull request comment"); the text report itself is unchanged. On a run that read its rules from a trust base the head block
 ends with one more line,
 `control-changes: count at report line A; N proposed, at report lines F to L; verdict at report line V`,
 which says where in this report the control-change count line, the

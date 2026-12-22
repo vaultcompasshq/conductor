@@ -335,9 +335,15 @@ function checkCounts(kind, count, rows) {
       break;
     case 'pass':
       need(enforcedBlocking === 0 && unenforced === 0, 'a pass beside a blocking or unenforced gate');
+      // One state beyond those is allowed, and shown in the gate line's own
+      // words: ran, a non-zero exit, 0 blocking. The vulnerabilities gate
+      // exits 1 on advisories already on the base branch, which conductor
+      // reports and does not block on. It is never called passed.
       need(
-        rows.every((row) =>
-          [RESULTS.passed, RESULTS.checkedNothing, RESULTS.unenforced, RESULTS.skipped, RESULTS.disabled].includes(row.result)
+        rows.every(
+          (row) =>
+            [RESULTS.passed, RESULTS.checkedNothing, RESULTS.unenforced, RESULTS.skipped, RESULTS.disabled].includes(row.result) ||
+            (row.result === RESULTS.unmapped && row.ran && row.blocking === 0 && row.exit !== null && row.exit !== 0)
         ),
         'a pass beside a gate that did not pass'
       );
@@ -400,7 +406,8 @@ function rulesSentence(lines, pointerAt) {
 
 function foundCell(row, entries) {
   if (row.result.group !== 0) {
-    return row.result === RESULTS.passed || row.result === RESULTS.proposalClean ? '' : row.state;
+    // A row in the line's own words already says it in the Result cell.
+    return [RESULTS.passed, RESULTS.proposalClean, RESULTS.unmapped].includes(row.result) ? '' : row.state;
   }
   const shown = entries.slice(0, FINDINGS_PER_GATE).map((entry) => {
     const rule = inert(entry.rule, 80, { cell: true });

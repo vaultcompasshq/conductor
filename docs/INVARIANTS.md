@@ -7610,6 +7610,79 @@ has neither of the two older lines. That `new in this pull request` covers every
 it is the vulnerabilities gate's base comparison, which is the only split
 conductor computes, and it is absent when that comparison did not run.
 
+## The summary above the comment and the step summary
+
+New with the summary table. Both surfaces put a short summary above the
+text they carried before, and both render it with the same function,
+scripts/lib/summary.mjs#buildSummary: the comment through
+scripts/lib/summary.mjs#composeCommentBody, called by scripts/pr-comment.mjs,
+and the step summary through scripts/step-summary.mjs, which the gates step
+(action.yml#runs.steps.gates) runs by the node the tools step resolved.
+Nothing `conductor run` prints, writes or exits with is read differently or
+changed: the summary is built from the text report file after the run.
+
+IT NEVER SAYS MORE THAN THE REPORT, AND A WRONG PASSED IS THE FAILURE IT IS
+BUILT AGAINST. Each table row is one per-gate line of the head block, read
+by readHead (scripts/lib/pr-comment.mjs#readHead) exactly as the head block
+above is read, and its Result word comes from that line by a total mapping
+(scripts/lib/summary.mjs#gateRow) into a closed set
+(scripts/lib/summary.mjs#RESULTS). `passed` is given only to a line that
+says it ran, exited 0, had 0 blocking findings, did not check nothing and is
+enforced, on a token other than nothing-checked or a proposal; a state the
+mapping does not know is shown in the line's own words. Then the rows have
+to add up to the token, or there is no summary: the enforced blocking
+counts to the N of `blocked (N)` or `advisory-blocked (N)`, the findings
+count line to the sum of every gate's blocking count, each named finding to
+a gate with something blocking, the next-step lines one to one to the gates
+that blocked, and a `pass` only beside gates that passed, checked nothing,
+are not enforced, were skipped or disabled, or ran with a non-zero exit and
+0 blocking (shown in their own words). A report with no head block, no gate
+line, no count line under the head block or no verdict sentence under the
+gate sections gets the one line SUMMARY_UNBUILT and today's text unchanged.
+Pinned by scripts/tests/summary.test.mjs (describe block "the cases a wrong
+passed would hide in"), "a clean run: passed, with nothing to do", "an
+advisory run: would block, not passed, and the next steps are there",
+"nothing scanned: checked nothing, and the note is under Limits in its own
+words" and "a missing gate: missing, listed above the gates that passed" in
+the same file, and, on reports renderText wrote, by tests/summary-render.test.ts
+("a blocked run with both secrets gates on the same line: built, annotated, both counted").
+
+THE LIMITS ARE A CLOSED LIST, IN THE NOTE'S OWN WORDS. Only a note line of a
+gate section (`  note ID: ` or `  ! ID: `, two spaces in) whose id is in
+scripts/lib/summary.mjs#LIMIT_NOTES is lifted, only between the report's
+count line and its verdict sentence, never from the preview block, and only
+under a gate section header; the not-covered line of the head block is
+listed too. A note-shaped line anywhere else is not read. Pinned by
+scripts/tests/summary.test.mjs ("lifts only the closed list of notes, in their own words, and leaves every other note in the report",
+"lists the not-covered line, and never reads a note out of the preview block" and
+"a note-shaped line inside a finding message is not a note").
+
+THE SAME LINE FROM BOTH SECRETS GATES IS AN ANNOTATION, NEVER A MERGE. A
+vault-guard finding and a gitleaks finding whose file and line are both
+present and equal each get "(same file and line as the ... finding)"; both
+are still counted and listed. Pinned by scripts/tests/summary.test.mjs
+("is annotated when file and line are equal, and both findings are still counted").
+
+TEXT A PULL REQUEST CHOSE IS INERT. A rule id, a path, a package and a
+note's message are printed only through scripts/lib/summary.mjs#inert: one
+inline code span, a backtick turned into an apostrophe, every character
+outside printable ASCII escaped, and in a table cell a pipe escaped, so no
+mention, issue reference, link, autolink, emphasis, HTML or extra column
+survives. Everything else in the summary is a closed shape or a number.
+Pinned by scripts/tests/summary.test.mjs ("is built, and every table row still has exactly three cells" and
+"puts no mention, issue reference, link, HTML or emphasis outside a code span"),
+and on renderText's output by tests/summary-render.test.ts
+("hostile text in a path and a message: neutralised, and a note-shaped message is no note").
+
+THE COMMENT KEEPS ITS MARKER FIRST AND ITS OLD BODY WHOLE, AND STAYS UNDER
+THE SAME LIMIT. composeCommentBody writes the marker, the summary, then the
+body buildCommentBody (scripts/lib/pr-comment.mjs#buildCommentBody) writes,
+with the summary's length taken out of the report's room. The step summary
+gets the summary only when a node path was resolved; without one it is what
+it was. Pinned by tests/action-summary.test.ts
+("writes the summary above the verdict line, rendered by scripts/step-summary.mjs" and
+"with no node resolved, writes exactly what it wrote before").
+
 ## The adoption proposal: the one exit 0 that enforces nothing
 
 New with issue 101. A pull request that adds the first `.guardrails.yaml`

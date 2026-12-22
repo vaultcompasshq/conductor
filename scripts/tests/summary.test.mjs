@@ -182,7 +182,7 @@ describe('the gate states, every one mapped', () => {
   });
 });
 
-describe('the cases a wrong "passed" would hide in', () => {
+describe('the cases a wrong passed would hide in', () => {
   it('a clean run: passed, with nothing to do', () => {
     const text = report({
       token: 'pass',
@@ -224,6 +224,21 @@ describe('the cases a wrong "passed" would hide in', () => {
     expect(summary.lines[0]).toBe('### Conductor: nothing checked, so exit 0 here is not a clean result');
     expect(resultOf(summary.lines, 'secrets')).toBe('checked nothing');
     expect(summary.lines).toContain(`- secrets (vault-guard), note conductor/nothing-scanned: \`${note}\``);
+  });
+
+  it('a pass beside a gate that exited non-zero with nothing blocking: that gate in its own words, not passed', () => {
+    // The vulnerabilities gate exits 1 on advisories already on the base branch,
+    // which conductor reports and does not block on (README, the comment section).
+    const text = report({
+      token: 'pass',
+      head: ['present-on-base: 4 reported, not blocking', DEP(CLEAN), VUL('ran, exit 1, 0 blocking')],
+      sections: [['dependencies  dep-guard 0.23.0  exit 0'], ['vulnerabilities  osv-scanner 2.6.0  exit 1']],
+      gates: 2,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(resultOf(summary.lines, 'vulnerabilities')).toBe('ran, exit 1, 0 blocking');
+    expect(resultOf(summary.lines, 'dependencies')).toBe('passed');
   });
 
   it('a missing gate: missing, listed above the gates that passed', () => {
