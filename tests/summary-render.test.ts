@@ -400,3 +400,28 @@ describe('a lockfile path a pull request chose, as renderText prints it', () => 
     expect(summary.lines.join('\n')).not.toContain('placeholderSkips');
   });
 });
+
+describe('advisories osv-scanner.toml ignored, as renderText prints them', () => {
+  const stderr = readFileSync(path.join(FIXTURES, 'osv-scanner-2.4.0-filtered.stderr.txt'), 'utf8');
+  const osv = (text: string): GateOutcome => {
+    const normalized = normalizeOsvScanner(fixture('osv-scanner-2.6.0-clean.json'), '2.6.0', false, [], ['a/package-lock.json', 'b/package-lock.json'], text);
+    return outcome({ role: 'vulnerabilities', product: 'osv-scanner', productVersion: '2.6.0', findings: normalized.findings, run: normalized.run });
+  };
+
+  it('two ignored advisories: built, the row counts them and Limits names them and why', () => {
+    const text = render(result([osv(stderr)], 0));
+    const summary = buildSummary(text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(rows(summary)).toContain('| vulnerabilities (osv-scanner) | passed | 4 suppressed by osv-scanner.toml |');
+    expect(summary.lines).toContain(
+      "- vulnerabilities (osv-scanner): `suppressed-by-osv-scanner.toml GHSA-29mw-wpgm-hmr9 (no expiry), GHSA-35jh-r3h4-6jhm (synthetic fixture); counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner`"
+    );
+    expect(summary.lines[0]).toContain('see the limits below');
+  });
+
+  it('a reason that holds a key of its own gate: no summary', () => {
+    const forged = stderr.replace('because: synthetic fixture', () => 'because: x)   sources-with-findings 0');
+    const summary = buildSummary(render(result([osv(forged)], 0)));
+    expect(summary.built).toBe(false);
+  });
+});

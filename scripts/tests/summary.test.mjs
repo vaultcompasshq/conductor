@@ -1496,19 +1496,60 @@ describe('only a listed value may hold the separator, and only inside its parent
     expect(facts('  lockfiles 1 (a.lock)   sources-with-findings many').reason).toBe('a gate section line of no known shape');
   });
 
+  const TAIL = '; counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner';
+  const THRESHOLD = (n) => '  threshold any   suppressed ' + n + '   ignored 0';
+  const osvToml = (line, suppressed = 2, header = 'vulnerabilities  osv-scanner 2.6.0  exit 0  1ms', head = VUL(CLEAN)) =>
+    buildSummary(report({ token: 'pass', head: [head], sections: [[header, line, THRESHOLD(suppressed)]], gates: 1 }), CONTEXT);
+  const IGNORED = '  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml GHSA-x (accepted   for now)' + TAIL;
+
+  it('the advisories osv-scanner.toml ignored: the row counts them and Limits names them', () => {
+    const summary = osvToml(IGNORED);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(tableRows(summary.lines)).toContain('| vulnerabilities (osv-scanner) | passed | 2 suppressed by osv-scanner.toml |');
+    expect(summary.lines).toContain('- vulnerabilities (osv-scanner): `suppressed-by-osv-scanner.toml GHSA-x (accepted for now)' + TAIL + '`');
+  });
+
+  it('the not-scanned list the umbrella adds may follow the suppressions', () => {
+    expect(osvToml(IGNORED + '   not-scanned 1 (b/requirements.txt)').built).toBe(true);
+  });
+
+  it('a long list of ignored advisories is cut at the note length and marked', () => {
+    const many = Array.from({ length: 40 }, (_, n) => 'GHSA-' + n + ' (reviewed)').join(', ');
+    const summary = osvToml('  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml ' + many + TAIL);
+    const line = summary.lines.find((entry) => entry.includes('suppressed-by-osv-scanner.toml'));
+    expect(line.endsWith('...`')).toBe(true);
+    expect(line.length).toBeLessThan(460);
+  });
+
   it.each([
-    ['a plain reason', 'GHSA-x (accepted)'],
-    ['a reason that holds a parenthesis and the facts after it', 'GHSA-x (x)   sources-with-findings 0)'],
-  ])('a value after the listed one that is not a known fact is no summary, even with a parenthesis in it: %s', (_name, ids) => {
-    const line = `  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml ${ids}; counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner`;
-    expect(facts(line).reason).toBe('a gate section line of no known shape');
+    ['the fixed tail missing', '  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml GHSA-x (accepted)'],
+    ['text after the fixed tail', IGNORED + '; and more'],
+    ['an unknown key after the fixed tail', IGNORED + '   sampled 10'],
+    ['not after sources-with-findings', '  lockfiles 1 (a.lock)   suppressed-by-osv-scanner.toml GHSA-x (accepted)' + TAIL],
+    ['a key of its own gate after it, out of order', IGNORED + '   sources-with-findings 0'],
+    ['a reason that holds a key of its own gate', '  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml GHSA-x (x)   sources-with-findings 0)' + TAIL],
+  ])('the osv-scanner.toml suppressions with %s: no summary', (_name, line) => {
+    expect(osvToml(line).reason).toBe('a gate section line of no known shape');
+  });
+
+  it('the osv-scanner.toml suppressions with a suppressed count of 0: no summary', () => {
+    expect(osvToml(IGNORED, 0).reason).toBe('a gate section line of no known shape');
+  });
+
+  it('the osv-scanner.toml suppressions in another gate section: no summary', () => {
+    const line = '  filesScanned 3   suppressed-by-osv-scanner.toml GHSA-x (accepted)' + TAIL;
+    expect(osvToml(line, 2, 'secrets  vault-guard 1.15.3  exit 0  1ms', SEC(CLEAN)).reason).toBe('a gate section line of no known shape');
+  });
+
+  it('a directory whose name holds a closing parenthesis and a fact of its own gate: no summary', () => {
+    expect(facts('  lockfiles 1 (x)   not-scanned 1 (y/package-lock.json)   sources-with-findings 0').reason).toBe('a gate section line of no known shape');
   });
 
   it('the spaced directory still builds', () => {
     expect(buildSummary(demo('spaced-directory.txt'), CONTEXT).built).toBe(true);
   });
 
-  it('a directory whose name holds a closing parenthesis and a fact cannot forge that fact: the list ends at the last parenthesis', () => {
+  it('a directory whose name holds a closing parenthesis and a fact of another gate cannot forge that fact: it is text in the list', () => {
     const summary = facts('  lockfiles 1 (x)   placeholderSkips 7/package-lock.json)   sources-with-findings 0');
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.join('\n')).not.toContain('placeholderSkips');

@@ -280,6 +280,7 @@ export function gateRow(line, token) {
     hidden: 0,
     threshold: null,
     offline: false,
+    osvToml: false,
     unfrozen: false,
     indexBase: false,
   };
@@ -528,7 +529,7 @@ const SECTION_SHAPES = [
   { shape: 'threshold', test: (line) => THRESHOLD_LINE.test(line), read: 'threshold' },
   { shape: 'base comparison', test: (line) => line.startsWith('  base comparison  '), read: 'kept' },
   { shape: 'base comparison unavailable', test: (line) => line.startsWith('  base comparison unavailable for '), read: 'lifted' },
-  { shape: 'facts', test: (line) => factParts(line) !== null, read: 'facts' },
+  { shape: 'facts', test: (line, at) => factParts(line, at.product) !== null, read: 'facts' },
   { shape: 'no contract', test: (line) => line.startsWith('  no contract: '), read: 'kept' },
   { shape: 'not enforced', test: (line) => line.startsWith('  not enforced: '), read: 'kept' },
 ];
@@ -671,19 +672,26 @@ function readBody(lines, countAt, rows) {
 }
 
 /**
- * THE VALUE OF EACH FACT, a closed shape per key (the scalar run details the
- * normalizers in src/normalize.ts write). Only a LISTED value, one the
- * renderer builds from repository paths (lockfiles, describeLockfiles in
- * src/normalize.ts: `0`, or `N (path, path [no packages read])`), may hold
- * the three-space separator, and only inside its parentheses: it ends at the
- * last closing parenthesis on the line, the one the renderer writes after
- * every path, since no other value can hold one. Every other value is read up
- * to the next separator and has to match its own shape, and whatever follows
- * it has to be another known key, or the line is of no known shape.
+ * THE VALUE OF EACH FACT, a closed shape per key, and THE KEYS OF EACH GATE
+ * in the order the normalizers write them (run.details in src/normalize.ts,
+ * and the two the umbrella adds to the vulnerabilities run in
+ * src/gate-runner.ts). The facts line is split at each key OF ITS OWN GATE
+ * that starts the line or follows the three-space separator; every key may
+ * appear once, in that order, and every value must match its shape whole.
+ * So only the values that can hold text, the two path lists (lockfiles,
+ * describeLockfiles in src/normalize.ts, and not-scanned, notScannedDetail in
+ * src/osv-coverage.ts) and the osv-scanner.toml suppressions, may hold the
+ * separator. A path or a reason that holds another gate's key keeps it as
+ * text; one that holds a key of its own gate splits the value, which then
+ * fails its shape, comes twice or comes out of order: no summary.
  */
 const INTEGER = /^[0-9]{1,12}$/;
 const WORD = /^[A-Za-z][A-Za-z0-9_.-]{0,40}$/;
 const BOOLEAN = /^(?:true|false)$/;
+const LISTED = /^(?:0|[0-9]{1,6} \(.*\))$/;
+/** The fixed words normalizeOsvScanner writes after the advisories osv-scanner.toml filtered. */
+const OSV_TOML_TAIL = '; counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner';
+const OSV_TOML_FACT = 'suppressed-by-osv-scanner.toml';
 const FACT_VALUES = {
   mode: WORD,
   corpusBuiltAt: /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{1,20}Z$/,
@@ -702,46 +710,59 @@ const FACT_VALUES = {
   budgetAction: WORD,
   'entries-raw': INTEGER,
   'entries-distinct': INTEGER,
-  lockfiles: /^(?:0|[0-9]{1,6} \(.*\))$/,
+  lockfiles: LISTED,
   'sources-with-findings': INTEGER,
+  [OSV_TOML_FACT]: new RegExp('^[^ ].*' + OSV_TOML_TAIL.replace(/[.;]/g, '\\$&') + '$'),
+  'packages-read': INTEGER,
+  'not-scanned': LISTED,
 };
-const LISTED_FACTS = new Set(['lockfiles']);
-const FACT_KEY = /^([A-Za-z][A-Za-z0-9-]*) /;
+export const FACT_ORDER = {
+  'dep-guard': ['mode', 'corpusBuiltAt', 'lockfileFormat', 'online-flag', 'online', 'lookups', 'skipped-by-deadline'],
+  'vault-guard': ['filesScanned', 'patternsActive', 'placeholderSkips'],
+  'intent-guard': ['contractFound', 'contractFrozen', 'driftOverall', 'driftAction', 'budgetAction'],
+  gitleaks: ['entries-raw', 'entries-distinct'],
+  'osv-scanner': ['lockfiles', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
+};
 
-/** A facts line's `[part, key, value]` parts, or null for a line of another shape. */
-function factParts(line) {
-  if (!line.startsWith('  ') || line.startsWith('   ')) {
+/** A facts line's `[part, key, value]` parts for this gate, or null for a line of another shape. */
+function factParts(line, product) {
+  const order = Object.hasOwn(FACT_ORDER, product) ? FACT_ORDER[product] : null;
+  if (order === null || !line.startsWith('  ') || line.startsWith('   ')) {
     return null;
   }
   const text = line.slice(2);
-  const parts = [];
-  let at = 0;
-  for (;;) {
-    const key = FACT_KEY.exec(text.slice(at));
-    if (key === null || !Object.hasOwn(FACT_VALUES, key[1])) {
-      return null;
+  const starts = [];
+  for (const key of order) {
+    for (let at = text.indexOf(key + ' '); at >= 0; at = text.indexOf(key + ' ', at + 1)) {
+      if (at === 0 || text.startsWith('   ', at - 3)) {
+        starts.push([at, key]);
+      }
     }
-    const start = at + key[0].length;
-    let end;
-    if (LISTED_FACTS.has(key[1]) && /^[0-9]+ \(/.test(text.slice(start))) {
-      end = text.lastIndexOf(')') + 1;
-    } else {
-      const next = text.indexOf('   ', start);
-      end = next < 0 ? text.length : next;
-    }
-    const value = text.slice(start, end);
-    if (!FACT_VALUES[key[1]].test(value)) {
-      return null;
-    }
-    parts.push([key[0] + value, key[1], value]);
-    if (end === text.length) {
-      return parts;
-    }
-    if (!text.startsWith('   ', end)) {
-      return null;
-    }
-    at = end + 3;
   }
+  starts.sort((x, y) => x[0] - y[0]);
+  if (starts.length === 0 || starts[0][0] !== 0) {
+    return null;
+  }
+  const parts = [];
+  let rank = -1;
+  for (let n = 0; n < starts.length; n++) {
+    const [at, key] = starts[n];
+    const end = n + 1 < starts.length ? starts[n + 1][0] - 3 : text.length;
+    if (order.indexOf(key) <= rank || end < at + key.length + 1) {
+      return null;
+    }
+    rank = order.indexOf(key);
+    const value = text.slice(at + key.length + 1, end);
+    if (!FACT_VALUES[key].test(value)) {
+      return null;
+    }
+    // The suppressions follow sources-with-findings, as normalizeOsvScanner writes them.
+    if (key === OSV_TOML_FACT && (parts.length === 0 || parts[parts.length - 1][1] !== 'sources-with-findings')) {
+      return null;
+    }
+    parts.push([key + ' ' + value, key, value]);
+  }
+  return parts;
 }
 
 const indentOf = (line) => line.length - line.trimStart().length;
@@ -754,7 +775,7 @@ const indentOf = (line) => line.length - line.trimStart().length;
  */
 function readSection(block, row, limits) {
   const label = row.role + ' (' + row.product + ')';
-  const at = { didNotRun: !row.ran, findingSeen: false };
+  const at = { didNotRun: !row.ran, findingSeen: false, product: row.product };
   let parent = null;
   for (const line of block) {
     const shape = SECTION_SHAPES.find((entry) => entry.test(line, at));
@@ -803,8 +824,14 @@ function readSection(block, row, limits) {
         row.indexBase = line.endsWith('   base: none, the git index');
         break;
       case 'facts':
-        for (const [, key, value] of factParts(line)) {
+        for (const [, key, value] of factParts(line, row.product)) {
           need(Object.hasOwn(FACT_VALUES, key), 'a fact this does not know');
+          // The advisories osv-scanner.toml ignored, and why, in the
+          // repository's own words: listed under Limits, cut and marked.
+          if (key === OSV_TOML_FACT) {
+            row.osvToml = true;
+            limits.push({ group: label, text: '- ' + label + ': ' + inert(key + ' ' + value, NOTE_MAX) });
+          }
           if (LIFTED_FACTS.has(key) && value !== '0') {
             limits.push({ group: label, text: '- ' + label + ': ' + inert(key + ' ' + value, NOTE_MAX) });
           }
@@ -821,6 +848,8 @@ function readSection(block, row, limits) {
         throw new Unreadable('a gate section line of no known shape');
     }
   }
+  // normalizeOsvScanner writes the suppressions only with a count above 0.
+  need(!row.osvToml || row.suppressed > 0, 'a gate section line of no known shape');
 }
 
 /**
@@ -1164,7 +1193,7 @@ function qualifiers(row) {
 
 function foundCell(row, entries) {
   const counts = [
-    ...(row.suppressed > 0 ? ['suppressed ' + row.suppressed] : []),
+    ...(row.suppressed > 0 ? [row.osvToml ? row.suppressed + ' suppressed by osv-scanner.toml' : 'suppressed ' + row.suppressed] : []),
     ...(row.ignored > 0 ? ['ignored ' + row.ignored] : []),
   ];
   const parts = [];

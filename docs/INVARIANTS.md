@@ -7704,14 +7704,22 @@ and on renderText's output by tests/summary-render.test.ts
 A PATH A PULL REQUEST CHOSE NEVER MAKES ITS SUMMARY VANISH, AND A REFUSAL
 WITH NO GATE LINES STILL GETS ITS HEADING. On the facts line every key
 has its own closed value shape (scripts/lib/summary.mjs#FACT_VALUES): a
-number, a fixed word, a date. Only a value the renderer builds from
-repository paths, the lockfiles list (src/normalize.ts#describeLockfiles),
-may hold the three-space separator, and only inside its parentheses: it
-ends at the last closing parenthesis on the line, which the renderer
-writes after every path. So a lockfile under a directory named with three
-spaces is one value, a directory named to hold a closing parenthesis and a
-fact forges no fact, and an unknown key after any other value still means
-no summary. The existing-findings block
+number, a fixed word, a date, a path list, the osv-scanner.toml
+suppressions with the fixed words the normalizer ends them with. Each gate
+has its own keys in the order its normalizer writes them
+(scripts/lib/summary.mjs#FACT_ORDER), and the line is split only at a key
+of its own gate that starts it or follows the three-space separator; each
+key comes at most once and in that order, and each value must match its
+shape whole. So a lockfile under a directory named with three spaces, or
+named to hold a fact of another gate, is one value and forges nothing; a
+path or a reason that holds a key of its own gate, an unknown key after a
+scalar value, or the suppressions outside the vulnerabilities section or
+not after sources-with-findings, means no summary. Every run detail a
+normalizer can write is in that list, held there by
+scripts/tests/summary-facts.test.mjs. The advisories osv-scanner.toml
+ignored are shown: the vulnerabilities row counts them in the section's
+suppressed count, and the fact is listed under Limits in its own words,
+cut at the note length. The existing-findings block
 is one line about the run, its wrapped lines joined back into its
 sentences. A refused run whose report is the compact refusal the renderer
 prints (the token, the trust-base line, the verdict sentence, its lead line
@@ -7721,8 +7729,11 @@ no gate lines still gets no summary. Pinned by
 scripts/tests/summary.test.mjs ("a lockfile under a directory with three spaces in its name: the text belongs to the value before it",
 "an unknown key at the start of the line is still no summary",
 "an unknown key after a scalar one means no summary, as before",
-"a directory whose name holds a closing parenthesis and a fact cannot forge that fact: the list ends at the last parenthesis",
-"a value after the listed one that is not a known fact is no summary, even with a parenthesis in it: %s",
+"a directory whose name holds a closing parenthesis and a fact of another gate cannot forge that fact: it is text in the list",
+"a directory whose name holds a closing parenthesis and a fact of its own gate: no summary",
+"the advisories osv-scanner.toml ignored: the row counts them and Limits names them",
+"the osv-scanner.toml suppressions with %s: no summary",
+"the osv-scanner.toml suppressions in another gate section: no summary",
 "its wrapped lines are joined, and it is counted once",
 "the compact refusal the renderer prints: the refused heading and the verdict sentence, no table" and
 "%s: no summary" in the describe block "a refused run with no gate lines").
