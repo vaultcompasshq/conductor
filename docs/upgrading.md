@@ -47,6 +47,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
+| v1.4.0 | package | 1.4.0 | none (gate defaults unchanged: dep-guard 0.23.1, vault-guard 1.15.4, intent-guard 1.13.1). What to do: [Upgrading to v1.4.0](#upgrading-to-v140) |
 | v1.3.1 | package | 1.3.1 | dep-guard 0.23.1 (from 0.23.0), vault-guard 1.15.4 (from 1.15.3), intent-guard 1.13.1 (from 1.13.0). What to do: [Upgrading to v1.3.1](#upgrading-to-v131) |
 | v1.3.0 | package | 1.3.0 | none (gate defaults unchanged: dep-guard 0.23.0, vault-guard 1.15.3, intent-guard 1.13.0). What to do: [Upgrading to v1.3.0](#upgrading-to-v130) |
 | v1.2.3 | package | 1.2.3 | dep-guard 0.23.0 (from 0.22.1), vault-guard 1.15.3 (from 1.15.2), intent-guard 1.13.0 (from 1.11.0). What to do: [Upgrading to v1.2.3](#upgrading-to-v123) |
@@ -79,6 +80,43 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.5.1 | action-only | 0.5.0 | dep-guard 0.8.0 (from 0.7.0), intent-guard 1.6.0 (from 1.5.2) |
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
+
+## Upgrading to v1.4.0
+
+One thing can need action: anything that reads the pull request comment or
+the step summary by position. CHANGELOG.md, section 1.4.0, has the detail.
+
+- **What changed.** The pull request comment and the step summary open with
+  a short summary: a heading with the verdict in words, one row per gate,
+  what to do for each gate that blocked, and the limits of the run. The
+  text they carried before follows it unchanged. `conductor run` is
+  unchanged: the text report, the SARIF log, the JSON output, the exit
+  codes, the verdict token and the Action's `verdict` output are byte for
+  byte what 1.3.1 wrote. No gate default moves (dep-guard 0.23.1,
+  vault-guard 1.15.4, intent-guard 1.13.1).
+- **If anything reads the comment or the step summary by position.** The
+  hidden marker is still the first line of the comment body, and the
+  `conductor verdict: <token>` line is still there, but it is no longer
+  the fourth line: it is now two lines under the `### Conductor report`
+  heading, below the summary, so its line number depends on the summary's
+  length. On the step summary the gates step no longer starts with
+  `conductor verdict:`; the summary and one blank line come first. Match
+  the line, not its position. The Action's `verdict` output is the
+  stable way to read the verdict.
+- **A line that says `Summary not shown: <reason>`.** The report had
+  something this version does not recognise (a note or fact a newer gate
+  writes, for example) or did not add up, so only the full report is
+  given. The report is complete and the verdict is unaffected. A pull
+  request can cause this on its own in narrow cases, through a file or
+  directory name, or a proposed control change long enough to put the
+  summary over its size limit; that never changes the verdict or the
+  report either.
+- **The conductor pin.** On a pull request a `conductor-version` of 1.3.1
+  or lower is refused by the backward-pin rule: remove the input, or raise
+  it to at least the default, in the same pull request that moves the
+  action ref. With the default or a forward pin there is nothing else to
+  do. The pre-commit hook is unchanged from 1.2.3; there is no need to
+  re-run `conductor init --hook`.
 
 ## Upgrading to v1.3.1
 
