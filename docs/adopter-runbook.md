@@ -37,6 +37,18 @@ release downloads), or leave those two gates `enabled: false` until you
 have: `conductor init` writes them that way on a machine where it does not
 find the tools.
 
+**A first run shows the backlog.** A run with no base, which is what
+`conductor run` is on your own machine, reports everything the repository
+already carries, and all of it blocks: every known advisory on a version a
+lockfile pins, whatever its severity, and every secret-shaped value in
+history. On a well-kept repository with a lockfile, expect the
+vulnerabilities gate to block on that run. That count is the backlog, not
+the verdict a pull request will get. On a pull request, with the policy
+`conductor init` writes (`present-on-base: report`), advisories already on
+the base branch are reported without blocking and only what the pull
+request introduces blocks; the history gate reads only the pull request's
+own commits. This is why the path below starts in advisory mode.
+
 **Your test fixtures.** A first run often blocks on the repository's own
 tests: an invented package name in a fixture manifest, a sample key in a
 test of redaction. Decide those once, in each gate's own file, as
