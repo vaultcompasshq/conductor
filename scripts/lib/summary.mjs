@@ -131,8 +131,10 @@ export function gateRow(line, token) {
     if (!row.enforced) {
       row.result = row.blocking > 0 ? RESULTS.unenforcedBlocks : RESULTS.unenforced;
     } else if (row.blocking > 0) {
+      // could-not-run (exit 2) does not hide what an enforced gate found:
+      // its line still says what blocked.
       row.result =
-        kind === 'blocked'
+        kind === 'blocked' || kind === 'could-not-run'
           ? RESULTS.blocked
           : kind === 'advisory-blocked'
             ? RESULTS.advisory
@@ -306,8 +308,12 @@ function heading(kind, count, rows) {
       return `Conductor: passed, nothing blocked; ${ran} of ${total} gate${total === 1 ? '' : 's'} ran`;
     case 'nothing-checked':
       return 'Conductor: nothing checked, so exit 0 here is not a clean result';
-    case 'could-not-run':
-      return 'Conductor: could not run, so this is not a verdict on the change';
+    case 'could-not-run': {
+      const blocking = rows.filter((row) => row.result === RESULTS.blocked).reduce((sum, row) => sum + row.blocking, 0);
+      return blocking === 0
+        ? 'Conductor: could not run, so this is not a verdict on the change'
+        : `Conductor: could not run, and ${plural(blocking, 'blocking finding', 'blocking findings')} in ${gates}`;
+    }
     default:
       throw new Unreadable('a token outside the closed set');
   }
@@ -359,7 +365,6 @@ function checkCounts(kind, count, rows) {
       );
       break;
     case 'could-not-run':
-      need(!rows.some((row) => row.result === RESULTS.blocked), 'could-not-run beside a blocked gate');
       break;
     default:
       throw new Unreadable('a token outside the closed set');
@@ -511,7 +516,12 @@ function summaryLines(reportText, context) {
   need(nextSteps.length === 0 || countAt >= 0, 'next-step lines with no count line under them');
   const steps = nextSteps.map((line) => NEXT_STEP_PARTS.exec(line));
   need(steps.every((step) => step !== null), 'a next-step line this cannot read');
-  const blockedRows = rows.filter((row) => row.result === RESULTS.blocked || row.result === RESULTS.advisory);
+  // The renderer prints them on exit 1 only (nextStepLines): never on
+  // could-not-run, whatever blocked beside the gate that could not run.
+  const blockedRows =
+    kind === 'blocked' || kind === 'advisory-blocked'
+      ? rows.filter((row) => row.result === RESULTS.blocked || row.result === RESULTS.advisory)
+      : [];
   need(
     steps.length === blockedRows.length &&
       blockedRows.every((row) => steps.some((step) => step[1] === row.role && step[2] === row.product)),

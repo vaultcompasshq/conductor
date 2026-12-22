@@ -255,6 +255,22 @@ describe('the cases a wrong passed would hide in', () => {
     expect(tableRows(summary.lines)[0]).toBe('| intent (intent-guard) | missing | did not run (binary-missing) |');
   });
 
+  it('a gate that could not run beside one that blocked: could not run at the top, the blocked gate first', () => {
+    const text = report({
+      token: 'could-not-run',
+      head: [SEC('ran, exit 1, 1 blocking'), DEP('did not run (timed-out)'), 'findings: 1 (1 blocking):', 'finding: BLOCKING vault-guard vault-guard/aws-key src/a.js:3: an AWS key'],
+      sections: [['secrets  vault-guard 1.15.3  exit 1'], ['dependencies  dep-guard 0.23.0  could not run']],
+      verdict: 'verdict: exit 2.',
+      gates: 2,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines[0]).toBe('### Conductor: could not run, and 1 blocking finding in 1 of 2 gates');
+    expect(tableRows(summary.lines).map((row) => row.split(' | ')[1])).toEqual(['blocked', 'could not run']);
+    // exit 2 prints no next-step lines, so there is nothing to do listed.
+    expect(summary.lines).not.toContain('What to do:');
+  });
+
   it('a refused trust base: every gate could not run, and no gate notes are claimed', () => {
     const refused = 'gate secrets (vault-guard): did not run (trust base refused)';
     const text = ['conductor 9.9.9', 'verdict-token: could-not-run', 'trust-base: refused, no rules were read and no gate ran', refused, 'verdict: exit 2, the trust base was refused.', ''].join('\n');
