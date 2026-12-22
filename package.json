@@ -50,6 +50,8 @@
     "@jest/globals": "^30.4.1",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.19.0",
+    "@vaultcompass/dep-guard": "0.23.1",
+    "@vaultcompass/vault-guard-core": "1.15.4",
     "jest": "^30.4.2",
     "ts-jest": "^29.4.12",
     "typescript": "^6.0.3"

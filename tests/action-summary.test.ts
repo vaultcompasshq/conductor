@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -188,10 +188,13 @@ describe('action.yml: the summary at the top of the step summary', () => {
     const hang = path.join(dir, 'node');
     writeFileSync(hang, '#!/bin/sh\nexec sleep 120\n');
     chmodSync(hang, 0o755);
+    const runnerTemp = tempDir();
     const started = Date.now();
-    const published = gates(DEMO_8, { exit: 1, nodeBin: hang });
+    const published = gates(DEMO_8, { exit: 1, nodeBin: hang, env: { RUNNER_TEMP: runnerTemp } });
     expect(Date.now() - started).toBeLessThan(60000);
     expect(published.status).toBe(1);
+    // Stopped at its limit, its output file is removed too.
+    expect(readdirSync(runnerTemp).filter((entry) => entry.startsWith('conductor-summary.'))).toEqual([]);
     expect(published.summary.startsWith('Summary not shown: the summary script did not run.\n\nconductor verdict: blocked (2)\n')).toBe(true);
   }, 90000);
 
@@ -224,6 +227,33 @@ describe('action.yml: the summary at the top of the step summary', () => {
       expect(published.status).toBe(1);
       expect(published.summary.startsWith('fast summary\n\nconductor verdict: blocked (2)\n')).toBe(true);
       expect(orphans(30)).toBeLessThanOrEqual(before);
+    });
+
+    it.each([
+      ['the fallback, a script that succeeds', true, 'ls "$RUNNER_TEMP"\nexit 0'],
+      ['timeout, a script that succeeds', false, 'ls "$RUNNER_TEMP"\nexit 0'],
+      ['the fallback, a script that fails', true, 'ls "$RUNNER_TEMP"\nexit 1'],
+      ['timeout, a script that fails', false, 'ls "$RUNNER_TEMP"\nexit 1'],
+    ])('%s: the output file is made by mktemp under RUNNER_TEMP and removed', (_name, fallback, body) => {
+      const runnerTemp = tempDir();
+      const env: Record<string, string> = {
+        RUNNER_TEMP: runnerTemp,
+        ...(fallback ? { PATH: `${notCoreutils()}${path.delimiter}${process.env.PATH ?? ''}` } : {}),
+      };
+      const first = gates(DEMO_8, { exit: 1, nodeBin: shim(body), env });
+      expect(first.status).toBe(1);
+      if (body.endsWith('exit 0')) {
+        // What the script printed is the listing of RUNNER_TEMP while it ran:
+        // its own output file, at a name mktemp chose.
+        const name = first.summary.split('\n')[0] ?? '';
+        expect(name).toMatch(/^conductor-summary\.[A-Za-z0-9]{6}$/);
+        expect(name).not.toBe('conductor-summary.XXXXXX');
+        const second = gates(DEMO_8, { exit: 1, nodeBin: shim(body), env });
+        expect(second.summary.split('\n')[0]).not.toBe(name);
+      } else {
+        expect(first.summary.startsWith('Summary not shown: the summary script did not run.\n\nconductor verdict: blocked (2)\n')).toBe(true);
+      }
+      expect(readdirSync(runnerTemp).filter((entry) => entry.startsWith('conductor-summary.'))).toEqual([]);
     });
 
     it.each([

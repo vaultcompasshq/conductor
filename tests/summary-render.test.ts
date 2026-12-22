@@ -194,7 +194,7 @@ describe('a pull request that changes the rules it is judged by, as renderText r
     const summary = buildSummary(render(run), context);
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 9)).toEqual([
-      '### Conductor: passed under the base rules; see the limits below; 2 of 2 gates ran; this pull request deletes the policy file',
+      '### Conductor: passed under the base rules; see the lines about this run below; 2 of 2 gates ran; this pull request deletes the policy file',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
@@ -219,7 +219,7 @@ describe('a pull request that changes the rules it is judged by, as renderText r
     const summary = buildSummary(render(run), context);
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 9)).toEqual([
-      '### Conductor: passed under the base rules; see the limits below; 2 of 2 gates ran; 2 control changes proposed',
+      '### Conductor: passed under the base rules; see the lines about this run below; 2 of 2 gates ran; 2 control changes proposed',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
@@ -347,5 +347,38 @@ describe('the summary never says more than the report, as renderText reports it'
     });
     expect(summary.lines[0]).toMatch(/^### Conductor: nothing enforced blocked; from gates that are not enforced: [0-9]+ blocking findings?$/);
     expect(result_(summary, 'intent')).toBe('skipped');
+  });
+});
+
+describe('findings that do not block, as renderText reports them', () => {
+  const blocking = vault.findings.find((f) => f.blocking)!;
+  const low = { ...blocking, subject: { kind: 'location', file: 'src/config.js', line: 2, column: 23 }, blocking: false, severity: 'low' } as typeof blocking;
+
+  it('one low finding under a medium threshold, five gates otherwise clean: counted in the heading, named in its row', () => {
+    const run = result([clean('dependencies', 'dep-guard'), secrets([low]), clean('intent', 'intent-guard')], 0);
+    const text = render(run);
+    expect(text).toContain('findings: 1 (0 blocking)');
+    const summary = buildSummary(text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines[0]).toBe('### Conductor: passed; 1 finding reported, not blocking; 3 of 3 gates ran');
+    expect(rows(summary)).toContain(`| secrets (vault-guard) | passed | 1 reported, not blocking: \`${low.ruleId.replace('vault-guard/', '')}\` in \`src/config.js\` line 2 |`);
+  });
+
+  it('a blocked gate with one more that does not block: N blocking, M more reported', () => {
+    const run = result([secrets([at(blocking, 'src/a.js', 1), low]), clean('dependencies', 'dep-guard')], 1);
+    const summary = buildSummary(render(run));
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines[0]).toBe('### Conductor: blocked, 1 blocking finding in 1 of 2 enforced gates; 1 more finding reported, not blocking');
+    expect(rows(summary)[0]).toMatch(/^\| secrets \(vault-guard\) \| blocked \| 1 blocking, 1 more reported; blocking: `[^`]+` in `src\/a\.js` line 1 \|$/);
+  });
+
+  it('past the cap without --verbose: the hidden ones counted, and the rows add up to the count line', () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ ...at(blocking, `f${i}.txt`, i + 1), blocking: false, severity: 'low' }) as typeof blocking);
+    const run = result([secrets([at(blocking, 'src/a.js', 1), ...many]), clean('dependencies', 'dep-guard')], 1);
+    const text = renderText(run, { version: '9.9.9', verbose: false, advisory: false });
+    expect(text).toContain('more finding(s) in this gate, not shown here');
+    const summary = buildSummary(text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(rows(summary)[0]).toMatch(/^\| secrets \(vault-guard\) \| blocked \| 1 blocking, 25 more reported; blocking: /);
   });
 });

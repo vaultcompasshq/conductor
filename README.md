@@ -1497,7 +1497,7 @@ Judged commit a1b2c3d, a merge commit whose second parent is e4f5a6b. Rules read
 |---|---|---|
 | secrets (vault-guard) | blocked | 1 blocking: `doppler-token` in `tests/fixtures/config.json` line 2 |
 | secrets-history (gitleaks) | blocked | 1 blocking: `generic-api-key` in `tests/fixtures/config.json` line 2 |
-| dependencies (dep-guard) | passed |  |
+| dependencies (dep-guard) | passed | no registry lookups |
 | intent (intent-guard) | passed |  |
 | vulnerabilities (osv-scanner) | passed |  |
 
@@ -1529,14 +1529,27 @@ the gate's own line: `blocked`, `would block (advisory run)`, `would block
 any other state is shown in the line's own words, never as `passed`. The
 report's verdict sentence is shown whole under the heading, and the
 heading says no more than it: `passed, nothing blocked` only for the plain
-sentence with every gate passed and nothing listed under Limits or above
-the table, `passed; see the limits below` when something is, otherwise
-`passed what ran` and how many gates ran;
-the blocked heading's counts are the sentence's own. A file and a line are
+sentence with every gate passed, no finding reported and nothing listed
+under Limits or above the table; otherwise it says where to look (`see the
+limits below`, `see the lines about this run below`, or both), and a pass
+of anything less is `passed what ran` with how many gates ran;
+the blocked heading's counts are the sentence's own. Findings that were
+reported and do not block are counted, in the heading (`passed; 1 finding
+reported, not blocking`) and in the gate's row (`1 reported, not
+blocking`, or `2 blocking, 1 more reported`), and the rows have to add
+up to the report's count line. A row also says, in fixed words, what its
+result does not: `no registry lookups` when dep-guard made none, a
+dependencies threshold that is not dep-guard's default, an unfrozen draft
+intent contract, or an intent base that is the git index. A file and a line are
 shown only for the two secrets gates, only when nothing in the finding's
 line could make them the wrong place, and a history finding is never paired
 with a working-tree one. Every line of the report between its count line
-and its verdict sentence has to be of a known shape, and every gate note is
+and its verdict sentence has to be of a known shape, and inside a gate
+section that is a closed list: a blocking finding line, a reported
+finding line, a note line, the facts line, the threshold line, one of the
+renderer's other fixed lines, the output of a gate that did not run, or a
+detail line directly under a finding (or the clearing steps), indented
+deeper than it. Every gate note is
 in one of two closed lists, the notes listed under "Limits of this run" in
 their own words and the notes left in the full report, or there is no
 summary. The summary never says a run has no limits: with nothing to list
@@ -1546,8 +1559,9 @@ Text the pull request chose (a path, a package, a rule id, a note) is shown
 inside a code span, where GitHub links, mentions and formats nothing. When
 any part of the report does not add up (a count the gate lines do not
 reach, a pass beside a gate that did not pass, a report cut short) there
-is no summary, only the line `Summary not shown: this report could not be
-read into a short summary, so only the full text below is given.` A report
+is no summary, only one line saying why in fixed words, such as
+`Summary not shown: the report has a note this version does not know, so
+only the full text below is given.` A report
 with no head block, such as the Action's own note that conductor could not
 run, gets nothing above it.
 

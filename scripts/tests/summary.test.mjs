@@ -23,7 +23,9 @@ import {
   CLOSING,
   LIFTED_NOTES,
   NOT_LIFTED_NOTES,
+  LIMITS_MAX,
   SUMMARY_UNBUILT,
+  UNBUILT_REASONS,
   buildSummary,
   commitLine,
   composeCommentBody,
@@ -31,6 +33,7 @@ import {
   inert,
   parseFinding,
   RUN_LEVEL_LINES,
+  unbuiltLine,
 } from '../lib/summary.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -121,7 +124,7 @@ describe('the demo pull requests', () => {
       '|---|---|---|',
       '| secrets (vault-guard) | blocked | 1 blocking: `doppler-token` in `tests/fixtures/config.json` line 2 |',
       '| secrets-history (gitleaks) | blocked | 1 blocking: `generic-api-key` in `tests/fixtures/config.json` line 2 |',
-      '| dependencies (dep-guard) | passed |  |',
+      '| dependencies (dep-guard) | passed | no registry lookups |',
       '| intent (intent-guard) | passed |  |',
       '| vulnerabilities (osv-scanner) | passed |  |',
       '',
@@ -158,7 +161,7 @@ describe('the demo pull requests', () => {
       '| Gate | Result | What it found |',
       '|---|---|---|',
       '| vulnerabilities (osv-scanner) | blocked | 4 blocking: `GHSA-35jh-r3h4-6jhm` in `lodash@4.17.20 (pnpm-lock.yaml) fix 4.17.21`; `GHSA-r5fr-rjxr-66jc` in `lodash@4.17.20 (pnpm-lock.yaml) fix 4.18.0`; `GHSA-29mw-wpgm-hmr9` in `lodash@4.17.20 (pnpm-lock.yaml) fix 4.17.21`; and 1 more |',
-      '| dependencies (dep-guard) | passed |  |',
+      '| dependencies (dep-guard) | passed | no registry lookups |',
       '| secrets (vault-guard) | passed |  |',
       '| intent (intent-guard) | passed |  |',
       '| secrets-history (gitleaks) | passed |  |',
@@ -347,7 +350,9 @@ describe('the cases a wrong passed would hide in', () => {
   ])('%s: no summary, one line saying so', (_name, text) => {
     const summary = buildSummary(text, CONTEXT);
     expect(summary.built).toBe(false);
-    expect(summary.lines).toEqual([SUMMARY_UNBUILT]);
+    // One line, its reason from the closed set of fixed phrases, never the generic one.
+    expect(summary.lines).toEqual([unbuiltLine(summary.reason)]);
+    expect(UNBUILT_REASONS.some((entry) => entry.reasons.includes(summary.reason))).toBe(true);
   });
 
   it.each([
@@ -367,8 +372,8 @@ describe('the limits of a run', () => {
       token: 'pass',
       head: [DEP(CLEAN), VUL(CLEAN)],
       sections: [
-        ['dependencies  dep-guard 0.23.0  exit 0', '  note pypi-names-not-checked: requirements.txt: only offline name checks ran', '  note pnpm-no-install-script-flag: pnpm-lock.yaml: lifted too'],
-        ['vulnerabilities  osv-scanner 2.6.0  exit 0', '  note conductor/lockfiles-empty: osv-scanner read no packages from a.lock (exit 128); treated as clean.', '  note conductor/path-fallback: kept in the report'],
+        ['dependencies  dep-guard 0.23.0  exit 0', '  note conductor/path-fallback: kept in the report', '  note pypi-names-not-checked: requirements.txt: only offline name checks ran', '  note pnpm-no-install-script-flag: pnpm-lock.yaml: lifted too'],
+        ['vulnerabilities  osv-scanner 2.6.0  exit 0', '  note conductor/lockfiles-empty: osv-scanner read no packages from a.lock (exit 128); treated as clean.'],
       ],
       gates: 2,
     });
@@ -496,8 +501,8 @@ describe('text a pull request chose', () => {
   it('a note-shaped line inside a finding message is not a note', () => {
     const forged = report({
       token: 'pass',
-      head: [SEC(CLEAN)],
-      sections: [['secrets  vault-guard 1.15.3  exit 0', '      message text   note conductor/lockfiles-empty: forged']],
+      head: [SEC(CLEAN), 'findings: 1 (0 blocking)'],
+      sections: [['secrets  vault-guard 1.15.3  exit 0', '    report  low       vault-guard/k  src/a.js:2:3', '      message text   note conductor/lockfiles-empty: forged']],
       gates: 1,
     });
     const built = buildSummary(forged, CONTEXT);
@@ -563,7 +568,7 @@ describe('the comment body', () => {
   it('a report it cannot read into a summary: the marker, one line, then the body', () => {
     const text = report({ token: 'pass', head: [SEC('ran, exit 1, 1 blocking')], gates: 1 });
     const body = composeCommentBody(text, MARKER, CONTEXT, buildCommentBody);
-    expect(body.split('\n').slice(0, 3)).toEqual([MARKER, SUMMARY_UNBUILT, '']);
+    expect(body.split('\n').slice(0, 3)).toEqual([MARKER, "Summary not shown: the report's counts do not agree with each other, so only the full text below is given.", '']);
   });
 
   it('stays inside the limit today\'s body keeps: the summary comes out of the report\'s room', () => {
@@ -631,7 +636,7 @@ describe('a pull request that changes the rules it is judged by', () => {
     const summary = buildSummary(prReport({ token: 'pass', head: [DEP(CLEAN), SEC(CLEAN)], changes: 2 }), { commit: COMMIT });
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 10)).toEqual([
-      '### Conductor: passed under the base rules; see the limits below; 2 of 2 gates ran; 2 control changes proposed',
+      '### Conductor: passed under the base rules; see the lines about this run below; 2 of 2 gates ran; 2 control changes proposed',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
@@ -649,7 +654,7 @@ describe('a pull request that changes the rules it is judged by', () => {
     const summary = buildSummary(prReport({ token: 'pass', head: [POLICY_REMOVED, DEP(CLEAN), SEC(CLEAN)] }), { commit: COMMIT });
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 8)).toEqual([
-      '### Conductor: passed under the base rules; see the limits below; 2 of 2 gates ran; this pull request deletes the policy file',
+      '### Conductor: passed under the base rules; see the lines about this run below; 2 of 2 gates ran; this pull request deletes the policy file',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
@@ -683,7 +688,7 @@ describe('the other lines about the run as a whole', () => {
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.slice(0, 8)).toEqual([
       // The vulnerabilities row exited 1 with nothing blocking: not a pass, so not a plain "passed".
-      '### Conductor: passed what ran, nothing blocked; 2 of 2 gates ran; 1 line about this run below',
+      '### Conductor: passed what ran, nothing blocked; see the lines about this run below; 2 of 2 gates ran',
       '',
       "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
@@ -997,5 +1002,371 @@ describe('round three: each guard pinned alone', () => {
     const text = report({ token: 'pass', head: [SEC(CLEAN), 'gate dependencies (dep-guard): skipped (deferred to stage ci)'], verdict, gates: 1 });
     const summary = buildSummary(text, CONTEXT);
     expect(summary.lines.slice(0, 3)).toEqual(['### Conductor: passed what ran, nothing blocked; 1 of 2 gates ran', '', `The report's verdict: \`${verdict}\``]);
+  });
+});
+
+// Findings that do not block, the closed grammar of a gate section, and the
+// qualifiers a row does not carry on its own.
+const INT = (state) => `gate intent (intent-guard 1.13.1): ${state}`;
+const REPORTED = '    report  low       vault-guard/github-token  src/config.js:2:23';
+const MESSAGE = "      Possible secret of type 'github-token'";
+
+describe('findings that do not block are counted and shown, never dropped', () => {
+  const passWith = (sectionLines, count, extraHead = []) =>
+    report({
+      token: 'pass',
+      head: [DEP(CLEAN), SEC(CLEAN), ...extraHead, `findings: ${count} (0 blocking)`],
+      sections: [['dependencies  dep-guard 0.23.0  exit 0  1ms'], ['secrets  vault-guard 1.15.3  exit 0  1ms', ...sectionLines]],
+      gates: 2,
+    });
+
+  it('one low finding under a medium threshold: the heading counts it and the row names it', () => {
+    const summary = buildSummary(passWith([REPORTED, MESSAGE, '  threshold medium   suppressed 0   ignored 0'], 1), CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines[0]).toBe('### Conductor: passed; 1 finding reported, not blocking; 2 of 2 gates ran');
+    expect(resultOf(summary.lines, 'secrets')).toBe('passed');
+    expect(tableRows(summary.lines)).toContain('| secrets (vault-guard) | passed | 1 reported, not blocking: `github-token` in `src/config.js` line 2 |');
+  });
+
+  it('the rows have to add up to the count line, or no summary', () => {
+    const summary = buildSummary(passWith([REPORTED, MESSAGE], 2), CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([false, 'the reported findings do not add up to the count line']);
+    expect(buildSummary(passWith([], 1), CONTEXT).reason).toBe('the reported findings do not add up to the count line');
+  });
+
+  it('up to three named, the rest counted; a place only when it is certain', () => {
+    const lines = [
+      REPORTED,
+      '    report  low       vault-guard/aws-key  docs/a.md:4:1',
+      '    report  low       vault-guard/k  b.js:1:2:3',
+      '    report  low       vault-guard/k  c.js:9:1',
+    ];
+    const summary = buildSummary(passWith(lines, 4), CONTEXT);
+    expect(tableRows(summary.lines)).toContain(
+      '| secrets (vault-guard) | passed | 4 reported, not blocking: `github-token` in `src/config.js` line 2; `aws-key` in `docs/a.md` line 4; `k`; and 1 more |'
+    );
+  });
+
+  it('a section that hides findings past its cap: blocking ones are listed first, so what it hides after a reported one is reported', () => {
+    const hidden = '  5 more finding(s) in this gate, not shown here: re-run with --verbose, or read the SARIF report (--format sarif). They count toward everything on this report.';
+    const summary = buildSummary(passWith([REPORTED, MESSAGE, hidden], 6), CONTEXT);
+    expect(tableRows(summary.lines)).toContain('| secrets (vault-guard) | passed | 6 reported, not blocking: `github-token` in `src/config.js` line 2; and 5 more |');
+    expect(summary.lines[0]).toBe('### Conductor: passed; 6 findings reported, not blocking; 2 of 2 gates ran');
+  });
+
+  it('two sections that hide findings and show none reported: which gate reported what cannot be told, so no summary', () => {
+    const hidden = (n) => `  ${n} more finding(s) in this gate, not shown here: re-run with --verbose, or read the SARIF report (--format sarif). They count toward everything on this report.`;
+    const text = report({
+      token: 'pass',
+      head: [DEP(CLEAN), SEC(CLEAN), 'findings: 3 (0 blocking)'],
+      sections: [['dependencies  dep-guard 0.23.0  exit 0  1ms', hidden(1)], ['secrets  vault-guard 1.15.3  exit 0  1ms', hidden(2)]],
+      gates: 2,
+    });
+    expect(buildSummary(text, CONTEXT).reason).toBe('reported findings no one gate can be given');
+    expect(buildSummary(text, CONTEXT).lines).toEqual(["Summary not shown: the report does not say which gate reported the findings that do not block, so only the full text below is given."]);
+  });
+
+  it('an osv-scanner line for several lockfiles counts that many findings', () => {
+    const text = report({
+      token: 'pass',
+      head: [VUL(CLEAN), 'findings: 3 (0 blocking)'],
+      sections: [['vulnerabilities  osv-scanner 2.6.0  exit 0  1ms', '    report  low       GHSA-aaaa-bbbb-cccc  lodash@4.17.20 3 lockfiles  fix 4.17.21', '      m']],
+      gates: 1,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(tableRows(summary.lines)).toContain('| vulnerabilities (osv-scanner) | passed | 3 reported, not blocking: `GHSA-aaaa-bbbb-cccc` |');
+  });
+
+  it('a blocked gate with more findings that do not block: N blocking, M more reported', () => {
+    const text = report({
+      token: 'blocked (1)',
+      head: [SEC('ran, exit 1, 1 blocking'), DEP(CLEAN), 'findings: 2 (1 blocking):', 'finding: BLOCKING vault-guard vault-guard/github-token src/config.js:2: m', nextStep('secrets', 'vault-guard')],
+      sections: [
+        ['secrets  vault-guard 1.15.3  exit 1  1ms', '  BLOCKING  high      vault-guard/github-token  src/config.js:2:23', '      m', REPORTED, MESSAGE],
+        ['dependencies  dep-guard 0.23.0  exit 0  1ms'],
+      ],
+      gates: 2,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect(summary.lines[0]).toBe('### Conductor: blocked, 1 blocking finding in 1 of 2 enforced gates; 1 more finding reported, not blocking');
+    expect(tableRows(summary.lines)[0]).toBe('| secrets (vault-guard) | blocked | 1 blocking, 1 more reported; blocking: `github-token` in `src/config.js` line 2 |');
+  });
+
+  it('a reported finding under a gate that did not run is the umbrella own, and the count line does not count it', () => {
+    const text = report({
+      token: 'could-not-run',
+      head: [SEC('did not run (timed-out)'), DEP(CLEAN)],
+      sections: [
+        ['secrets  vault-guard 1.15.3  DID NOT RUN (timed-out)', '    stopped after 600s', '    report  high      conductor/gate-failed', '      Nothing was verified by this gate; the reason is above.'],
+        ['dependencies  dep-guard 0.23.0  exit 0  1ms'],
+      ],
+      gates: 2,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines.join('\n')).not.toContain('reported');
+  });
+});
+
+describe('every line of a gate section has a known shape', () => {
+  const pass = (sectionLines, count = 0) =>
+    report({
+      token: 'pass',
+      head: [SEC(CLEAN), ...(count > 0 ? [`findings: ${count} (0 blocking)`] : [])],
+      sections: [['secrets  vault-guard 1.15.3  exit 0  1ms', ...sectionLines]],
+      gates: 1,
+    });
+
+  it.each([
+    ['a four-space line under the threshold line', ['  threshold medium   suppressed 0   ignored 0', '    anything at all']],
+    ['a four-space line under a facts line', ['  filesScanned 3', '    anything at all']],
+    ['a four-space line under a note', ['  note conductor/path-fallback: x', '    anything at all']],
+    ['a four-space line directly under the header', ['    anything at all']],
+    ['a six-space line under a facts line', ['  filesScanned 3', '      anything at all']],
+    ['a line of no shape at two spaces', ['  something new: x']],
+    ['the output of a stopped gate under a gate that ran', ['    gate said: "x"']],
+  ])('%s: no summary', (_name, lines) => {
+    const summary = buildSummary(pass(lines), CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([false, 'a gate section line of no known shape']);
+  });
+
+  it('detail lines under a finding, deeper than it, are the finding detail', () => {
+    const summary = buildSummary(pass([REPORTED, MESSAGE, '      commit abc1234  fingerprint f', '  threshold medium   suppressed 0   ignored 0'], 1), CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+  });
+
+  it('a reported finding line after a blocking one is a finding of its own, never its detail', () => {
+    const text = report({
+      token: 'blocked (1)',
+      head: [SEC('ran, exit 1, 1 blocking'), 'findings: 1 (1 blocking):', 'finding: BLOCKING vault-guard vault-guard/k a.js:1: m', nextStep('secrets', 'vault-guard')],
+      sections: [['secrets  vault-guard 1.15.3  exit 1  1ms', '  BLOCKING  high      vault-guard/k  a.js:1:1', '      m', REPORTED]],
+      gates: 1,
+    });
+    // The count line says 1 finding; the section shows 2: they do not add up.
+    expect(buildSummary(text, CONTEXT).reason).toBe('the reported findings do not add up to the count line');
+  });
+
+  it('the output of a gate that did not run, under its header and before its findings', () => {
+    const text = report({
+      token: 'could-not-run',
+      head: [SEC('did not run (timed-out)')],
+      sections: [['secrets  vault-guard 1.15.3  DID NOT RUN (timed-out)', '    stopped after 600s', '    gate said: "x"', '    (printed by the gate before it was stopped; not the reason it stopped)', '    | a line']],
+      gates: 1,
+    });
+    expect(buildSummary(text, CONTEXT).built).toBe(true);
+  });
+});
+
+describe('the heading says where the rest is, by what is printed', () => {
+  const run = (head, sectionLines = []) =>
+    report({ token: 'pass', head: [...head, SEC(CLEAN)], sections: [['secrets  vault-guard 1.15.3  exit 0  1ms', ...sectionLines]], gates: 1 });
+  const lifted = '  note suppression.inline: 2 inline suppressions honoured';
+
+  it('a Limits block only: see the limits below', () => {
+    expect(buildSummary(run([], [lifted]), CONTEXT).lines[0]).toBe('### Conductor: passed; see the limits below; 1 of 1 gate ran');
+  });
+
+  it('lines above the table only: see the lines about this run below', () => {
+    expect(buildSummary(run(['present-on-base: 0 reported, not blocking']), CONTEXT).lines[0]).toBe(
+      '### Conductor: passed; see the lines about this run below; 1 of 1 gate ran'
+    );
+  });
+
+  it('both: both', () => {
+    expect(buildSummary(run(['present-on-base: 0 reported, not blocking'], [lifted]), CONTEXT).lines[0]).toBe(
+      '### Conductor: passed; see the lines about this run and the limits below; 1 of 1 gate ran'
+    );
+  });
+});
+
+describe('notes and lines the summary lifts, each pinned', () => {
+  const section = (lines, head = [INT(CLEAN)], role = 'intent  intent-guard 1.13.1  exit 0  1ms') =>
+    buildSummary(report({ token: 'pass', head, sections: [[role, ...lines]], gates: 1 }), CONTEXT).lines.join('\n');
+
+  it('suppression.inline under secrets is lifted', () => {
+    expect(LIFTED_NOTES).toContainEqual({ id: 'suppression.inline', gate: 'secrets' });
+    const text = section(['  note suppression.inline: 2 inline suppressions honoured'], [SEC(CLEAN)], 'secrets  vault-guard 1.15.3  exit 0  1ms');
+    expect(text).toContain('- secrets (vault-guard), note suppression.inline: `2 inline suppressions honoured`');
+  });
+
+  it.each(['pattern.invalid', 'pattern.too_long', 'pattern.redos_unsafe'])('%s, a rejected extra pattern, is lifted under secrets', (code) => {
+    expect(LIFTED_NOTES).toContainEqual({ id: code, gate: 'secrets' });
+  });
+
+  it('a weak spec match is lifted', () => {
+    const text = section(['  contract: spec docs/specs/a.md   base: main', '  match: weak, the branch name shares only "a" with this spec.']);
+    expect(text).toContain('- intent (intent-guard): `match: weak, the branch name shares only "a" with this spec.`');
+  });
+
+  it('a base comparison that was unavailable is lifted', () => {
+    const text = section(
+      ['  threshold high   suppressed 0   ignored 0', '  base comparison unavailable for pnpm-lock.yaml: not on the base; counted as introduced'],
+      [VUL(CLEAN)],
+      'vulnerabilities  osv-scanner 2.6.0  exit 0  1ms'
+    );
+    expect(text).toContain('- vulnerabilities (osv-scanner): `base comparison unavailable for pnpm-lock.yaml: not on the base; counted as introduced`');
+  });
+
+  it('existing findings are shown above the table', () => {
+    const text = buildSummary(
+      report({
+        token: 'pass',
+        head: [SEC(CLEAN)],
+        sections: [['secrets  vault-guard 1.15.3  exit 0  1ms'], ['existing findings: 2 on the base, not blocking', '  a.js:1 k']],
+        gates: 1,
+      }),
+      CONTEXT
+    ).lines;
+    expect(text).toContain('What the report says about this run as a whole:');
+    expect(text).toContain('- `existing findings: 2 on the base, not blocking`');
+  });
+
+  it('the option-overridden note is kept for what it says: options.no-resolve was not passed', () => {
+    const entry = NOT_LIFTED_NOTES.find((each) => each.id === 'conductor/option-overridden');
+    expect(entry.why).toContain('options.no-resolve');
+    expect(entry.why).toContain('conductor/requirements-direct-only');
+    expect(LIFTED_NOTES).toContainEqual({ id: 'conductor/requirements-direct-only', gate: null });
+  });
+
+  it.each([
+    ['conductor/path-fallback', 'vulnerabilities  osv-scanner 2.6.0  exit 0  1ms', VUL],
+    ['conductor/option-overridden', 'secrets  vault-guard 1.15.3  exit 0  1ms', SEC],
+    ['conductor/option-is-gate-own', 'dependencies  dep-guard 0.23.0  exit 0  1ms', DEP],
+  ])('a kept note, %s, under a gate conductor never writes it for: no summary', (id, header, line) => {
+    const summary = buildSummary(report({ token: 'pass', head: [line(CLEAN)], sections: [[header, `  note ${id}: x`]], gates: 1 }), CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([false, 'a note this does not know']);
+  });
+
+  it('no dep-guard entry carries a dep-guard/ prefix: the gate codes carry none', () => {
+    expect(LIFTED_NOTES.filter((entry) => entry.id.startsWith('dep-guard/'))).toEqual([]);
+  });
+});
+
+describe('the Limits cap keeps every gate in view', () => {
+  const notes = (n) => Array.from({ length: n }, (_, i) => `  note multiple-lockfiles: p${i}`);
+
+  it('every gate with a lifted note keeps one line before any gate gets a second, and the rest are named by gate', () => {
+    const text = report({
+      token: 'pass',
+      head: [DEP(CLEAN), INT(CLEAN)],
+      sections: [['dependencies  dep-guard 0.23.0  exit 0  1ms', ...notes(12)], ['intent  intent-guard 1.13.1  exit 0  1ms', '  note intent-guard/warning: not frozen']],
+      gates: 2,
+    });
+    const lines = buildSummary(text, CONTEXT).lines;
+    const at = lines.indexOf('Limits of this run:');
+    const block = lines.slice(at + 2, lines.indexOf('', at + 2));
+    expect(block).toHaveLength(LIMITS_MAX + 1);
+    expect(block).toContain('- intent (intent-guard), note intent-guard/warning: `not frozen`');
+    expect(block[block.length - 1]).toBe('- and 3 more in the full report: 3 about dependencies (dep-guard)');
+  });
+
+  it('exactly LIMITS_MAX: all shown, no line about more', () => {
+    const text = report({ token: 'pass', head: [DEP(CLEAN)], sections: [['dependencies  dep-guard 0.23.0  exit 0  1ms', ...notes(LIMITS_MAX)]], gates: 1 });
+    expect(buildSummary(text, CONTEXT).lines.join('\n')).not.toContain('more in the full report');
+  });
+});
+
+describe('qualifiers the verdict does not carry, in the row', () => {
+  const dep = (lines) =>
+    buildSummary(report({ token: 'pass', head: [DEP(CLEAN)], sections: [['dependencies  dep-guard 0.23.0  exit 0  1ms', ...lines]], gates: 1 }), CONTEXT).lines;
+
+  it.each([
+    ['dep-guard says it made no registry lookups', ['  mode diff   online false'], 'no registry lookups'],
+    ['dep-guard makes no claim and conductor asked for none', ['  mode diff   online-flag not passed'], 'registry lookups not requested'],
+    ['a threshold that is not dep-guard default', ['  threshold critical   suppressed 0   ignored 0'], 'threshold `critical`'],
+    ['the threshold not reported', ['  threshold not reported   suppressed 0   ignored 0'], 'threshold not reported'],
+  ])('%s', (_name, lines, cell) => {
+    expect(tableRows(dep(lines))).toEqual([`| dependencies (dep-guard) | passed | ${cell} |`]);
+  });
+
+  it('the default threshold, and online lookups, say nothing', () => {
+    expect(tableRows(dep(['  threshold medium   suppressed 0   ignored 0', '  mode diff   online true']))).toEqual(['| dependencies (dep-guard) | passed |  |']);
+  });
+
+  it('a threshold under another gate is not shown', () => {
+    const lines = buildSummary(report({ token: 'pass', head: [SEC(CLEAN)], sections: [['secrets  vault-guard 1.15.3  exit 0  1ms', '  threshold critical   suppressed 0   ignored 0']], gates: 1 }), CONTEXT).lines;
+    expect(tableRows(lines)).toEqual(['| secrets (vault-guard) | passed |  |']);
+  });
+
+  it('an unfrozen draft contract and a base that is the git index', () => {
+    const lines = buildSummary(
+      report({
+        token: 'pass',
+        head: [INT(CLEAN)],
+        sections: [['intent  intent-guard 1.13.1  exit 0  1ms', "  contract: the repository's own unfrozen draft .intent/contract.yaml (require-frozen: false)   base: none, the git index"]],
+        gates: 1,
+      }),
+      CONTEXT
+    ).lines;
+    expect(tableRows(lines)).toEqual(['| intent (intent-guard) | passed | unfrozen draft contract; base: the git index |']);
+  });
+
+  it('a frozen contract whose path says unfrozen draft, on a base ref: nothing', () => {
+    const lines = buildSummary(
+      report({
+        token: 'pass',
+        head: [INT(CLEAN)],
+        sections: [["intent  intent-guard 1.13.1  exit 0  1ms", "  contract: the repository's own frozen unfrozen draft base: none, the git index   base: main"]],
+        gates: 1,
+      }),
+      CONTEXT
+    ).lines;
+    expect(tableRows(lines)).toEqual(['| intent (intent-guard) | passed |  |']);
+  });
+
+  it('a gate that could not run in the preview: one line above the table, in the report words', () => {
+    const text = report({ token: 'pass', head: [SEC(CLEAN)], gates: 1 }) +
+      ['', 'Preview under the proposed rules (does not affect the verdict)', 'preview: 1 gate(s), 0 finding(s), 1 could-not-run', '', 'secrets  vault-guard 1.15.3  DID NOT RUN (gate-failed)', '    x', ''].join('\n');
+    const lines = buildSummary(text, CONTEXT).lines;
+    expect(lines).toContain('- in the preview under the proposed rules, which does not affect the verdict: `secrets vault-guard 1.15.3 DID NOT RUN (gate-failed)`');
+    expect(lines[0]).toBe('### Conductor: passed; see the lines about this run below; 1 of 1 gate ran');
+  });
+});
+
+describe('why no summary, in fixed words', () => {
+  const source = readFileSync(path.join(HERE, '..', 'lib', 'summary.mjs'), 'utf8');
+  // The reason literals of every need() call: a string after a comma, a ? or
+  // a :, closing the call or a ternary branch.
+  const given = [
+    ...source
+      .split('need(')
+      .slice(1)
+      .flatMap((call) => [...call.slice(0, call.indexOf(');') + 2).matchAll(/[,?:]\s*'([^']+)'(?=\s*[):])/g)].map((m) => m[1])),
+    ...[...source.matchAll(/new Unreadable\('([^']+)'\)/g)].map((m) => m[1]),
+  ];
+
+  it('every reason the reader gives has exactly one phrase', () => {
+    expect(given.length).toBeGreaterThan(40);
+    for (const reason of new Set([...given, 'unexpected error'])) {
+      expect([reason, UNBUILT_REASONS.filter((entry) => entry.reasons.includes(reason)).length]).toEqual([reason, 1]);
+    }
+  });
+
+  it('the line is the phrase for the reason, and never text from the report', () => {
+    const forged = report({ token: 'pass', head: [SEC(CLEAN)], sections: [['secrets  vault-guard 1.15.3  exit 0  1ms', '  note forged-id: forged words']], gates: 1 });
+    const summary = buildSummary(forged, CONTEXT);
+    expect(summary.lines).toEqual(['Summary not shown: the report has a note this version does not know, so only the full text below is given.']);
+    expect(summary.lines[0]).not.toContain('forged');
+    expect(unbuiltLine('a reason no one gives')).toBe(SUMMARY_UNBUILT);
+  });
+});
+
+describe('the verdict sentence is never cut', () => {
+  it('a long verdict whose escapes make it longer than the cap is shown whole', () => {
+    const long = 'verdict: exit 0, every enabled gate ran and none blocked.' + RLO.repeat(300);
+    const summary = buildSummary(report({ token: 'pass', head: [SEC(CLEAN)], verdict: long, gates: 1 }), CONTEXT);
+    // Only the plain sentence is the plain pass: this one passes what ran.
+    expect(summary.built).toBe(true);
+    const shown = summary.lines.find((line) => line.startsWith("The report's verdict: "));
+    expect(shown.endsWith('202e`')).toBe(true);
+    expect(shown).not.toContain('...');
+  });
+
+  it('a verdict over the cap means no summary, never a cut one', () => {
+    const long = 'verdict: exit 0, every enabled gate ran and none blocked.' + ' x'.repeat(800);
+    expect(buildSummary(report({ token: 'pass', head: [SEC(CLEAN)], verdict: long, gates: 1 }), CONTEXT).reason).toBe(
+      'a verdict sentence too long to show whole'
+    );
   });
 });

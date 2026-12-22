@@ -7639,22 +7639,30 @@ are not enforced, were skipped or disabled, or ran with a non-zero exit and
 0 blocking (shown in their own words). A report with no head block (the
 Action's own note that conductor could not run) gets nothing above today's
 text. A report with no gate line, no count line under the head block or no
-verdict sentence gets the one line SUMMARY_UNBUILT and today's text
-unchanged, except a report whose trust base was refused, which has no count
+verdict sentence gets one line saying no summary is shown, and why, in a
+phrase from a closed set keyed by the reason
+(scripts/lib/summary.mjs#UNBUILT_REASONS, never text from the report), and
+today's text unchanged, except a report whose trust base was refused, which has no count
 line and no gate section. Pinned by scripts/tests/summary.test.mjs
 (describe block "the cases a wrong passed would hide in"), "an advisory
 run: would block, not passed, and the next steps are there", "nothing
 scanned: checked nothing, and the note is under Limits in its own words"
 and "a missing gate: missing, listed above the gates that passed" in the
-same file.
+same file, and the reason by "every reason the reader gives has exactly one phrase"
+and "the line is the phrase for the reason, and never text from the report".
 
 THE VERDICT SENTENCE IS SHOWN IN ITS OWN WORDS, AND THE HEADING SAYS NO MORE
-THAN IT. The report's verdict sentence is printed whole, through inert,
+THAN IT. The report's verdict sentence is printed whole, never cut, through
+inert (a sentence over VERDICT_MAX characters means no summary),
 directly under the heading, and its exit status has to be the one the token
 stands beside. "passed, nothing blocked" is printed only when the sentence
 is the renderer's plain one ("every enabled gate ran and none blocked."),
-every row passed and nothing is listed under Limits or shown above the
-table; with something there it is "passed; see the limits below". Any other
+every row passed, no finding was reported, and nothing is listed under
+Limits or shown above the table. Otherwise the heading says where to look,
+by what is printed: "see the limits below" when there is a Limits block,
+"see the lines about this run below" when there are lines above the table,
+and both when there are both. "nothing blocked" never stands alone beside
+findings that were reported and do not block (see below). Any other
 pass, a qualified sentence or a gate that was skipped,
 disabled, deferred, left out or not enforced, is "passed what ran" with the
 count of the gates that ran. The blocked heading's "N blocking findings in
@@ -7663,6 +7671,11 @@ could-not-run heading names the gates the sentence names; when the rows do
 not agree with the sentence, or the sentence is of no known shape, there is
 no summary. A run where every gate was deferred is headed nothing checked.
 Pinned by scripts/tests/summary.test.mjs ("a qualified pass sentence: passed what ran, with the sentence under the heading",
+"a Limits block only: see the limits below",
+"lines above the table only: see the lines about this run below",
+"both: both",
+"a long verdict whose escapes make it longer than the cap is shown whole",
+"a verdict over the cap means no summary, never a cut one",
 "a blocked heading the verdict sentence does not back (%s): no summary" and
 "a could-not-run heading names the gates the verdict sentence names, or no summary"),
 and on renderText's output by tests/summary-render.test.ts
@@ -7693,14 +7706,58 @@ ONE MEANS NO SUMMARY. From the count line to the verdict sentence the
 report is read as blocks one blank line apart (scripts/lib/summary.mjs#buildSummary):
 a gate section under its header, the lines about gates that did not run,
 the pull-request-mode block, the severity note and the existing findings.
-Each line of a gate section is a finding, a message or detail line, the
+Each line of a gate section is one shape of a closed list enumerated from
+src/output-text.ts#gateSection (scripts/lib/summary.mjs#SECTION_SHAPES,
+with no catch-all entry): a blocking finding line, a reported (non-blocking)
+finding line, a note line, the facts line (by a closed list of keys), the
 threshold line (whose suppressed and ignored counts above 0 are shown in
-the gate's row), the facts line (by a closed list of keys), a note, or one
-of a closed list of other shapes; a line in a block of no known shape, a
-facts key outside the list, a section for a gate the head block does not
-show, or a gate that ran with no section, means no summary.
-Pinned by scripts/tests/summary.test.mjs ("%s in a gate section: no summary" and
+the gate's row), one of the other fixed lines the renderer prints (not
+covered, contract, weak match, the intent note, chosen by, the count of
+findings not shown, the clearing steps, the base comparison, no contract,
+not enforced), or, in the section of a gate that did not run and before
+its findings, that gate's own output. A line of none of those shapes is
+read only as a DETAIL LINE: it has to follow a finding line or the
+clearing steps, directly or under other detail lines of it, and be
+indented deeper than that line. Anything else (a four-space line under the
+threshold line, a facts line or a note), a line in a block of no known
+shape, a facts key outside the list, a section for a gate the head block
+does not show, or a gate that ran with no section, means no summary.
+Pinned by scripts/tests/summary.test.mjs ("%s in a gate section: no summary",
+"%s: no summary" in the describe block "every line of a gate section has a known shape",
+"a reported finding line after a blocking one is a finding of its own, never its detail" and
 "a block of no known shape between the sections and the verdict: no summary").
+
+FINDINGS THAT DO NOT BLOCK ARE COUNTED AND SHOWN. The count line's total
+less its blocking count is the number of findings reported that do not
+block, and the gate sections' reported finding lines have to add up to it,
+or there is no summary: a section that rolls findings up past its cap
+lists blocking findings first, so what it hides after a reported one is
+reported, and one section that hides findings with none reported shown
+holds what the count line leaves; with two such sections the count line
+has to leave nothing. An osv-scanner line for several lockfiles counts that
+many findings; a reported line under a gate that did not run is the
+umbrella's own and is not counted, as the count line does not count it. A
+pass with reported findings is headed "passed; N findings reported, not
+blocking", any other heading adds "N more findings reported, not blocking"
+(or "N findings" where it counts no blocking findings), a passed row says
+"N reported, not blocking" with up to three named under the same rules as
+blocking findings, and a blocked row says "N blocking, M more reported".
+Pinned by scripts/tests/summary.test.mjs (the describe block
+"findings that do not block are counted and shown, never dropped"), and on
+renderText's output by tests/summary-render.test.ts
+("one low finding under a medium threshold, five gates otherwise clean: counted in the heading, named in its row",
+"a blocked gate with one more that does not block: N blocking, M more reported" and
+"past the cap without --verbose: the hidden ones counted, and the rows add up to the count line").
+
+WHAT A ROW DOES NOT CARRY ON ITS OWN, IT SAYS IN FIXED WORDS. The
+dependencies row says "no registry lookups" when dep-guard says it made
+none, "registry lookups not requested" when dep-guard makes no claim and
+conductor asked for none, and its threshold when it is not dep-guard's
+default (medium); the intent row says "unfrozen draft contract" and "base:
+the git index" when the contract line says so. A gate that could not run
+in the preview under the proposed rules gets one line above the table, its
+section header in the report's words. Pinned by
+scripts/tests/summary.test.mjs (the describe block "qualifiers the verdict does not carry, in the row").
 
 NOTES ARE TWO CLOSED LISTS, AND A NOTE IN NEITHER MEANS NO SUMMARY. Every
 note line of a gate section (`  note ID: ` or `  ! ID: `, any id, dots and
@@ -7714,8 +7771,24 @@ The skipped-by-deadline and placeholderSkips facts above 0, the weak-match
 line, the intent note line and an unavailable base comparison are listed
 under Limits too, and the base moving past the merge ref and node_modules
 not consulted are shown above the table. Notes are read only between the
-count line and the verdict sentence, never from the preview block.
-Pinned by scripts/tests/summary.test.mjs ("names every id once, in one of the two lists, each kept note with its reason",
+count line and the verdict sentence, never from the preview block. Over
+LIMITS_MAX lines, every source (the run as a whole, then each gate) keeps
+one line before any keeps a second, and the line about the rest says how
+many are left and whose they are. The lists are held to the gates this
+repository pins: scripts/tests/summary-codes.test.mjs reads the installed
+dep-guard (every code literal in its compiled sources) and vault-guard
+(its DiagnosticCode type), at the versions action.yml installs, and
+conductor's own diagnostics (src/rule-ids.ts#RULE_IDS), and fails when a
+code is in neither list or a list entry is no code the gate has.
+Pinned by scripts/tests/summary-codes.test.mjs ("every dep-guard code is in a list, under dependencies, and every dependencies entry is a dep-guard code",
+"every vault-guard code is in a list, under secrets, and every secrets entry is a vault-guard code" and
+"every diagnostic conductor writes is in a list, and every conductor entry is a rule id conductor has"),
+by scripts/tests/summary.test.mjs ("every gate with a lifted note keeps one line before any gate gets a second, and the rest are named by gate",
+"suppression.inline under secrets is lifted",
+"a weak spec match is lifted",
+"a base comparison that was unavailable is lifted",
+"existing findings are shown above the table",
+"names every id once, in one of the two lists, each kept note with its reason",
 "a gate id under another gate, or any id in neither list: no summary",
 "lifts only the closed list of notes, in their own words, and leaves every other note in the report",
 "lists the not-covered line, and never reads a note out of the preview block" and
@@ -7767,8 +7840,11 @@ under GNU coreutils timeout or gtimeout when the runner has one (a program
 named timeout that is not coreutils is not used), and otherwise under a
 watcher that kills the script and, when it is stopped, its own sleep. The
 script writes to a file under RUNNER_TEMP, read after the limit, so a child
-it leaves holding its output open cannot hold the step. Pinned by
-tests/action-summary.test.ts ("a summary script that hangs: stopped at its time limit, the one line written, the exit status conductor's",
+it leaves holding its output open cannot hold the step. The file is made
+by mktemp under RUNNER_TEMP, never at a fixed name, and removed on every
+path: the script succeeds, fails, or is stopped. Pinned by
+tests/action-summary.test.ts ("%s: the output file is made by mktemp under RUNNER_TEMP and removed",
+"a summary script that hangs: stopped at its time limit, the one line written, the exit status conductor's",
 "the fallback, with a timeout that is not coreutils on PATH: no sleep it started is alive once the step returns" and
 "%s: a child the script leaves holding its output open does not hold the step").
 
