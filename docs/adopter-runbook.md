@@ -26,111 +26,26 @@ Already running gitleaks, osv-scanner or vault-guard on their own? Keep
 them running and read
 [If you already run some of these](#if-you-already-run-some-of-these) first.
 
-A pre-commit hook that fails before it scans anything ends with one line
-starting `conductor: command not found, so this commit was NOT checked by any
-guardrail gate:` or `conductor: conductor itself could not start`, followed by
-the path it looked in and the fix. A hook written under `.git/hooks` by
-conductor 1.1.0 or later runs the node and conductor that ran
-`conductor init --hook`, so conductor starts whatever the PATH of an agent
-shell that loads no version manager. The gates must still be where it looks:
-in `node_modules/.bin`, on that shell's PATH, beside the recorded node (as
-npm's default global install and nvm put them), or, in a hook written by a
-release 1.2.0 or later, last in the directory of the conductor command that ran
-init. That directory is recorded only when conductor was started through a
-link in a bin directory of links (npm-style global installs: a custom npm
-prefix, Homebrew's node), only when it is outside every git working tree
-(this repository, a superproject, any other checkout; a home directory that
-is itself a git working tree records nothing), and only when nobody but root
-or, on macOS, an admin (who can already become root) can add a file to it
-or swap it: it and every directory above it are owned by you or root, it is
-never world-writable, a directory above it is world-writable only with the
-sticky bit (as `/tmp` is), and group write is accepted only on macOS for
-group wheel (gid 0) or admin (gid 80), and on Linux for your own private
-group. That covers Homebrew's bin directory
-as Homebrew documents its layout (owner you, group admin, group-writable);
-this is from that documentation, not tested on a real Homebrew prefix. It
-also covers an npm prefix made under umask 002 on Ubuntu, where the group is
-your private group: init counts a group as private only when `getent` shows
-it is your primary group, named as you, with no password hash shown and no
-member but you, that no other group has its gid, and that the only account
-with it as primary group is yours (your name and your uid); anything getent
-cannot show, or a getent that fails, leaves the directory unrecorded as
-before. A directory service (sssd, LDAP) with enumeration turned off, or one
-that returns only part of its accounts, can hide another account in that
-group, and this is checked once, at init. Any other group-writable directory
-is not recorded. When that is the only thing stopping it (everything on the
-way is owned by you or root, and the directory is outside every git working
-tree), `conductor init --hook` names the directory and the nearest entry
-that is writable, and says what to do: if you own the writable entries,
-remove group write (`chmod go-w <dir>`) and re-run `conductor init --hook`;
-if root owns one, it says so and gives only the other way out, putting the
-directory on the PATH of the shell that commits. A second run may name
-another entry above the first. When an entry on the way is owned by another
-user, or the directory is not recorded for another reason, init says
-nothing about it. pnpm and volta global installs are still not found, as seen
-on real installs on Linux (pnpm 9.15.9 and 10.28.0, volta 2.0.2): a pnpm
-shim starts node with the entry file itself as `argv[1]`, so there is no
-separate directory to record, and volta gives each package its own bin
-directory, so the one recorded holds only conductor and not the gates. An enforced gate in a directory that is not recorded and not on
-that shell's PATH is reported `binary-missing` and the commit is blocked
-with exit 2 (an unenforced one is reported and does not block); put that
-directory on the shell's PATH or make the gates devDependencies. These
-conditions are checked once, when `conductor init --hook` runs. A hook
-written by a release after 1.2.0 also checks, at every commit, each
-recorded path it is about to use (the node, the entry, the recorded install
-and the command directory): if any directory on the way is a symbolic
-link, is owned by someone other than you or root, or is writable by
-everyone without the sticky bit, that path is not used, the hook says so on
-stderr, and conductor and the gates are looked up on PATH instead. A
-recorded path that is not there when the check runs is not used in that
-commit either, even if it appears a moment later. If the hook can find no
-`find` or `id` (on PATH, in `/usr/bin` or in `/bin`), it says in one line
-that the recorded paths could not be checked, uses none of them, and looks
-conductor up on PATH, as when the check fails. A directory the hook puts on
-PATH (the node's own directory, the recorded install, the command
-directory) is refused when it is writable by everyone even with the sticky
-bit, since anyone could add a program named like a gate there; so a node
-sitting directly in a shared sticky directory such as `/tmp` is not used
-by a hook written by 1.2.2 or later, and is not recorded by init either;
-a hook written by 1.2.1 or earlier still uses it until `conductor init --hook` is
-re-run. That
-catches a recorded directory under `/tmp` that was removed and made again
-by another user. A hook written after 1.2.2 also refuses a recorded path
-that is group-writable by a group that admits other accounts (issue 269),
-with the same groups init admits: wheel or admin on macOS, your private
-group on Linux. A hook written by 1.2.2 or earlier still uses such a path
-until `conductor init --hook` is re-run. Init, since issue 255, applies
-the same owner and
-mode rule as for the command directory to the node, the conductor entry
-point and the checkout's `node_modules/.bin` before it records them. A
-node or an entry that fails it is not recorded at all, and init says
-which path, which directory above it and why (with `chmod go-w <dir>` when
-the directory is yours), then exits 0 with a hook that finds conductor on
-PATH. A `node_modules/.bin` that fails it is left out alone. A hook written
-by 1.2.0 or earlier gets the per-commit check only when `conductor init
---hook` is re-run, and a hook written by 1.2.1 or earlier gets the
-init-time rule the same way. If you commit as a different account
-from the one that owns the install (a second user, root, multi-user
-Homebrew), expect the hook to say a recorded path is not used, and put conductor and the gates on that
-shell's PATH. The same holds for a node under a world-writable tool
-directory, such as a hosted CI runner's tool cache (on GitHub's hosted
-runners `/opt` and `/opt/hostedtoolcache` are mode 0777 without the sticky
-bit): a hook that recorded that node prints `conductor: the node recorded
-at init, <path>, is not used: <directory> is a symbolic link, is owned by a
-user other than you or root, or is writable by everyone without the sticky
-bit (or at all, for a directory this hook puts on PATH), so this hook runs
-the conductor found on PATH instead` and does so,
-and when there is no conductor on PATH it blocks the commit with exit 1, on
-one last line naming that node. Release 1.2.2 and later do not record that node in the first place:
-`conductor init --hook` run by it says the node is under a directory
-writable by everyone, records no runtime, and the
-hook looks conductor up on PATH, with the same exit 1 when it is not there. Do not install conductor under a shared temporary directory
-such as `/tmp`. On Windows the directory is not expected to be recorded
-(not verified there). A hook
-written earlier, or one whose recorded
-node has since moved, needs `conductor init --hook` re-run from a shell where
-conductor runs. Or remove the hook with `conductor init --revert`; it is
-optional.
+**The two external tools.** The `secrets-history` and `vulnerabilities`
+gates run gitleaks and osv-scanner, which conductor does not download. On a
+machine or runner without them, an enabled gate is reported
+`conductor/gate-missing` and the run exits 2, whatever your code looks
+like. So before the first run, either install both (the install step in
+[step 2](#2-add-one-workflow-in-advisory-mode) is the pinned, checksummed
+way on a runner; on your own machine use your package manager or the same
+release downloads), or leave those two gates `enabled: false` until you
+have: `conductor init` writes them that way on a machine where it does not
+find the tools.
+
+**Your test fixtures.** A first run often blocks on the repository's own
+tests: an invented package name in a fixture manifest, a sample key in a
+test of redaction. Decide those once, in each gate's own file, as
+[step 6](#6-record-reviewed-findings-in-each-gates-own-file) describes.
+
+**The pre-commit hook is optional** and none of the steps below needs it.
+Where it looks for conductor and the gates, and what it prints when it
+cannot find them, is at the end of this page:
+[The pre-commit hook](#the-pre-commit-hook-where-it-finds-conductor-and-the-gates).
 
 ## 1. Write the policy file
 
@@ -543,6 +458,25 @@ the check is advisory.
 | secrets-history (gitleaks) | `.gitleaksignore` at the repository root | One fingerprint per line, in the form `commit:file:rule:line`. The report prints the fingerprint for each gitleaks finding with `--verbose`, and so does the pull request comment. Add one line per commit the finding lists, its own and each "also in". For rule tuning and path allowlists use `.gitleaks.toml`. |
 | vulnerabilities (osv-scanner) | `osv-scanner.toml` at the repository root | An `[[IgnoredVulns]]` entry with a reason and an `ignoreUntil` date. See the [osv-scanner configuration docs](https://google.github.io/osv-scanner/configuration/). Only the root file is read from the base on a pull request. |
 
+**Whole folders of fixtures.** To leave a folder out, not one finding at a
+time, each of the two npm gates has a path list in its own config file at
+the repository root:
+
+- dep-guard: `"ignorePaths": ["test/fixtures"]` in `.dep-guard.json`. This
+  is also the file a `manifest-parse` refusal means when it says "cover it
+  with ignorePaths": a manifest that is invalid on purpose stops the whole
+  dependencies gate until it is fixed or listed there. Some findings are
+  never cleared by a path; see dep-guard's
+  [configuration](https://github.com/vaultcompasshq/dep-guard/blob/main/docs/configuration.md).
+- vault-guard: `{ "ignore": { "paths": ["test/fixtures"] } }` in
+  `.vault-guard.json`. See the
+  [vault-guard README](https://github.com/vaultcompasshq/vault-guard).
+
+A path you leave out is a place nobody is looking, and a real manifest or a
+real key can sit under `test/` as easily as anywhere else. Keep the list
+narrow, name folders and not `**`, and review a change to it like any
+other control change.
+
 What each one costs, briefly:
 
 - **`.gitleaksignore`.** gitleaks drops an ignored finding without reporting
@@ -730,3 +664,113 @@ besides scan.
   redacted, and on a pull request an inline `gitleaks:allow` is not
   honoured. It hands osv-scanner each tracked lockfile by name and never a
   directory to walk. Anything else the old job scanned stays the old job's.
+
+## The pre-commit hook: where it finds conductor and the gates
+
+The hook is optional. Remove it with `conductor init --revert`.
+
+A pre-commit hook that fails before it scans anything ends with one line
+starting `conductor: command not found, so this commit was NOT checked by any
+guardrail gate:` or `conductor: conductor itself could not start`, followed by
+the path it looked in and the fix. A hook written under `.git/hooks` by
+conductor 1.1.0 or later runs the node and conductor that ran
+`conductor init --hook`, so conductor starts whatever the PATH of an agent
+shell that loads no version manager. The gates must still be where it looks:
+in `node_modules/.bin`, on that shell's PATH, beside the recorded node (as
+npm's default global install and nvm put them), or, in a hook written by a
+release 1.2.0 or later, last in the directory of the conductor command that ran
+init. That directory is recorded only when conductor was started through a
+link in a bin directory of links (npm-style global installs: a custom npm
+prefix, Homebrew's node), only when it is outside every git working tree
+(this repository, a superproject, any other checkout; a home directory that
+is itself a git working tree records nothing), and only when nobody but root
+or, on macOS, an admin (who can already become root) can add a file to it
+or swap it: it and every directory above it are owned by you or root, it is
+never world-writable, a directory above it is world-writable only with the
+sticky bit (as `/tmp` is), and group write is accepted only on macOS for
+group wheel (gid 0) or admin (gid 80), and on Linux for your own private
+group. That covers Homebrew's bin directory
+as Homebrew documents its layout (owner you, group admin, group-writable);
+this is from that documentation, not tested on a real Homebrew prefix. It
+also covers an npm prefix made under umask 002 on Ubuntu, where the group is
+your private group: init counts a group as private only when `getent` shows
+it is your primary group, named as you, with no password hash shown and no
+member but you, that no other group has its gid, and that the only account
+with it as primary group is yours (your name and your uid); anything getent
+cannot show, or a getent that fails, leaves the directory unrecorded as
+before. A directory service (sssd, LDAP) with enumeration turned off, or one
+that returns only part of its accounts, can hide another account in that
+group, and this is checked once, at init. Any other group-writable directory
+is not recorded. When that is the only thing stopping it (everything on the
+way is owned by you or root, and the directory is outside every git working
+tree), `conductor init --hook` names the directory and the nearest entry
+that is writable, and says what to do: if you own the writable entries,
+remove group write (`chmod go-w <dir>`) and re-run `conductor init --hook`;
+if root owns one, it says so and gives only the other way out, putting the
+directory on the PATH of the shell that commits. A second run may name
+another entry above the first. When an entry on the way is owned by another
+user, or the directory is not recorded for another reason, init says
+nothing about it. pnpm and volta global installs are still not found, as seen
+on real installs on Linux (pnpm 9.15.9 and 10.28.0, volta 2.0.2): a pnpm
+shim starts node with the entry file itself as `argv[1]`, so there is no
+separate directory to record, and volta gives each package its own bin
+directory, so the one recorded holds only conductor and not the gates. An enforced gate in a directory that is not recorded and not on
+that shell's PATH is reported `binary-missing` and the commit is blocked
+with exit 2 (an unenforced one is reported and does not block); put that
+directory on the shell's PATH or make the gates devDependencies. These
+conditions are checked once, when `conductor init --hook` runs. A hook
+written by a release after 1.2.0 also checks, at every commit, each
+recorded path it is about to use (the node, the entry, the recorded install
+and the command directory): if any directory on the way is a symbolic
+link, is owned by someone other than you or root, or is writable by
+everyone without the sticky bit, that path is not used, the hook says so on
+stderr, and conductor and the gates are looked up on PATH instead. A
+recorded path that is not there when the check runs is not used in that
+commit either, even if it appears a moment later. If the hook can find no
+`find` or `id` (on PATH, in `/usr/bin` or in `/bin`), it says in one line
+that the recorded paths could not be checked, uses none of them, and looks
+conductor up on PATH, as when the check fails. A directory the hook puts on
+PATH (the node's own directory, the recorded install, the command
+directory) is refused when it is writable by everyone even with the sticky
+bit, since anyone could add a program named like a gate there; so a node
+sitting directly in a shared sticky directory such as `/tmp` is not used
+by a hook written by 1.2.2 or later, and is not recorded by init either;
+a hook written by 1.2.1 or earlier still uses it until `conductor init --hook` is
+re-run. That
+catches a recorded directory under `/tmp` that was removed and made again
+by another user. A hook written after 1.2.2 also refuses a recorded path
+that is group-writable by a group that admits other accounts (issue 269),
+with the same groups init admits: wheel or admin on macOS, your private
+group on Linux. A hook written by 1.2.2 or earlier still uses such a path
+until `conductor init --hook` is re-run. Init, since issue 255, applies
+the same owner and
+mode rule as for the command directory to the node, the conductor entry
+point and the checkout's `node_modules/.bin` before it records them. A
+node or an entry that fails it is not recorded at all, and init says
+which path, which directory above it and why (with `chmod go-w <dir>` when
+the directory is yours), then exits 0 with a hook that finds conductor on
+PATH. A `node_modules/.bin` that fails it is left out alone. A hook written
+by 1.2.0 or earlier gets the per-commit check only when `conductor init
+--hook` is re-run, and a hook written by 1.2.1 or earlier gets the
+init-time rule the same way. If you commit as a different account
+from the one that owns the install (a second user, root, multi-user
+Homebrew), expect the hook to say a recorded path is not used, and put conductor and the gates on that
+shell's PATH. The same holds for a node under a world-writable tool
+directory, such as a hosted CI runner's tool cache (on GitHub's hosted
+runners `/opt` and `/opt/hostedtoolcache` are mode 0777 without the sticky
+bit): a hook that recorded that node prints `conductor: the node recorded
+at init, <path>, is not used: <directory> is a symbolic link, is owned by a
+user other than you or root, or is writable by everyone without the sticky
+bit (or at all, for a directory this hook puts on PATH), so this hook runs
+the conductor found on PATH instead` and does so,
+and when there is no conductor on PATH it blocks the commit with exit 1, on
+one last line naming that node. Release 1.2.2 and later do not record that node in the first place:
+`conductor init --hook` run by it says the node is under a directory
+writable by everyone, records no runtime, and the
+hook looks conductor up on PATH, with the same exit 1 when it is not there. Do not install conductor under a shared temporary directory
+such as `/tmp`. On Windows the directory is not expected to be recorded
+(not verified there). A hook
+written earlier, or one whose recorded
+node has since moved, needs `conductor init --hook` re-run from a shell where
+conductor runs. Or remove the hook with `conductor init --revert`; it is
+optional.
