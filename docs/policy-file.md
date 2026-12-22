@@ -6,7 +6,10 @@ Every `conductor/` and `intent-guard/` id this page names is described in
 [Rule ids](rule-ids.md).
 
 `.guardrails.yaml`, at the repository root. `conductor init` writes one with
-every gate listed and only the ones it found switched on.
+every gate listed and only the ones it found switched on. The file below is
+an example of the keys, not what init writes: init sets no `fail-on`, so
+the dependencies gate blocks at its own default, medium, where this example
+raises it to high.
 
 ```yaml
 version: 1
