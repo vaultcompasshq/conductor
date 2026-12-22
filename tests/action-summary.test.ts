@@ -195,6 +195,54 @@ describe('action.yml: the summary at the top of the step summary', () => {
     expect(published.summary.startsWith('Summary not shown: the summary script did not run.\n\nconductor verdict: blocked (2)\n')).toBe(true);
   }, 90000);
 
+  describe('the time limit leaves nothing behind', () => {
+    /** Programs named timeout and gtimeout that are not GNU coreutils, as on Windows: the step must not use them. */
+    function notCoreutils(): string {
+      const dir = tempDir();
+      for (const name of ['timeout', 'gtimeout']) {
+        writeFileSync(path.join(dir, name), '#!/bin/sh\necho "ERROR: Invalid syntax. Default option is not allowed more than 1 time(s)."\nexit 1\n');
+        chmodSync(path.join(dir, name), 0o755);
+      }
+      return dir;
+    }
+    /** Processes running `sleep <seconds>` whose parent is init: what a watcher leaks once the step is gone. */
+    const orphans = (seconds: number): number =>
+      spawnSync('ps', ['-A', '-o', 'ppid=,command='], { encoding: 'utf8' })
+        .stdout.split('\n')
+        .filter((line) => new RegExp(`^\\s*1\\s+sleep ${seconds}$`).test(line)).length;
+    const shim = (body: string): string => {
+      const file = path.join(tempDir(), 'node');
+      writeFileSync(file, `#!/bin/sh\n${body}\n`);
+      chmodSync(file, 0o755);
+      return file;
+    };
+
+    it('the fallback, with a timeout that is not coreutils on PATH: no sleep it started is alive once the step returns', () => {
+      const before = orphans(30);
+      const fake = notCoreutils();
+      const published = gates(DEMO_8, { exit: 1, nodeBin: shim("printf 'fast summary\\n'"), env: { PATH: `${fake}${path.delimiter}${process.env.PATH ?? ''}` } });
+      expect(published.status).toBe(1);
+      expect(published.summary.startsWith('fast summary\n\nconductor verdict: blocked (2)\n')).toBe(true);
+      expect(orphans(30)).toBeLessThanOrEqual(before);
+    });
+
+    it.each([
+      ['the fallback', true],
+      ['timeout where the runner has it', false],
+    ])('%s: a child the script leaves holding its output open does not hold the step', (_name, fallback) => {
+      const env: Record<string, string> = fallback ? { PATH: `${notCoreutils()}${path.delimiter}${process.env.PATH ?? ''}` } : {};
+      const started = Date.now();
+      try {
+        const published = gates(DEMO_8, { exit: 1, nodeBin: shim("sleep 113 &\nprintf 'left a child\\n'\nexit 0"), env });
+        expect(Date.now() - started).toBeLessThan(25000);
+        expect(published.status).toBe(1);
+        expect(published.summary.startsWith('left a child\n\nconductor verdict: blocked (2)\n')).toBe(true);
+      } finally {
+        spawnSync('pkill', ['-f', '^sleep 113$']);
+      }
+    }, 60000);
+  });
+
   it('a report with no head block: nothing above the text the step always wrote', () => {
     const published = gates('Conductor did not produce a report on this run.\n', { exit: 2 });
     expect(published.summary.startsWith('conductor verdict: could-not-run\n')).toBe(true);

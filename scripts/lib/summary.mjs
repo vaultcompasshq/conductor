@@ -5,8 +5,13 @@
 //
 // IT NEVER SAYS MORE THAN THE REPORT. Everything here is read from the
 // report's head block (readHead, scripts/lib/pr-comment.mjs), whose lines
-// are closed shapes, and from the note lines of the gate sections under it,
-// by a closed list of note ids. The result word of a gate comes from its own
+// are closed shapes, and from every line under it down to the verdict
+// sentence, read by a closed grammar (readBody): each line is shown, known
+// not to narrow the verdict, or the report is one this does not understand.
+// IT NEVER ASSERTS AN ABSENCE: nothing here says there are no limits, no
+// notes or nothing else to know; with nothing to lift there is no Limits
+// block, and the summary always ends with a sentence that defers to the
+// report. The result word of a gate comes from its own
 // per-gate line by a total mapping; when any part does not fit (a count that
 // does not add up, a finding that names a gate with nothing blocking, a
 // next-step line for a gate the table does not show as blocked) the whole
@@ -54,25 +59,159 @@ const PRODUCT_OF = {
 };
 
 /**
- * THE NOTES THAT NARROW A VERDICT, by id: the closed list lifted out of the
- * gate sections into "Limits of this run". Each one says that a gate's
- * answer covers less than its line suggests. Any other note stays in the
- * full report only. `gate`: the only role whose section the id is read in,
- * or null for any gate (the conductor/ ids, which only conductor writes).
+ * THE NOTES OF A GATE SECTION ARE TWO CLOSED LISTS. Every note line the
+ * renderer prints in a gate section (`  note ID: ` for a gate's own note,
+ * `  ! ID: ` for conductor's) has its id in exactly one of them, or the
+ * report is one this does not understand and no summary is shown. The ids
+ * are enumerated from src/output-text.ts and from the gates' own diagnostic
+ * codes (the conductor/ ids conductor writes; dep-guard's, vault-guard's and
+ * intent-guard's codes, which conductor carries through unchanged).
+ *
+ * LIFTED_NOTES: each says the gate's answer covers less than its line
+ * suggests, and is listed under "Limits of this run" in its own words.
+ * `gate`: the only role whose section the id may appear in, or null for the
+ * conductor/ ids, which may appear under any gate.
  */
-export const LIMIT_NOTES = [
-  { id: 'conductor/nothing-scanned', gate: null },
-  { id: 'conductor/nothing-to-scan', gate: null },
-  { id: 'conductor/lockfiles-empty', gate: null },
-  { id: 'conductor/manifests-not-handed', gate: null },
-  { id: 'conductor/lockfile-no-longer-scanned', gate: null },
-  { id: 'conductor/requirements-not-pinned', gate: null },
-  { id: 'conductor/requirements-direct-only', gate: null },
-  { id: 'conductor/requirements-not-scanned', gate: null },
-  { id: 'conductor/base-comparison-unavailable', gate: null },
-  { id: 'conductor/blocking-count-mismatch', gate: null },
-  { id: 'conductor/blocking-threshold-unknown', gate: null },
-  { id: 'pypi-names-not-checked', gate: 'dependencies' },
+const CONDUCTOR_LIFTED = [
+  'conductor/nothing-scanned',
+  'conductor/nothing-to-scan',
+  'conductor/lockfiles-empty',
+  'conductor/manifests-not-handed',
+  'conductor/lockfile-no-longer-scanned',
+  'conductor/requirements-not-pinned',
+  'conductor/requirements-direct-only',
+  'conductor/requirements-not-scanned',
+  'conductor/base-comparison-unavailable',
+  'conductor/blocking-count-mismatch',
+  'conductor/blocking-threshold-unknown',
+  'conductor/version-skew',
+];
+const DEP_GUARD_LIFTED = [
+  'audit-anchor-differs',
+  'audit-limits',
+  'audit-no-tamper-comparison',
+  'check-single-name-only',
+  'classification-input-unread',
+  'delta-ambiguous-lock-entry',
+  'delta-unknown-earlier-entry',
+  'deny-entries-unread',
+  'deny-entry-kept-from-comparison-side',
+  'deny-head-config-invalid',
+  'deny-kept-over-baseline',
+  'deny-lockfile-acknowledged',
+  'deny-lockfile-unread',
+  'deny-nothing-to-judge',
+  'deny-overrides-allow',
+  'deny-review-overdue',
+  'dep-guard/lockfile-missing',
+  'dep-guard/no-script-metadata',
+  'ignore-path-dropped',
+  'ignore-path-project-kept',
+  'ignore-path-unmatched',
+  'local-name-file-unread',
+  'local-name-listing-unread',
+  'lockfile-binary-skipped',
+  'lockfile-downgrade-acknowledged',
+  'lockfile-format-manifest-only',
+  'lockfile-missing',
+  'lockfile-nested-changed',
+  'lockfile-nested-ignored',
+  'lockfile-nested-removed',
+  'lockfile-not-read',
+  'lockfile-outside-prefix',
+  'lockfile-unread-comparison-side',
+  'lockfile-unread-sibling',
+  'manifest-alias-empty',
+  'manifest-skipped-dirname',
+  'manifest-unparsed',
+  'multiple-lockfiles',
+  'npm-lockfile-invalid-entry',
+  'npm-lockfile-unverifiable-name',
+  'npm-lockfile-v1',
+  'npmrc-pin-unparseable',
+  'online-check-unreachable',
+  'online-deadline-exceeded',
+  'online-local-name-not-sent',
+  'online-local-name-unconfirmed',
+  'online-names-unchecked',
+  'path-outside-root',
+  'pnpm-lockfile-invalid-entry',
+  'pnpm-multi-document-lockfile',
+  'publish-age-allowed',
+  'publish-age-package-unknown',
+  'publish-age-private-origin-skipped',
+  'publish-age-version-unknown',
+  'pypi-names-not-checked',
+  'pypi-private-index-skipped',
+  'python-index-unread-comparison-side',
+  'python-lockfile-unreadable',
+  'python-name-invalid',
+  'python-workspace-unconfirmed',
+  'registered-squat-private-origin-skipped',
+  'requirements-line-unread',
+  'symlink-cycle',
+  'symlinked-input-comparison-side',
+  'tamper-resolution-unreadable',
+  'typosquat-asymmetry-private-origin-skipped',
+  'unknown-package-private-origin-skipped',
+  'unknown-package-private-scope-skipped',
+  'workspace-dir-unreadable',
+  'workspace-duplicate-directory',
+  'workspace-glob-unsupported',
+  'workspace-link-unconfirmed',
+  'workspace-pattern-unread-comparison-side',
+];
+const VAULT_GUARD_LIFTED = [
+  'baseline.invalid',
+  'baseline.outdated',
+  'encoding.unsupported',
+  'file.read_error',
+  'file.scan_timeout',
+  'file.too_large',
+  'file.type_mismatch',
+  'fingerprint.cap_exceeded',
+  'fs.permission_denied',
+  'suppression.inline',
+  'symlink.not_followed',
+];
+export const LIFTED_NOTES = [
+  ...CONDUCTOR_LIFTED.map((id) => ({ id, gate: null })),
+  ...DEP_GUARD_LIFTED.map((id) => ({ id, gate: 'dependencies' })),
+  ...VAULT_GUARD_LIFTED.map((id) => ({ id, gate: 'secrets' })),
+  { id: 'intent-guard/warning', gate: 'intent' },
+];
+
+/**
+ * NOT_LIFTED_NOTES: notes that stay in the full report only, each with why.
+ * The first two do narrow what the dependencies gate checked; they are left
+ * out by the owner's decision, because they are on every run of their kind.
+ */
+export const NOT_LIFTED_NOTES = [
+  {
+    id: 'pnpm-no-install-script-flag',
+    gate: 'dependencies',
+    why: 'left out of Limits by the owner: pnpm lockfiles never record install scripts, so it is on every pnpm run and says nothing about this change',
+  },
+  {
+    id: 'delta-new-lock-entries',
+    gate: 'dependencies',
+    why: 'left out of Limits by the owner: a new lockfile entry has no earlier resolution to compare, which is true of every added package',
+  },
+  {
+    id: 'conductor/path-fallback',
+    gate: null,
+    why: 'where the gate program came from (PATH, not node_modules/.bin); the same gate checked the same files',
+  },
+  {
+    id: 'conductor/option-is-gate-own',
+    gate: null,
+    why: "an option (gitleaks' own --timeout) belongs to the gate, not to conductor; it changes nothing that was checked",
+  },
+  {
+    id: 'conductor/option-overridden',
+    gate: null,
+    why: 'the policy chose how the gate program is resolved; it changes which program runs, not what it checks',
+  },
 ];
 
 /**
@@ -188,6 +327,7 @@ export function inert(raw, max, { cell = false } = {}) {
 const FINDING_PARTS = /^finding: BLOCKING (dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner) (.+)$/;
 const OMITTED_FINDING = 'finding: (line omitted: unsafe characters)';
 const FIRST_PLACE = /:([0-9]{1,9}): /;
+const ANY_PLACE = /:[0-9]{1,9}: /g;
 /** The only gates whose named subject is a file and a line. */
 const LOCATED = new Set(['vault-guard', 'gitleaks']);
 /** The longest named subject (src/output-text.ts, findingSummaryLines). */
@@ -199,14 +339,14 @@ const PACKAGE_SUBJECT =
  * A named-finding line in short form: the rule without its gate prefix, and
  * where. Null for a line that is not one.
  *
- * A FILE AND A LINE ONLY FOR THE TWO SECRETS GATES, whose subject is one, and
- * only from the first ":N: " of the line, which is where the subject ends
- * unless the subject itself carries one. Never when the part before it could
- * not be the whole subject: longer than a subject can be, holding ": " (the
- * separator before the message, so the place would be the message's), or
- * holding "..." (a subject cut short, whose own line number was cut with
- * it). Then, and for every other gate, the subject is shown as the report
- * gives it, up to its first ": ", with no line.
+ * A FILE AND A LINE ONLY WHEN THEY ARE CERTAIN: only for the two secrets
+ * gates, whose subject is one, from the first ":N: " of the line, and only
+ * when nothing could make that the wrong place: the part before it holds no
+ * ":" at all, the line holds no second ":N: " anywhere, and the line holds
+ * no "..." anywhere, the mark of a subject cut short (a message with "..." in
+ * it loses its place too: where the subject ends cannot be told). Otherwise a secrets finding shows its rule and
+ * no place. Every other gate shows its subject as the report gives it, up to
+ * its first ": ", and never as a file and a line.
  */
 export function parseFinding(line) {
   const parts = FINDING_PARTS.exec(line);
@@ -218,27 +358,34 @@ export function parseFinding(line) {
   const first = space === -1 ? rest : rest.slice(0, space);
   const ruleToken = first.endsWith(':') ? first.slice(0, -1) : first;
   const after = first.endsWith(':') || space === -1 ? '' : rest.slice(space + 1);
-  const rule = ruleToken.startsWith(`${product}/`) ? ruleToken.slice(product.length + 1) : ruleToken;
+  const rule = ruleToken.startsWith(product + '/') ? ruleToken.slice(product.length + 1) : ruleToken;
   const entry = { product, rule, file: null, line: null, subject: null };
-  if (after !== '') {
-    const pkg = PACKAGE_SUBJECT.exec(after);
-    const place = LOCATED.has(product) ? FIRST_PLACE.exec(after) : null;
+  if (after === '') {
+    return entry;
+  }
+  if (LOCATED.has(product)) {
+    const place = FIRST_PLACE.exec(after);
     const file = place === null ? '' : after.slice(0, place.index);
-    if (pkg !== null && (product === 'osv-scanner' || product === 'dep-guard')) {
-      entry.subject = pkg[1];
-    } else if (
+    if (
       file !== '' &&
-      !file.includes(': ') &&
-      !file.includes('...') &&
-      `${file}:${place[1]}`.length <= SUBJECT_MAX
+      !file.includes(':') &&
+      (after.match(ANY_PLACE) ?? []).length === 1 &&
+      !after.includes('...') &&
+      (file + ':' + place[1]).length <= SUBJECT_MAX
     ) {
       entry.file = file;
       entry.line = place[1];
-    } else {
-      const cut = after.indexOf(': ');
-      entry.subject = cut <= 0 ? null : after.slice(0, cut);
     }
+    return entry;
   }
+  const pkg = PACKAGE_SUBJECT.exec(after);
+  if (pkg !== null && (product === 'osv-scanner' || product === 'dep-guard')) {
+    entry.subject = pkg[1];
+    return entry;
+  }
+  const cut = after.indexOf(': ');
+  const subject = cut <= 0 ? null : after.slice(0, cut);
+  entry.subject = subject;
   return entry;
 }
 
@@ -249,18 +396,26 @@ const NEXT_STEP_PARTS = new RegExp(
     '(https://github\\.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook\\.md#record-reviewed-findings)$'
 );
 const POINTER_COUNT = /^control-changes: count at report line ([1-9][0-9]{0,6}); /;
+const POINTER_VERDICT = /; verdict at report line ([1-9][0-9]{0,6})$/;
 const RULES_FROM = /^  pull-request mode: rules from ([^ ]+)\. [0-9]+ control change\(s\) /;
 const NO_POLICY_ON = /^  pull-request mode: no policy on [^;]+; this run previews the policy this pull request adds\. /;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const SECTION_HEADER = new RegExp(`^(${ROLES.join('|')})  (dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)(?: |$)`);
-const NOTE_LINE = /^  (?:note|!) ([a-z0-9/-]+): (.*)$/;
-const VERDICT_SENTENCE = /^verdict: /;
+const SECTION_HEADER = new RegExp('^(' + ROLES.join('|') + ')  (dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner) [^ ].*$');
+const VERDICT_SENTENCE = /^verdict: exit ([0-2]), /;
 const PREVIEW_HEADER = 'Preview under the proposed rules (does not affect the verdict)';
 const FINDINGS_COUNT = /^(?:findings|would block once the policy is on the base): ([0-9]+) \(([0-9]+) blocking\)/;
 const MORE = /^and ([0-9]+) more blocking$/;
 const TRUST_BASE_REFUSED = /^trust-base: (?:refused|not given on a pull-request job), no rules were read and no gate ran$/;
 const POINTER_PROPOSED = /; (?:0 proposed|([1-9][0-9]{0,6}) proposed, at report lines [0-9]+ to [0-9]+); verdict at report line [0-9]+$/;
 const CHANGES_SENTENCE = /\. (([0-9]{1,7}) control change\(s\) proposed in this pull request\.)(?: |$)/;
+const PLAIN_PASS = 'verdict: exit 0, every enabled gate ran and none blocked.';
+const BLOCKED_VERDICT = /^verdict: exit [01], ([0-9]+) blocking finding\(s\) in ([0-9]+) of ([0-9]+) enforced gate\(s\)\./;
+const COULD_NOT_RUN_VERDICT = /^verdict: exit 2, a gate could not run \(([a-z, -]*)\), so nothing here is a clean result\./;
+/** The longest verdict sentence shown; a longer one means no summary, never a cut one. */
+const VERDICT_MAX = 1500;
+/** The one sentence the summary always ends with, true on every report. */
+export const CLOSING = 'This is a short reading of the report below; the report is the record.';
+const CLOSING_STEP_SUMMARY = 'This is a short reading of the report; the report is the record.';
 
 /**
  * THE RUN-LEVEL LINES, a closed list: every line the head block carries about
@@ -298,7 +453,61 @@ export const RUN_LEVEL_LINES = [
   },
 ];
 
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/**
+ * THE FACTS LINE of a gate section: `key value` pairs, three spaces apart,
+ * by a closed list of keys (the scalar run details the normalizers in
+ * src/normalize.ts write). An unknown key means no summary. The two that say
+ * less was checked are lifted when above 0.
+ */
+const FACT_KEYS = new Set([
+  'mode', 'corpusBuiltAt', 'lockfileFormat', 'online-flag', 'online', 'lookups', 'skipped-by-deadline',
+  'filesScanned', 'patternsActive', 'placeholderSkips',
+  'contractFound', 'contractFrozen', 'driftOverall', 'driftAction', 'budgetAction',
+  'entries-raw', 'entries-distinct',
+  'lockfiles', 'sources-with-findings',
+]);
+const LIFTED_FACTS = new Set(['skipped-by-deadline', 'placeholderSkips']);
+const FACT_PART = /^([A-Za-z][A-Za-z0-9-]*) (\S.*)$/;
+
+/**
+ * THE OTHER LINES OF A GATE SECTION, a closed list of shapes, each either
+ * known not to narrow the verdict (the gate's row says it already, or it is
+ * detail the row is a short form of) or lifted into Limits in its own words.
+ * A line of a section in none of them means no summary.
+ */
+const SECTION_OK = [
+  /^  not covered: /, // the not-covered line of the head block says it, and is in Limits
+  /^  contract: /, // where the intent contract came from
+  /^  chosen by: /, // which spec the branch name chose (--verbose)
+  /^ {4}/, // detail of the line above: a finding's message, a stopped gate's output, the clearing steps
+  /^  BLOCKING  /, // a finding: counted in the row
+  /^  [0-9]+ more finding\(s\) in this gate, not shown here: /, // counted in the row
+  /^  to clear a blocking advisory that lists a fix: /, // remedy, not a result
+  /^  base comparison  /, // the vulnerabilities comparison: the run-level lines say it
+  /^  no contract: /, // the gate line says checked nothing
+  /^  not enforced: /, // the gate line says not enforced
+];
+const SECTION_LIFTED = [/^  match: weak, /, /^  note: /, /^  base comparison unavailable for /];
+const THRESHOLD_LINE = /^  (?:threshold [^ ]+|threshold not reported)   suppressed ([0-9]+)   (?:ignored ([0-9]+)|ignored not reported)$/;
+const NOTE_LINE = /^  (?:note|!) ([^\s:]+): (.*)$/;
+
+/** The lines under the gate sections and above the verdict, a closed list of shapes too. */
+const ASIDE_LINE = new RegExp(
+  '^  (?:deferred  |skipped   |excluded  |tree-unchanged  |disabled  )(' + ROLES.join('|') + ')  (dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)  '
+);
+const TRUST_OK = [
+  /^  pull-request mode: /,
+  /^  only enabled, stage and enforce were taken from that policy; /,
+  /^  proposed  /,
+];
+const NOT_IN_PR = new RegExp(
+  '^  NOT in pull-request mode  (' + ROLES.join('|') + ')  (dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)  (.+)$'
+);
+const TRUST_SHOWN = [/^  The base branch moved past the merge ref this run is on, /, /^  node_modules\/\.bin not consulted: /];
+const SEVERITY_NOTE = "* severity assigned by the umbrella; that gate reports no per-finding severity.";
+const NOT_COVERED = /^not-covered: /;
+
+const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
 class Unreadable extends Error {}
 const need = (condition, why) => {
@@ -307,64 +516,169 @@ const need = (condition, why) => {
   }
 };
 
-/**
- * The limit notes, by gate, from the gate sections between the report's
- * count line and its verdict sentence (never the preview under it, which is
- * a run under other rules). A note is taken only under a gate section header
- * and only by an id in LIMIT_NOTES. No verdict sentence under the sections
- * means the report is cut short, and then "none" cannot be said: unreadable.
- */
-function readLimitNotes(lines, countAt, rows) {
-  const notes = [];
-  let section = null;
-  for (let i = countAt + 1; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (VERDICT_SENTENCE.test(line) || line === PREVIEW_HEADER) {
-      return notes;
-    }
-    const header = SECTION_HEADER.exec(line);
-    if (header !== null && PRODUCT_OF[header[1]] === header[2]) {
-      section = header[1];
-      continue;
-    }
-    const note = NOTE_LINE.exec(line);
-    if (note === null) {
-      continue;
-    }
-    const known = LIMIT_NOTES.find((entry) => entry.id === note[1]);
-    if (known === undefined) {
-      continue;
-    }
-    need(section !== null, 'a limit note outside any gate section');
-    need(rows.some((row) => row.role === section), 'a gate section the table has no row for');
-    if (known.gate !== null && known.gate !== section) {
-      continue;
-    }
-    notes.push({ role: section, id: note[1], message: note[2] });
+function noteKind(id, role) {
+  const fits = (entry) => entry.id === id && (entry.gate === null || entry.gate === role);
+  if (LIFTED_NOTES.some(fits)) {
+    return 'lifted';
   }
-  throw new Unreadable('no verdict sentence under the gate sections');
+  if (NOT_LIFTED_NOTES.some(fits)) {
+    return 'kept';
+  }
+  throw new Unreadable('a note this does not know');
 }
 
-function heading(kind, count, rows, facts) {
-  const base = headingWords(kind, count, rows, facts.rules.length > 0);
+/**
+ * Every line between the report's count line and its verdict sentence, read
+ * by a closed grammar: the not-covered lines, then blocks separated by one
+ * blank line (a gate section under its header, the lines about gates that
+ * did not run, the pull-request-mode block, the severity note, the existing
+ * findings), then the verdict sentence. A line no shape fits, a section for a
+ * gate the head block does not list as run, or no verdict sentence, means a
+ * report this does not understand: unreadable, never a guess.
+ *
+ * Returns what the summary shows from it: the limits (lifted notes, facts and
+ * lines, in their own words), the lines about the run as a whole, the gates
+ * not in pull-request mode, and where the verdict sentence is.
+ */
+function readBody(lines, countAt, rows) {
+  const limits = [];
+  const runLines = [];
+  const notInPr = [];
+  const sections = new Set();
+  let i = countAt + 1;
+  while (NOT_COVERED.test(lines[i] ?? '')) {
+    limits.push('- ' + inert(lines[i], NOTE_MAX));
+    i += 1;
+  }
+  for (;;) {
+    need(i < lines.length, 'no verdict sentence under the gate sections');
+    need(lines[i] === '', 'a line outside any block');
+    i += 1;
+    const first = lines[i] ?? '';
+    if (VERDICT_SENTENCE.test(first)) {
+      break;
+    }
+    const block = [];
+    while (i < lines.length && lines[i] !== '') {
+      block.push(lines[i]);
+      i += 1;
+    }
+    need(block.length > 0, 'two blank lines');
+    const header = SECTION_HEADER.exec(block[0]);
+    if (header !== null) {
+      const [, role, product] = header;
+      need(PRODUCT_OF[role] === product, 'a section header for the wrong product');
+      need(!sections.has(role), 'a gate section twice');
+      sections.add(role);
+      const row = rows.find((candidate) => candidate.role === role);
+      need(row !== undefined && (row.ran || row.result === RESULTS.missing || row.result === RESULTS.couldNotRun), 'a section for a gate that did not run');
+      readSection(block.slice(1), row, limits);
+      continue;
+    }
+    if (ASIDE_LINE.test(block[0])) {
+      for (const line of block) {
+        const aside = ASIDE_LINE.exec(line);
+        need(aside !== null && PRODUCT_OF[aside[1]] === aside[2], 'a line about a gate that did not run, of no known shape');
+        need(rows.some((row) => row.role === aside[1] && !row.ran), 'a gate that did not run with no row saying so');
+      }
+      continue;
+    }
+    if (block[0].startsWith('  pull-request mode: ')) {
+      for (const line of block) {
+        const notIn = NOT_IN_PR.exec(line);
+        if (notIn !== null) {
+          need(PRODUCT_OF[notIn[1]] === notIn[2], 'a gate not in pull-request mode with the wrong product');
+          notInPr.push(notIn[1]);
+          runLines.push(line);
+        } else if (TRUST_SHOWN.some((shape) => shape.test(line))) {
+          runLines.push(line);
+        } else {
+          need(TRUST_OK.some((shape) => shape.test(line)), 'a pull-request-mode line of no known shape');
+        }
+      }
+      continue;
+    }
+    if (block.length === 1 && block[0] === SEVERITY_NOTE) {
+      continue;
+    }
+    if (block[0].startsWith('existing findings: ')) {
+      need(block.slice(1).every((line) => line.startsWith('  ')), 'an existing-findings line of no known shape');
+      runLines.push(...block);
+      continue;
+    }
+    throw new Unreadable('a block of no known shape under the count line');
+  }
+  const ranRoles = rows.filter((row) => row.ran || row.result === RESULTS.missing || row.result === RESULTS.couldNotRun);
+  need(ranRoles.every((row) => sections.has(row.role)), 'a gate that ran with no section');
+  return { limits, runLines, notInPr, verdictAt: i };
+}
+
+function readSection(block, row, limits) {
+  const label = row.role + ' (' + row.product + ')';
+  for (const line of block) {
+    const threshold = THRESHOLD_LINE.exec(line);
+    if (threshold !== null) {
+      row.suppressed = Number(threshold[1]);
+      row.ignored = threshold[2] === undefined ? 0 : Number(threshold[2]);
+      continue;
+    }
+    const note = line.startsWith('  note: ') ? null : NOTE_LINE.exec(line);
+    if (note !== null) {
+      if (noteKind(note[1], row.role) === 'lifted') {
+        limits.push('- ' + label + ', note ' + note[1] + ': ' + inert(note[2], NOTE_MAX));
+      }
+      continue;
+    }
+    if (SECTION_LIFTED.some((shape) => shape.test(line))) {
+      limits.push('- ' + label + ': ' + inert(line, NOTE_MAX));
+      continue;
+    }
+    if (SECTION_OK.some((shape) => shape.test(line))) {
+      continue;
+    }
+    const facts = line.startsWith('  ') && !line.startsWith('   ') ? line.slice(2).split('   ').map((part) => FACT_PART.exec(part)) : [null];
+    need(facts.every((part) => part !== null) && FACT_KEYS.has(facts[0][1]), 'a gate section line of no known shape');
+    for (const [, key, value] of facts) {
+      need(FACT_KEYS.has(key), 'a fact this does not know');
+      if (LIFTED_FACTS.has(key) && value !== '0') {
+        limits.push('- ' + label + ': ' + inert(key + ' ' + value, NOTE_MAX));
+      }
+    }
+  }
+}
+
+function blockedWords(count, rows, verdict, advisory) {
+  const said = BLOCKED_VERDICT.exec(verdict);
+  need(said !== null, 'a blocked verdict sentence of no known shape');
+  const [n, x, y] = [Number(said[1]), Number(said[2]), Number(said[3])];
+  need(n === count, 'the verdict sentence and the token disagree on the count');
+  const enforced = rows.filter((row) => row.enforced && (row.ran || row.result === RESULTS.missing || row.result === RESULTS.couldNotRun));
+  const least = enforced.filter((row) => row.ran && row.blocking > 0).length;
+  const most = least + enforced.filter((row) => row.ran && row.blocking === 0 && row.exit !== null && row.exit !== 0).length;
+  need(y === enforced.length && x >= least && x <= most && x > 0, 'the verdict sentence and the gate lines disagree on the gates');
+  const words = plural(n, 'blocking finding', 'blocking findings') + ' in ' + x + ' of ' + y + ' enforced gate' + (y === 1 ? '' : 's');
+  return advisory ? 'Conductor: advisory run, ' + words + ', not failing this job' : 'Conductor: blocked, ' + words;
+}
+
+function heading(kind, count, rows, facts, verdict) {
+  const base = headingWords(kind, count, rows, facts, verdict);
   const extra = [
     ...(facts.changes > 0 ? [plural(facts.changes, 'control change proposed', 'control changes proposed')] : []),
     ...(facts.removed ? ['this pull request deletes the policy file'] : []),
-    ...(facts.other > 0 ? [`${plural(facts.other, 'line', 'lines')} about this run below`] : []),
+    ...(facts.other > 0 ? [plural(facts.other, 'line', 'lines') + ' about this run below'] : []),
   ];
-  return extra.length === 0 ? base : `${base}; ${extra.join('; ')}`;
+  return extra.length === 0 ? base : base + '; ' + extra.join('; ');
 }
 
-function headingWords(kind, count, rows, rulesChanged) {
+function headingWords(kind, count, rows, facts, verdict) {
   const total = rows.length;
-  const hit = rows.filter((row) => row.result.group === 0).length;
   const ran = rows.filter((row) => row.ran).length;
-  const gates = `${hit} of ${total} gate${total === 1 ? '' : 's'}`;
+  const gatesRan = ran + ' of ' + total + ' gate' + (total === 1 ? '' : 's') + ' ran';
   switch (kind) {
     case 'blocked':
-      return `Conductor: blocked, ${plural(count, 'blocking finding', 'blocking findings')} in ${gates}`;
+      return blockedWords(count, rows, verdict, false);
     case 'advisory-blocked':
-      return `Conductor: advisory run, ${plural(count, 'blocking finding', 'blocking findings')} in ${gates}, not failing this job`;
+      return blockedWords(count, rows, verdict, true);
     case 'unenforced-findings': {
       // Findings and gates that did not run are counted apart: a gate that
       // did not run found nothing, and is never counted as a finding.
@@ -374,26 +688,50 @@ function headingWords(kind, count, rows, rulesChanged) {
         ...(found > 0 ? [plural(found, 'blocking finding', 'blocking findings')] : []),
         ...(notRun > 0 ? [plural(notRun, 'gate that did not run', 'gates that did not run')] : []),
       ];
-      return `Conductor: nothing enforced blocked; from gates that are not enforced: ${parts.join(' and ')}`;
+      return 'Conductor: nothing enforced blocked; from gates that are not enforced: ' + parts.join(' and ');
     }
     case 'proposal':
-      return `Conductor: proposal, nothing enforced; ${count} would block once this policy is on the base branch`;
+      return 'Conductor: proposal, nothing enforced; ' + count + ' would block once this policy is on the base branch';
     case 'proposal-nothing-checked':
       return 'Conductor: proposal, nothing enforced and nothing checked';
-    case 'pass':
-      return `Conductor: passed${rulesChanged ? ' under the base rules' : ''}, nothing blocked; ${ran} of ${total} gate${total === 1 ? '' : 's'} ran`;
+    case 'pass': {
+      // Plain "passed" only for the renderer's own plain sentence, with every
+      // gate line a pass. Anything less is "passed what ran", and the verdict
+      // sentence under the heading says what was not checked, in its words.
+      const plain = verdict === PLAIN_PASS && rows.every((row) => row.result === RESULTS.passed);
+      return (
+        'Conductor: passed' + (plain ? '' : ' what ran') + (facts.rules.length > 0 ? ' under the base rules' : '') + ', nothing blocked; ' + gatesRan
+      );
+    }
     case 'nothing-checked':
       return 'Conductor: nothing checked, so exit 0 here is not a clean result';
     case 'could-not-run': {
-      const blocking = rows.filter((row) => row.result === RESULTS.blocked).reduce((sum, row) => sum + row.blocking, 0);
-      return blocking === 0
-        ? 'Conductor: could not run, so this is not a verdict on the change'
-        : `Conductor: could not run, and ${plural(blocking, 'blocking finding', 'blocking findings')} in ${gates}`;
+      if (facts.refused) {
+        return 'Conductor: could not run, so this is not a verdict on the change';
+      }
+      const said = COULD_NOT_RUN_VERDICT.exec(verdict);
+      need(said !== null, 'a could-not-run verdict sentence of no known shape');
+      const names = said[1].split(', ');
+      const broken = rows.filter((row) => row.enforced && (row.result === RESULTS.missing || row.result === RESULTS.couldNotRun)).map((row) => row.role);
+      need(names.length === broken.length && names.every((name) => broken.includes(name)), 'the verdict sentence and the gate lines disagree on what could not run');
+      return 'Conductor: could not run (' + names.join(', ') + '), so nothing here is a clean result';
     }
     default:
       throw new Unreadable('a token outside the closed set');
   }
 }
+
+/** The exit status each token stands beside in the verdict sentence. */
+const TOKEN_EXIT = {
+  pass: '0',
+  'nothing-checked': '0',
+  'could-not-run': '2',
+  'proposal-nothing-checked': '0',
+  'advisory-blocked': '0',
+  'unenforced-findings': '0',
+  blocked: '1',
+  proposal: '0',
+};
 
 /**
  * The rows must add up to the token, or nothing is shown. The guard against
@@ -462,25 +800,27 @@ export function commitLine({ commit, mergeOf, shallowMerge } = {}, rules = null)
   if (!valid(commit)) {
     line = 'The judged commit was not recorded.';
   } else if (valid(mergeOf)) {
-    line = `Judged commit ${short(commit)}, a merge commit whose second parent is ${short(mergeOf)}.`;
+    line = 'Judged commit ' + short(commit) + ', a merge commit whose second parent is ' + short(mergeOf) + '.';
   } else if (shallowMerge === true) {
     // The Action says so only on a pull_request event whose checkout is the
     // merge ref GitHub made, with no second parent to read (a shallow clone).
-    line = `Judged commit ${short(commit)}, the merge GitHub made for this pull request (shallow checkout: the pushed head it merges is not shown).`;
+    line = 'Judged commit ' + short(commit) + ', the merge GitHub made for this pull request (shallow checkout: the pushed head it merges is not shown).';
   } else {
-    line = `Judged commit ${short(commit)}.`;
+    line = 'Judged commit ' + short(commit) + '.';
   }
-  return rules === null ? line : `${line} ${rules}`;
+  return rules === null ? line : line + ' ' + rules;
 }
 
 /**
  * The rules sentence and the control changes, read only through the pointer
  * line the head block names: `{ sentence, changes, words }`, where `words` is
  * the count line's own sentence about the control changes. The pointer's
- * count and the count line's have to agree.
+ * count and the count line's have to agree. A gate the report says was not
+ * in pull-request mode is named in the sentence.
  */
-function rulesFacts(lines, pointerAt) {
+function rulesFacts(lines, pointerAt, notInPr) {
   if (pointerAt < 0) {
+    need(notInPr.length === 0, 'a gate not in pull-request mode on a run with no pointer line');
     return { sentence: null, changes: 0, words: null };
   }
   const at = POINTER_COUNT.exec(lines[pointerAt] ?? '');
@@ -492,45 +832,56 @@ function rulesFacts(lines, pointerAt) {
   need(changes !== null, 'a count line without its control changes');
   need(Number(changes[2]) === Number(proposed[1] ?? 0), 'the pointer and the count line disagree on the control changes');
   const facts = { changes: Number(changes[2]), words: changes[1] };
+  const except =
+    notInPr.length === 0
+      ? ''
+      : ', except for ' + notInPr.map((role) => role + ' (' + PRODUCT_OF[role] + ')').join(' and ') +
+        ', which ' + (notInPr.length === 1 ? 'was' : 'were') + ' not in pull-request mode';
   const from = RULES_FROM.exec(count);
   if (from !== null) {
     return {
       ...facts,
-      sentence: SHA.test(from[1])
-        ? `Rules read from the base branch (commit ${from[1].slice(0, 7)}).`
-        : 'Rules read from the trust base this workflow named.',
+      sentence: (SHA.test(from[1])
+        ? 'Rules read from the base branch (commit ' + from[1].slice(0, 7) + ')'
+        : 'Rules read from the trust base this workflow named') + except + '.',
     };
   }
   if (NO_POLICY_ON.test(count)) {
-    return { ...facts, sentence: 'No policy on the base branch: this run previews the policy this pull request adds.' };
+    return { ...facts, sentence: 'No policy on the base branch: this run previews the policy this pull request adds' + except + '.' };
   }
   throw new Unreadable('the pointer line does not lead to the count line');
 }
 
 function foundCell(row, entries) {
+  const counts = [
+    ...(row.suppressed > 0 ? ['suppressed ' + row.suppressed] : []),
+    ...(row.ignored > 0 ? ['ignored ' + row.ignored] : []),
+  ].join(', ');
+  const join = (cell) => (counts === '' ? cell : cell === '' ? counts : cell + '; ' + counts);
   if (row.result.group !== 0) {
     // A row in the line's own words already says it in the Result cell.
-    return [RESULTS.passed, RESULTS.proposalClean, RESULTS.unmapped].includes(row.result) ? '' : row.state;
+    return join([RESULTS.passed, RESULTS.proposalClean, RESULTS.unmapped].includes(row.result) ? '' : row.state);
   }
   const shown = entries.slice(0, FINDINGS_PER_GATE).map((entry) => {
     const rule = inert(entry.rule, 80, { cell: true });
     let where = '';
     if (entry.file !== null) {
-      where = ` in ${inert(entry.file, 160, { cell: true })} line ${entry.line}`;
+      where = ' in ' + inert(entry.file, SUBJECT_MAX, { cell: true }) + ' line ' + entry.line;
     } else if (entry.subject !== null) {
-      where = ` in ${inert(entry.subject, 160, { cell: true })}`;
+      where = ' in ' + inert(entry.subject, SUBJECT_MAX, { cell: true });
     }
-    return `${rule}${where}${entry.same === undefined ? '' : ` (same file and line as the ${entry.same} finding)`}`;
+    return rule + where;
   });
   // Counted from the gate line, so N blocking, K named and M more add up.
   const more = row.blocking - shown.length;
-  const named = shown.length === 0 ? '' : `: ${shown.join('; ')}${more > 0 ? `; and ${more} more` : ''}`;
-  return `${row.blocking} blocking${row.enforced ? '' : ', not enforced'}${named}`;
+  const named = shown.length === 0 ? '' : ': ' + shown.join('; ') + (more > 0 ? '; and ' + more + ' more' : '');
+  return join(row.blocking + ' blocking' + (row.enforced ? '' : ', not enforced') + named);
 }
 
 /**
  * The summary: `{ built: true, lines }`, or `{ built: false, lines:
- * [SUMMARY_UNBUILT], reason }` when any part of the report does not fit.
+ * [SUMMARY_UNBUILT], reason }` when any part of the report does not fit, or
+ * `{ built: false, lines: [] }` for a report with no head block.
  * `context` holds the judged commit and the second parent of a merge commit,
  * each a full commit id or absent, and `shallowMerge` (see commitLine); the
  * Action records them from git, and the report is never read for them.
@@ -612,16 +963,6 @@ function summaryLines(reportText, context) {
     need(entries.get(row.role).length <= row.blocking, 'more findings named than the gate line counts');
   }
 
-  // Same file and line, one finding from each secrets gate: an annotation, never a merge.
-  for (const a of entries.get('secrets') ?? []) {
-    for (const b of entries.get('secrets-history') ?? []) {
-      if (a.file !== null && b.file !== null && a.file === b.file && a.line === b.line) {
-        a.same = 'secrets-history';
-        b.same = 'secrets';
-      }
-    }
-  }
-
   // What to do: the report's own next-step lines, exactly one per gate that blocked.
   need(nextSteps.length === 0 || countAt >= 0, 'next-step lines with no count line under them');
   const steps = nextSteps.map((line) => NEXT_STEP_PARTS.exec(line));
@@ -638,33 +979,47 @@ function summaryLines(reportText, context) {
     'the next-step lines do not match the gates that blocked'
   );
 
-  // Limits: the not-covered line, and the closed list of notes.
+  // The body under the count line, by its closed grammar. A refused run
+  // prints no count line and no gate section: its verdict sentence is the
+  // first line of that shape under the head block.
   const refused = head.runLevel.some((line) => TRUST_BASE_REFUSED.test(line));
-  let notes = [];
-  if (!refused) {
+  let body;
+  if (refused) {
+    const at = lines.findIndex((line, index) => index > 1 && VERDICT_SENTENCE.test(line));
+    need(at > 0, 'no verdict sentence');
+    body = { limits: [], runLines: [], notInPr: [], verdictAt: at };
+  } else {
     need(countAt >= 0, 'no count line under the head block');
-    notes = readLimitNotes(lines, countAt, rows);
+    body = readBody(lines, countAt, rows);
   }
-  const rules = rulesFacts(lines, pointerAt);
+  const verdict = lines[body.verdictAt];
+  need(verdict.length <= VERDICT_MAX, 'a verdict sentence too long to show whole');
+  need(VERDICT_SENTENCE.exec(verdict)[1] === TOKEN_EXIT[kind], 'the verdict sentence and the token disagree on the exit');
+  if (pointerAt >= 0) {
+    const at = POINTER_VERDICT.exec(lines[pointerAt]);
+    need(at !== null && Number(at[1]) === body.verdictAt + 1, 'the pointer line and the verdict sentence disagree');
+  }
+  const rules = rulesFacts(lines, pointerAt, body.notInPr);
   const changing = runLevel.filter((entry) => entry.kind.rules);
-  const other = runLevel.filter((entry) => !entry.kind.rules);
+  const other = [...runLevel.filter((entry) => !entry.kind.rules).map((entry) => entry.line), ...body.runLines];
   const facts = {
     changes: rules.changes,
     removed: changing.length > 0,
     other: other.length,
+    refused,
     rules: [
-      ...(rules.changes > 0 ? [`- ${inert(rules.words, NOTE_MAX)}, listed in the full report below.`] : []),
-      ...changing.map((entry) => `- ${inert(entry.line, NOTE_MAX)}`),
+      ...(rules.changes > 0 ? ['- ' + inert(rules.words, NOTE_MAX) + ', listed in the full report below.'] : []),
+      ...changing.map((entry) => '- ' + inert(entry.line, NOTE_MAX)),
     ],
   };
 
   const order = [...rows].sort((a, b) => a.result.group - b.result.group);
-  const out = [`### ${heading(kind, count, rows, facts)}`, ''];
+  const out = ['### ' + heading(kind, count, rows, facts, verdict), '', 'The report\'s verdict: ' + inert(verdict, VERDICT_MAX), ''];
   if (facts.rules.length > 0) {
     out.push('This pull request changes the rules it is judged by:', '', ...facts.rules, '');
   }
   if (other.length > 0) {
-    out.push('What the report says about this run as a whole:', '', ...other.map((entry) => `- ${inert(entry.line, NOTE_MAX)}`), '');
+    out.push('What the report says about this run as a whole:', '', ...other.map((line) => '- ' + inert(line.trim(), NOTE_MAX)), '');
   }
   out.push(
     commitLine(context, rules.sentence),
@@ -672,16 +1027,16 @@ function summaryLines(reportText, context) {
     '| Gate | Result | What it found |',
     '|---|---|---|',
     ...order.map(
-      (row) => `| ${row.role} (${row.product}) | ${row.result.word ?? row.state} | ${foundCell(row, entries.get(row.role))} |`
+      (row) => '| ' + row.role + ' (' + row.product + ') | ' + (row.result.word ?? row.state) + ' | ' + foundCell(row, entries.get(row.role)) + ' |'
     ),
     ''
   );
   if (more > 0) {
-    out.push(`The report names the first ${named + omitted} blocking findings; ${more} more ${more === 1 ? 'is' : 'are'} in the full report.`, '');
+    out.push('The report names the first ' + (named + omitted) + ' blocking findings; ' + more + ' more ' + (more === 1 ? 'is' : 'are') + ' in the full report.', '');
   }
   if (omitted > 0) {
     out.push(
-      `${plural(omitted, 'named finding is', 'named findings are')} not shown here: the report's lead left ${omitted === 1 ? 'it' : 'them'} out for unsafe characters.`,
+      plural(omitted, 'named finding is', 'named findings are') + ' not shown here: the report\'s lead left ' + (omitted === 1 ? 'it' : 'them') + ' out for unsafe characters.',
       ''
     );
   }
@@ -697,11 +1052,14 @@ function summaryLines(reportText, context) {
       const detail =
         context.surface === 'step-summary'
           ? 'Full detail: the findings named further down this summary.'
-          : `Full detail: the folded report below, section ${step[1]}.`;
-      out.push(`- ${step[1]} (${step[2]}) ${word}. ${detail} Where to record a reviewed finding: ${step[3]}`);
+          : 'Full detail: the folded report below, section ' + step[1] + '.';
+      out.push('- ' + step[1] + ' (' + step[2] + ') ' + word + '. ' + detail + ' Where to record a reviewed finding: ' + step[3]);
     }
     out.push('');
   }
+  // LIMITS: only what the report says narrows the run, in its own words.
+  // Nothing here ever says there is none: with nothing to lift, there is no
+  // Limits block at all.
   const partial = rows.filter((row) =>
     [RESULTS.missing, RESULTS.couldNotRun, RESULTS.checkedNothing, RESULTS.unenforced, RESULTS.unenforcedBlocks].includes(row.result)
   ).length;
@@ -709,26 +1067,18 @@ function summaryLines(reportText, context) {
     ...(partial === 0
       ? []
       : [
-          `- ${partial} of ${rows.length} gate${rows.length === 1 ? '' : 's'} did not give a full answer (missing, could not run, checked nothing or not enforced): see the table above.`,
+          '- ' + partial + ' of ' + rows.length + ' gate' + (rows.length === 1 ? '' : 's') + ' did not give a full answer (missing, could not run, checked nothing or not enforced): see the table above.',
         ]),
-    ...new Set([
-      ...head.notCovered.map((line) => `- ${inert(line, NOTE_MAX)}`),
-      ...notes.map((note) => `- ${note.role} (${PRODUCT_OF[note.role]}), note ${note.id}: ${inert(note.message, NOTE_MAX)}`),
-    ]),
+    ...new Set([...head.notCovered.map((line) => '- ' + inert(line, NOTE_MAX)), ...body.limits]),
   ];
-  if (refused) {
-    out.push('Limits of this run: no gate ran, so no gate notes.', '');
-  } else if (limits.length === 0 && (runLevel.length > 0 || rules.changes > 0)) {
-    out.push('Limits of this run: the report lists no gate notes; read the lines about this run above.', '');
-  } else if (limits.length === 0) {
-    out.push('Limits of this run: the report lists none.', '');
-  } else {
+  if (limits.length > 0) {
     out.push('Limits of this run:', '', ...limits.slice(0, LIMITS_MAX));
     if (limits.length > LIMITS_MAX) {
-      out.push(`- and ${limits.length - LIMITS_MAX} more in the full report`);
+      out.push('- and ' + (limits.length - LIMITS_MAX) + ' more in the full report');
     }
     out.push('');
   }
+  out.push(context.surface === 'step-summary' ? CLOSING_STEP_SUMMARY : CLOSING, '');
   need(out.join('\n').length <= (context.limit ?? SUMMARY_LIMIT), 'the summary is over its limit');
   return out;
 }
@@ -738,6 +1088,7 @@ function summaryLines(reportText, context) {
  * one line saying it could not be built), then today's body whole, under
  * its own "Conductor report" heading. The summary's length comes out of the
  * room the report has, so the body stays under the same limit as before.
+ * A report with no head block gets today's body exactly, nothing above it.
  */
 export function composeCommentBody(reportText, marker, context, buildCommentBody) {
   const summary = buildSummary(reportText, { ...context, surface: 'comment' }).lines;
@@ -746,7 +1097,7 @@ export function composeCommentBody(reportText, marker, context, buildCommentBody
   }
   const room = summary.join('\n').length + 2;
   const today = buildCommentBody(reportText, marker, room);
-  const rest = today.startsWith(`${marker}\n`) ? today.slice(marker.length + 1) : null;
+  const rest = today.startsWith(marker + '\n') ? today.slice(marker.length + 1) : null;
   if (rest === null) {
     return today;
   }

@@ -171,7 +171,7 @@ describe('the pr-comment CLI', () => {
     expect(lines[0]).toBe('<!-- conductor-report: pr-comment -->');
     const summary = buildSummary(text, { commit }).lines;
     expect(lines.slice(1, 1 + summary.length)).toEqual(summary);
-    expect(lines[1]).toBe('### Conductor: blocked, 2 blocking findings in 2 of 5 gates');
+    expect(lines[1]).toBe('### Conductor: blocked, 2 blocking findings in 2 of 5 enforced gates');
     expect(body).toContain('\n### Conductor report\n\nconductor verdict: blocked (2)\n');
   });
 

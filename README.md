@@ -1487,14 +1487,16 @@ that narrow the verdict. For demo pull request 8, a planted secret (the
 commit ids here are placeholders):
 
 ```markdown
-### Conductor: blocked, 2 blocking findings in 2 of 5 gates
+### Conductor: blocked, 2 blocking findings in 2 of 5 enforced gates
+
+The report's verdict: `verdict: exit 1, 2 blocking finding(s) in 2 of 5 enforced gate(s).`
 
 Judged commit a1b2c3d, a merge commit whose second parent is e4f5a6b. Rules read from the base branch (commit f9c2072).
 
 | Gate | Result | What it found |
 |---|---|---|
-| secrets (vault-guard) | blocked | 1 blocking: `doppler-token` in `tests/fixtures/config.json` line 2 (same file and line as the secrets-history finding) |
-| secrets-history (gitleaks) | blocked | 1 blocking: `generic-api-key` in `tests/fixtures/config.json` line 2 (same file and line as the secrets finding) |
+| secrets (vault-guard) | blocked | 1 blocking: `doppler-token` in `tests/fixtures/config.json` line 2 |
+| secrets-history (gitleaks) | blocked | 1 blocking: `generic-api-key` in `tests/fixtures/config.json` line 2 |
 | dependencies (dep-guard) | passed |  |
 | intent (intent-guard) | passed |  |
 | vulnerabilities (osv-scanner) | passed |  |
@@ -1507,6 +1509,8 @@ What to do:
 Limits of this run:
 
 - vulnerabilities (osv-scanner), note conductor/manifests-not-handed: `Tracked files not handed to osv-scanner, ...`
+
+This is a short reading of the report below; the report is the record.
 ```
 
 Every fact in the summary is read from the report, except which commit was
@@ -1521,10 +1525,20 @@ means no summary. The Result word is read off
 the gate's own line: `blocked`, `would block (advisory run)`, `would block
 (proposal)`, `not enforced`, `missing`, `could not run`, `checked nothing`,
 `skipped`, `disabled`, `passed` or `nothing would block (proposal)`, and
-any other state is shown in the line's own words, never as `passed`. Two
-findings are said to be on the same line only when one is from each
-secrets gate and file and line are both equal; both are still counted. The
-limits are lifted by a closed list of note ids, in the note's own words.
+any other state is shown in the line's own words, never as `passed`. The
+report's verdict sentence is shown whole under the heading, and the
+heading says no more than it: plain `passed` only for the plain sentence
+with every gate passed, otherwise `passed what ran` and how many gates ran;
+the blocked heading's counts are the sentence's own. A file and a line are
+shown only for the two secrets gates, only when nothing in the finding's
+line could make them the wrong place, and a history finding is never paired
+with a working-tree one. Every line of the report between its count line
+and its verdict sentence has to be of a known shape, and every gate note is
+in one of two closed lists, the notes listed under "Limits of this run" in
+their own words and the notes left in the full report, or there is no
+summary. The summary never says a run has no limits: with nothing to list
+there is no Limits block, and it always ends with the sentence that it is a
+short reading of the report, which is the record.
 Text the pull request chose (a path, a package, a rule id, a note) is shown
 inside a code span, where GitHub links, mentions and formats nothing. When
 any part of the report does not add up (a count the gate lines do not

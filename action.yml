@@ -1504,25 +1504,49 @@ runs:
                 summary_args+=(--shallow-merge)
               fi
               # A TIME LIMIT, so a summary script that hangs cannot hold the
-              # step: 30 seconds under timeout where the runner has it, and
-              # otherwise the script in the background with a watcher that
-              # kills it at 30 seconds (the watcher's own output goes to
-              # /dev/null, so the capture never waits on it). On a timeout,
-              # as on any failure, only the one line below is written.
+              # step: 30 seconds. The script's output goes to a file under
+              # RUNNER_TEMP, never through a pipe, so a child it leaves behind
+              # holding that output open cannot hold the step either; the
+              # file is read once the limit is over. GNU coreutils timeout
+              # (or gtimeout) where the runner has one; any other program
+              # named timeout (the Windows one, which only waits) is not
+              # used. Otherwise the script runs in the background with a
+              # watcher that kills it at 30 seconds, and the watcher kills
+              # its own sleep when it is stopped, so nothing it started
+              # outlives the step. On a timeout, as on any failure, only the
+              # one line below is written.
               summary_ok=0
-              if command -v timeout >/dev/null 2>&1; then
-                summary_text="$(timeout 30 env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" 2>/dev/null)" && summary_ok=1
-              else
-                summary_text="$(
-                  env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" 2>/dev/null &
+              summary_text=""
+              summary_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/conductor-summary.XXXXXX" 2>/dev/null)" || summary_out=""
+              if [ -n "$summary_out" ]; then
+                summary_timeout=""
+                if timeout --version 2>/dev/null | grep -q coreutils; then
+                  summary_timeout=timeout
+                elif gtimeout --version 2>/dev/null | grep -q coreutils; then
+                  summary_timeout=gtimeout
+                fi
+                if [ -n "$summary_timeout" ]; then
+                  "$summary_timeout" -k 5 30 env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" >"$summary_out" 2>/dev/null </dev/null && summary_ok=1
+                else
+                  env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" >"$summary_out" 2>/dev/null </dev/null &
                   summary_pid=$!
-                  ( sleep 30; kill -9 "$summary_pid" ) >/dev/null 2>&1 &
+                  (
+                    summary_sleep=""
+                    trap 'if [ -n "$summary_sleep" ]; then kill "$summary_sleep" 2>/dev/null; fi; exit 0' TERM
+                    sleep 30 &
+                    summary_sleep=$!
+                    wait "$summary_sleep"
+                    kill -9 "$summary_pid" 2>/dev/null
+                  ) >/dev/null 2>&1 </dev/null &
                   summary_watch=$!
-                  wait "$summary_pid"
-                  summary_rc=$?
+                  wait "$summary_pid" 2>/dev/null && summary_ok=1
                   kill "$summary_watch" 2>/dev/null
-                  exit "$summary_rc"
-                )" && summary_ok=1
+                  wait "$summary_watch" 2>/dev/null
+                fi
+                if [ "$summary_ok" -eq 1 ]; then
+                  summary_text="$(cat "$summary_out")"
+                fi
+                rm -f "$summary_out"
               fi
               if [ "$summary_ok" -eq 1 ]; then
                 # Nothing at all for a report with no head block.

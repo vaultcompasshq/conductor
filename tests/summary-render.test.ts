@@ -90,7 +90,7 @@ const clean = (role: GateOutcome['role'], product: GateOutcome['product']): Gate
   outcome({ role, product, productVersion: '1.0.0', exitCode: 0 });
 
 describe('the summary of a report renderText wrote', () => {
-  it('a blocked run with both secrets gates on the same line: built, annotated, both counted', () => {
+  it('a blocked run with both secrets gates on the same line: built, never paired, both counted', () => {
     const first = vault.findings.find((f) => f.blocking);
     const leak = gitleaks.findings.find((f) => f.blocking);
     expect(first).toBeDefined();
@@ -98,11 +98,12 @@ describe('the summary of a report renderText wrote', () => {
     const run = result([clean('dependencies', 'dep-guard'), secrets([at(first!, 'src/config.js', 2)]), history([at(leak!, 'src/config.js', 2)])], 1);
     const summary = buildSummary(render(run));
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
-    expect(summary.lines[0]).toBe('### Conductor: blocked, 2 blocking findings in 2 of 3 gates');
+    expect(summary.lines[0]).toBe('### Conductor: blocked, 2 blocking findings in 2 of 3 enforced gates');
     expect(result_(summary, 'secrets')).toBe('blocked');
     expect(result_(summary, 'secrets-history')).toBe('blocked');
     expect(result_(summary, 'dependencies')).toBe('passed');
-    expect(rows(summary)[0]).toContain('in `src/config.js` line 2 (same file and line as the secrets-history finding)');
+    expect(rows(summary)[0]).toMatch(/in `src\/config\.js` line 2 \|$/);
+    expect(summary.lines.join('\n')).not.toMatch(/same file|same secret/);
     expect(summary.lines).toContain('What to do:');
   });
 
@@ -110,7 +111,7 @@ describe('the summary of a report renderText wrote', () => {
     const run = result([clean('dependencies', 'dep-guard'), secrets()], 1);
     const summary = buildSummary(render(run, true));
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
-    expect(summary.lines[0]).toMatch(/^### Conductor: advisory run, [0-9]+ blocking findings? in 1 of 2 gates, not failing this job$/);
+    expect(summary.lines[0]).toMatch(/^### Conductor: advisory run, [0-9]+ blocking findings? in 1 of 2 enforced gates, not failing this job$/);
     expect(result_(summary, 'secrets')).toBe('would block (advisory run)');
   });
 
@@ -152,7 +153,7 @@ describe('the summary of a report renderText wrote', () => {
     );
     const summary = buildSummary(render(run));
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
-    expect(summary.lines[0]).toBe('### Conductor: could not run, so this is not a verdict on the change');
+    expect(summary.lines[0]).toBe('### Conductor: could not run (intent), so nothing here is a clean result');
     expect(rows(summary)[0]).toMatch(/^\| intent \(intent-guard\) \| missing \| did not run \(binary-missing\) \|$/);
   });
 
@@ -192,8 +193,10 @@ describe('a pull request that changes the rules it is judged by, as renderText r
     const run = { ...result(two(), 0), trustBase: { ref: base, policyChanged: true, policyRemoved: true, refusal: null } } as unknown as RunResult;
     const summary = buildSummary(render(run), context);
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
-    expect(summary.lines.slice(0, 7)).toEqual([
+    expect(summary.lines.slice(0, 9)).toEqual([
       '### Conductor: passed under the base rules, nothing blocked; 2 of 2 gates ran; this pull request deletes the policy file',
+      '',
+      "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
       'This pull request changes the rules it is judged by:',
       '',
@@ -201,7 +204,7 @@ describe('a pull request that changes the rules it is judged by, as renderText r
       '',
       'Judged commit aaaaaaa. Rules read from the base branch (commit fffffff).',
     ]);
-    expect(summary.lines.join('\n')).not.toMatch(/Limits of this run: (?:none|the report lists none)/);
+    expect(summary.lines.join('\n')).not.toMatch(/lists none|no gate notes/);
   });
 
   it('two control changes proposed: the count in the report\'s words, and the heading says so', () => {
@@ -215,8 +218,10 @@ describe('a pull request that changes the rules it is judged by, as renderText r
     } as unknown as RunResult;
     const summary = buildSummary(render(run), context);
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
-    expect(summary.lines.slice(0, 7)).toEqual([
+    expect(summary.lines.slice(0, 9)).toEqual([
       '### Conductor: passed under the base rules, nothing blocked; 2 of 2 gates ran; 2 control changes proposed',
+      '',
+      "The report's verdict: `verdict: exit 0, every enabled gate ran and none blocked.`",
       '',
       'This pull request changes the rules it is judged by:',
       '',
@@ -224,6 +229,120 @@ describe('a pull request that changes the rules it is judged by, as renderText r
       '',
       'Judged commit aaaaaaa. Rules read from the base branch (commit fffffff).',
     ]);
-    expect(summary.lines.join('\n')).not.toMatch(/Limits of this run: (?:none|the report lists none)/);
+    expect(summary.lines.join('\n')).not.toMatch(/lists none|no gate notes/);
+  });
+});
+
+/**
+ * What the summary of a report never does: say more than the report. Each
+ * case is a run renderText reports with a qualification, a note or a line
+ * the summary has to carry in the report's own words, or else show nothing.
+ */
+describe('the summary never says more than the report, as renderText reports it', () => {
+  const SHA = 'f'.repeat(40);
+  const context = { commit: 'a'.repeat(40) };
+  const CLOSING = 'This is a short reading of the report below; the report is the record.';
+  const ok = (gates: GateOutcome[], exitCode: number, extra: object = {}): Summary => {
+    const summary = buildSummary(render({ ...result(gates, exitCode), ...extra } as unknown as RunResult), context);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    return summary;
+  };
+  const withRun = (gate: GateOutcome, run: object): GateOutcome => ({ ...gate, run: { ...gate.run, ...run } }) as GateOutcome;
+  const trustBase = { ref: SHA, policyChanged: false, refusal: null };
+  const gateTrust = { ref: SHA, withheld: null, refused: null, proposals: [] };
+
+  it('a clean run: no Limits block, nothing that says there are none, and the closing sentence', () => {
+    const summary = ok([clean('dependencies', 'dep-guard'), clean('secrets', 'vault-guard')], 0);
+    expect(summary.lines.join('\n')).not.toMatch(/Limits of this run|lists none|no gate notes/);
+    expect(summary.lines.slice(-2)).toEqual([CLOSING, '']);
+  });
+
+  it('dependency lookups cut off by the deadline: the note and the skipped count, under Limits', () => {
+    const dep = withRun(clean('dependencies', 'dep-guard'), {
+      diagnostics: [{ code: 'online-deadline-exceeded', message: 'online lookups stopped at the deadline; 40 packages not looked up' }],
+      details: { 'skipped-by-deadline': 40 },
+    });
+    const summary = ok([dep, clean('secrets', 'vault-guard')], 0);
+    expect(summary.lines).toContain('- dependencies (dep-guard): `skipped-by-deadline 40`');
+    expect(summary.lines).toContain('- dependencies (dep-guard), note online-deadline-exceeded: `online lookups stopped at the deadline; 40 packages not looked up`');
+  });
+
+  it('placeholder skips and a suppressed count: under Limits and in the row', () => {
+    const vg = withRun(clean('secrets', 'vault-guard'), { suppressed: 7, details: { filesScanned: 3, placeholderSkips: 9 } });
+    const summary = ok([clean('dependencies', 'dep-guard'), vg], 0);
+    expect(summary.lines).toContain('- secrets (vault-guard): `placeholderSkips 9`');
+    expect(rows(summary)).toContain('| secrets (vault-guard) | passed | suppressed 7 |');
+  });
+
+  it('a gate not in pull-request mode: its line above the table, and the rules sentence names it', () => {
+    const intent = { ...clean('intent', 'intent-guard'), trustBase: { ...gateTrust, withheld: 'the contract came from a spec in the head tree.' } } as GateOutcome;
+    const dep = { ...clean('dependencies', 'dep-guard'), trustBase: gateTrust } as GateOutcome;
+    const summary = ok([dep, intent], 0, { trustBase });
+    expect(summary.lines).toContain('- `NOT in pull-request mode intent intent-guard the contract came from a spec in the head tree.`');
+    expect(summary.lines).toContain(
+      'Judged commit aaaaaaa. Rules read from the base branch (commit fffffff), except for intent (intent-guard), which was not in pull-request mode.'
+    );
+  });
+
+  it('a gate skipped by the pull request body: passed what ran, with the verdict sentence under the heading', () => {
+    const summary = ok([clean('secrets', 'vault-guard')], 0, {
+      skipped: [{ role: 'intent', product: 'intent-guard', reason: 'contract-waived', detail: 'waived in the pull request body' }],
+    });
+    expect(summary.lines.slice(0, 3)).toEqual([
+      '### Conductor: passed what ran, nothing blocked; 1 of 2 gates ran',
+      '',
+      "The report's verdict: `verdict: exit 0, no gate blocked, but not every enabled gate checked something: intent had its spec waived by the pull request body.`",
+    ]);
+  });
+
+  it('every gate deferred: nothing checked, and nothing anywhere says passed', () => {
+    const summary = ok([], 0, {
+      deferred: [
+        { role: 'dependencies', product: 'dep-guard', stage: 'ci' },
+        { role: 'secrets', product: 'vault-guard', stage: 'ci' },
+      ],
+    });
+    expect(summary.lines[0]).toBe('### Conductor: nothing checked, so exit 0 here is not a clean result');
+    expect(summary.lines.join('\n')).not.toMatch(/passed|ran and none blocked/);
+  });
+
+  it('a version skew, a base that moved and node_modules not consulted: each shown in the report\'s words', () => {
+    const skew = { ...clean('secrets', 'vault-guard'), versionSkew: { expected: '1.15.4', found: '1.0.0', source: 'path', path: '/opt/bin/vault-guard' } } as GateOutcome;
+    expect(ok([clean('dependencies', 'dep-guard'), skew], 0).lines.join('\n')).toContain('- secrets (vault-guard), note conductor/version-skew: `vault-guard 1.0.0');
+    const nm = { ...clean('secrets', 'vault-guard'), nodeModulesSkipped: 'node_modules/.bin/vault-guard', trustBase: gateTrust } as GateOutcome;
+    const moved = ok([nm], 0, { trustBase: { ...trustBase, baseTip: 'b'.repeat(40) } }).lines.join('\n');
+    expect(moved).toContain('- `The base branch moved past the merge ref this run is on,');
+    expect(moved).toContain('- `node_modules/.bin not consulted: secrets (vault-guard)');
+  });
+
+  it.each([
+    ['a conductor/ note this does not know', 'conductor/sampled'],
+    ['a newer conductor note', 'conductor/scanned-first-1000-files-only'],
+  ])('%s: no summary', (_name, code) => {
+    const gate = { ...clean('secrets', 'vault-guard'), diagnostics: [{ code, message: 'only the first 1000 files were scanned' }] } as GateOutcome;
+    const summary = buildSummary(render(result([clean('dependencies', 'dep-guard'), gate], 0)), context);
+    expect([summary.built, summary.reason]).toEqual([false, 'a note this does not know']);
+  });
+
+  it('a gate note of vault-guard\'s own, with a dot in its id: lifted, never skipped', () => {
+    const vg = withRun(clean('secrets', 'vault-guard'), { diagnostics: [{ code: 'file.too_large', message: 'big.bin skipped: over 1 MiB' }] });
+    expect(ok([clean('dependencies', 'dep-guard'), vg], 0).lines).toContain('- secrets (vault-guard), note file.too_large: `big.bin skipped: over 1 MiB`');
+  });
+
+  it('the blocked heading takes its gate count from the verdict sentence, enforced gates only', () => {
+    const unenforcedHit = { ...history([at(gitleaks.findings.find((f) => f.blocking)!, 'c.js', 3)]), enforce: false } as GateOutcome;
+    const summary = ok([secrets(), unenforcedHit, clean('dependencies', 'dep-guard')], 1);
+    const verdict = summary.lines[2];
+    const said = /verdict: exit 1, ([0-9]+) blocking finding\(s\) in ([0-9]+) of ([0-9]+) enforced gate\(s\)/.exec(verdict);
+    expect(said).not.toBeNull();
+    expect(summary.lines[0]).toMatch(new RegExp(`^### Conductor: blocked, ${said![1]} blocking findings? in ${said![2]} of ${said![3]} enforced gates?$`));
+  });
+
+  it('an unenforced finding beside a skipped gate: nothing enforced blocked, and the skipped row stays skipped', () => {
+    const summary = ok([secrets(vault.findings, { enforce: false })], 0, {
+      skipped: [{ role: 'intent', product: 'intent-guard', reason: 'no-contract', detail: 'no spec' }],
+    });
+    expect(summary.lines[0]).toMatch(/^### Conductor: nothing enforced blocked; from gates that are not enforced: [0-9]+ blocking findings?$/);
+    expect(result_(summary, 'intent')).toBe('skipped');
   });
 });
