@@ -45,17 +45,22 @@ describe('parseArgs', () => {
       pr: '42',
       repo: 'acme/widgets',
       marker: undefined,
+      shallowMerge: false,
     });
   });
 
   it('leaves missing flags null rather than throwing', () => {
-    expect(parseArgs([])).toEqual({ report: null, pr: null, repo: null, marker: undefined });
+    expect(parseArgs([])).toEqual({ report: null, pr: null, repo: null, marker: undefined, shallowMerge: false });
   });
 
   it('reads --commit and --merge-of, the commit ids the summary line names', () => {
     const opts = parseArgs(['--commit', 'a'.repeat(40), '--merge-of', 'b'.repeat(40)]);
     expect([opts.commit, opts.mergeOf]).toEqual(['a'.repeat(40), 'b'.repeat(40)]);
     expect(parseArgs([]).commit).toBeUndefined();
+  });
+
+  it('reads --shallow-merge, a flag with no value', () => {
+    expect(parseArgs(['--shallow-merge', '--commit', 'a'.repeat(40)])).toMatchObject({ shallowMerge: true, commit: 'a'.repeat(40) });
   });
 
   it('reads --gh, the absolute path the action resolved before installing anything', () => {

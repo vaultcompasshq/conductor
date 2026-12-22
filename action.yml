@@ -1197,7 +1197,7 @@ runs:
         text_report_supported=0
         preview_supported=0
         adoption_proposal_supported=0
-        if conductor_help="$(env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$CONDUCTOR_BIN" run --help 2>/dev/null)"; then
+        if conductor_help="$(env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NODE_BIN -u ACTION_PATH "$CONDUCTOR_BIN" run --help 2>/dev/null)"; then
           case "$conductor_help" in
             *--text-report*) text_report_supported=1 ;;
           esac
@@ -1339,6 +1339,24 @@ runs:
         if [ "${PREVIEW:-}" = "true" ] && [ "$preview_supported" -eq 1 ]; then
           ARGS+=(--preview)
         fi
+        # THE COMMIT THIS RUN JUDGES, read before conductor runs: the checkout's
+        # HEAD, and its second parent when HEAD is a merge commit (GitHub's
+        # merge of a pull request's head into its base). On a pull_request
+        # event whose checkout is the merge ref with no readable second parent
+        # (a shallow clone), the commit that ref names in the checkout's own
+        # refs, so the summary can say HEAD is that merge without naming a
+        # head it cannot see. All from git, never from the event. Display
+        # only: the summary's one line about which commit was judged, here
+        # and on the pull request comment (published below for the post
+        # step). Nothing reads them for a decision, and a value that is not a
+        # full commit id is dropped (checked below, in the C locale).
+        judged_commit_raw="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+        judged_merge_of_raw="$(git rev-parse --verify --quiet 'HEAD^2^{commit}' 2>/dev/null || true)"
+        judged_pr_merge_raw=""
+        if [ -z "$judged_merge_of_raw" ] && [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [[ "${GITHUB_REF:-}" =~ ^refs/pull/[0-9]+/merge$ ]]; then
+          judged_pr_merge_raw="$(git rev-parse --verify --quiet "refs/remotes/${GITHUB_REF#refs/}^{commit}" 2>/dev/null || true)"
+        fi
+
         # Off PATH, which the install step put the runner temp on. Never
         # node_modules/.bin/conductor: that is the head's own install, chosen
         # by the head's own lockfile, and running it would let a pull request
@@ -1356,19 +1374,12 @@ runs:
         # every step, and conductor and the gates it spawns have no use for
         # them. (Whatever else the caller put in the job's own env is theirs:
         # a job-level GH_TOKEN or GITHUB_TOKEN that the calling workflow sets
-        # is inherited by every step and is not stripped.)
-        # THE COMMIT THIS RUN JUDGES, read before conductor runs: the checkout's
-        # HEAD, and its second parent when HEAD is a merge commit (GitHub's
-        # merge of a pull request's head into its base). Display only: the
-        # summary's one line about which commit was judged, here and on the
-        # pull request comment (published below for the post step). Nothing
-        # reads them for a decision, and a value that is not a full commit id
-        # is dropped (checked below, in the C locale).
-        judged_commit_raw="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
-        judged_merge_of_raw="$(git rev-parse --verify --quiet 'HEAD^2^{commit}' 2>/dev/null || true)"
-
+        # is inherited by every step and is not stripped.) NODE_BIN and
+        # ACTION_PATH, which this step's env sets for the summary script
+        # below, are removed too: they are this Action's, not conductor's or
+        # a gate's.
         status=0
-        env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+        env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NODE_BIN -u ACTION_PATH \
           "$CONDUCTOR_BIN" "${ARGS[@]}" || status=$?
 
         # NOTHING BELOW MAY FAIL THE STEP. errexit is off from here: a summary
@@ -1400,6 +1411,11 @@ runs:
         fi
         if [ -n "$judged_merge_of" ]; then
           printf 'judged-merge-of=%s\n' "$judged_merge_of" >> "$GITHUB_OUTPUT"
+        fi
+        judged_shallow_merge=""
+        if [ -n "$judged_commit" ] && [ -z "$judged_merge_of" ] && [ "$judged_pr_merge_raw" = "$judged_commit" ]; then
+          judged_shallow_merge="true"
+          printf 'judged-shallow-merge=true\n' >> "$GITHUB_OUTPUT"
         fi
         if [ "$text_report_supported" -eq 1 ]; then
           # The token line is the SECOND line of the report conductor wrote,
@@ -1472,9 +1488,9 @@ runs:
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             # THE SUMMARY ABOVE EVERYTHING BELOW, which is unchanged. The
             # script prints the one line saying no summary was built when the
-            # report does not add up, and when it is not there: a token that
-            # failed the check above deleted it. Its output is appended only
-            # when it exits 0; it is never handed the report's bytes, only the
+            # report does not add up, and nothing when the report has no head
+            # block or is not there (a token that failed the check above
+            # deleted it). Its output is appended only when it exits 0 in time; it is never handed the report's bytes, only the
             # path, and nothing it does can change this step's exit status.
             if [ -n "${NODE_BIN:-}" ] && [ -n "${ACTION_PATH:-}" ]; then
               summary_args=(--report "$TEXT_REPORT")
@@ -1484,8 +1500,35 @@ runs:
               if [ -n "$judged_merge_of" ]; then
                 summary_args+=(--merge-of "$judged_merge_of")
               fi
-              if summary_text="$(env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" 2>/dev/null)"; then
-                printf '%s\n\n' "$summary_text" >> "$GITHUB_STEP_SUMMARY"
+              if [ -n "$judged_shallow_merge" ]; then
+                summary_args+=(--shallow-merge)
+              fi
+              # A TIME LIMIT, so a summary script that hangs cannot hold the
+              # step: 30 seconds under timeout where the runner has it, and
+              # otherwise the script in the background with a watcher that
+              # kills it at 30 seconds (the watcher's own output goes to
+              # /dev/null, so the capture never waits on it). On a timeout,
+              # as on any failure, only the one line below is written.
+              summary_ok=0
+              if command -v timeout >/dev/null 2>&1; then
+                summary_text="$(timeout 30 env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" 2>/dev/null)" && summary_ok=1
+              else
+                summary_text="$(
+                  env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" 2>/dev/null &
+                  summary_pid=$!
+                  ( sleep 30; kill -9 "$summary_pid" ) >/dev/null 2>&1 &
+                  summary_watch=$!
+                  wait "$summary_pid"
+                  summary_rc=$?
+                  kill "$summary_watch" 2>/dev/null
+                  exit "$summary_rc"
+                )" && summary_ok=1
+              fi
+              if [ "$summary_ok" -eq 1 ]; then
+                # Nothing at all for a report with no head block.
+                if [ -n "$summary_text" ]; then
+                  printf '%s\n\n' "$summary_text" >> "$GITHUB_STEP_SUMMARY"
+                fi
               else
                 printf '%s\n\n' 'Summary not shown: the summary script did not run.' >> "$GITHUB_STEP_SUMMARY"
               fi
@@ -2309,11 +2352,14 @@ runs:
         NODE_BIN: ${{ steps.tools.outputs.node }}
         GH_BIN: ${{ steps.tools.outputs.gh }}
         # For the summary's line about which commit was judged: what the
-        # gates step recorded from git, each a full commit id or empty.
+        # gates step recorded from git, each a full commit id or empty, and
+        # whether the judged commit is the pull request's merge ref with no
+        # second parent to read.
         # Display only; the poster drops anything that is not a full commit
         # id.
         JUDGED_COMMIT: ${{ steps.gates.outputs.judged-commit }}
         JUDGED_MERGE_OF: ${{ steps.gates.outputs.judged-merge-of }}
+        JUDGED_SHALLOW_MERGE: ${{ steps.gates.outputs.judged-shallow-merge }}
       run: |
         set -eu
 
@@ -2332,5 +2378,8 @@ runs:
         fi
         if [ -n "${JUDGED_MERGE_OF:-}" ]; then
           NODE_ARGS+=(--merge-of "$JUDGED_MERGE_OF")
+        fi
+        if [ "${JUDGED_SHALLOW_MERGE:-}" = "true" ]; then
+          NODE_ARGS+=(--shallow-merge)
         fi
         "$NODE_BIN" "$ACTION_PATH/scripts/pr-comment.mjs" "${NODE_ARGS[@]}"

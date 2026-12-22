@@ -1478,10 +1478,13 @@ check most needs a developer to actually see.
 
 **What the comment looks like.** First a short summary for a person to read
 (unreleased; see the CHANGELOG): a heading with the verdict in words and
-the counts, which commit was judged, one table row per gate with blocked
-gates first, the report's own next-step line for each gate that blocked,
-and the notes that narrow the verdict. For demo pull request 8, a planted
-secret (the commit ids here are placeholders):
+the counts, the report's own lines about the run as a whole (a pull
+request that changes the rules it is judged by, by proposing control
+changes or deleting the policy, is listed first, under its own title, and
+named in the heading), which commit was judged, one table row per gate with
+blocked gates first, what to do for each gate that blocked, and the notes
+that narrow the verdict. For demo pull request 8, a planted secret (the
+commit ids here are placeholders):
 
 ```markdown
 ### Conductor: blocked, 2 blocking findings in 2 of 5 gates
@@ -1498,7 +1501,7 @@ Judged commit a1b2c3d, a merge commit whose second parent is e4f5a6b. Rules read
 
 What to do:
 
-- secrets (vault-guard) blocked. Full report: add `--gate secrets --verbose` to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+- secrets (vault-guard) blocked. Full detail: the folded report below, section secrets. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
 - secrets-history (gitleaks) blocked. ...
 
 Limits of this run:
@@ -1506,7 +1509,15 @@ Limits of this run:
 - vulnerabilities (osv-scanner), note conductor/manifests-not-handed: `Tracked files not handed to osv-scanner, ...`
 ```
 
-The summary says nothing the report does not. The Result word is read off
+Every fact in the summary is read from the report, except which commit was
+judged, which the Action reads from git in the checkout: the checked-out
+commit, and the second parent when it is a merge commit. On a
+`pull_request` run whose shallow checkout of GitHub's merge ref has no
+second parent to read, the line says `Judged commit <id>, the merge GitHub
+made for this pull request (shallow checkout: the pushed head it merges is
+not shown).` and names no head. Each of the report's lines about the run as
+a whole is shown in its own words, from a closed list; a line outside it
+means no summary. The Result word is read off
 the gate's own line: `blocked`, `would block (advisory run)`, `would block
 (proposal)`, `not enforced`, `missing`, `could not run`, `checked nothing`,
 `skipped`, `disabled`, `passed` or `nothing would block (proposal)`, and
@@ -1519,7 +1530,9 @@ inside a code span, where GitHub links, mentions and formats nothing. When
 any part of the report does not add up (a count the gate lines do not
 reach, a pass beside a gate that did not pass, a report cut short) there
 is no summary, only the line `Summary not shown: this report could not be
-read into a short summary, so only the full text below is given.`
+read into a short summary, so only the full text below is given.` A report
+with no head block, such as the Action's own note that conductor could not
+run, gets nothing above it.
 
 Under the summary, under its own `### Conductor report` heading, is the
 comment as it was before: the verdict, then one row per gate, then the

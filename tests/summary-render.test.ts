@@ -160,7 +160,7 @@ describe('the summary of a report renderText wrote', () => {
     const run = result([clean('dependencies', 'dep-guard'), secrets(vault.findings, { enforce: false })], 0);
     const summary = buildSummary(render(run));
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
-    expect(summary.lines[0]).toMatch(/^### Conductor: nothing enforced blocked; [0-9]+ from gates that are not enforced$/);
+    expect(summary.lines[0]).toBe('### Conductor: nothing enforced blocked; from gates that are not enforced: 1 blocking finding');
     expect(result_(summary, 'secrets')).toBe('not enforced');
   });
 
@@ -180,5 +180,50 @@ describe('the summary of a report renderText wrote', () => {
     }
     const outside = joined.replace(/`[^`\n]*`/g, '').replace(/https:\/\/github\.com\/vaultcompasshq\/conductor\/blob\/main\/docs\/adopter-runbook\.md#record-reviewed-findings/g, '');
     expect(outside).not.toMatch(/@|#[0-9]|\]\(|https?:|[<>]/);
+  });
+});
+
+describe('a pull request that changes the rules it is judged by, as renderText reports it', () => {
+  const base = 'f'.repeat(40);
+  const two = (): GateOutcome[] => [clean('dependencies', 'dep-guard'), clean('secrets', 'vault-guard')];
+  const context = { commit: 'a'.repeat(40) };
+
+  it('the policy removed: the line under its own title, the heading says so, and Limits never says none', () => {
+    const run = { ...result(two(), 0), trustBase: { ref: base, policyChanged: true, policyRemoved: true, refusal: null } } as unknown as RunResult;
+    const summary = buildSummary(render(run), context);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines.slice(0, 7)).toEqual([
+      '### Conductor: passed under the base rules, nothing blocked; 2 of 2 gates ran; this pull request deletes the policy file',
+      '',
+      'This pull request changes the rules it is judged by:',
+      '',
+      '- `policy-removed: this pull request deletes .guardrails.yaml; once merged, nothing is enforced on the base branch and every pull-request run is refused until a policy is back on it`',
+      '',
+      'Judged commit aaaaaaa. Rules read from the base branch (commit fffffff).',
+    ]);
+    expect(summary.lines.join('\n')).not.toMatch(/Limits of this run: (?:none|the report lists none)/);
+  });
+
+  it('two control changes proposed: the count in the report\'s words, and the heading says so', () => {
+    const run = {
+      ...result(two(), 0),
+      trustBase: { ref: base, policyChanged: true, refusal: null },
+      proposals: [
+        { product: 'conductor', role: null, line: 'gates.secrets.enforce: true -> false' },
+        { product: 'vault-guard', role: 'secrets', line: 'allowlist adds src/config.js' },
+      ],
+    } as unknown as RunResult;
+    const summary = buildSummary(render(run), context);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines.slice(0, 7)).toEqual([
+      '### Conductor: passed under the base rules, nothing blocked; 2 of 2 gates ran; 2 control changes proposed',
+      '',
+      'This pull request changes the rules it is judged by:',
+      '',
+      '- `2 control change(s) proposed in this pull request.`, listed in the full report below.',
+      '',
+      'Judged commit aaaaaaa. Rules read from the base branch (commit fffffff).',
+    ]);
+    expect(summary.lines.join('\n')).not.toMatch(/Limits of this run: (?:none|the report lists none)/);
   });
 });

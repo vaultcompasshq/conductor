@@ -7636,9 +7636,13 @@ count line to the sum of every gate's blocking count, each named finding to
 a gate with something blocking, the next-step lines one to one to the gates
 that blocked, and a `pass` only beside gates that passed, checked nothing,
 are not enforced, were skipped or disabled, or ran with a non-zero exit and
-0 blocking (shown in their own words). A report with no head block, no gate
-line, no count line under the head block or no verdict sentence under the
-gate sections gets the one line SUMMARY_UNBUILT and today's text unchanged.
+0 blocking (shown in their own words). A report with no head block (the
+Action's own note that conductor could not run) gets nothing above today's
+text. A report with no gate line gets the one line SUMMARY_UNBUILT and
+today's text unchanged, as does one with no count line under the head block
+or no verdict sentence under the gate sections, except a report whose trust
+base was refused: it has neither, so those two checks are skipped for it, no
+gate note is read, and its Limits line says no gate ran.
 Pinned by scripts/tests/summary.test.mjs (describe block "the cases a wrong
 passed would hide in"), "a clean run: passed, with nothing to do", "an
 advisory run: would block, not passed, and the next steps are there",
@@ -7647,12 +7651,50 @@ words" and "a missing gate: missing, listed above the gates that passed" in
 the same file, and, on reports renderText wrote, by tests/summary-render.test.ts
 ("a blocked run with both secrets gates on the same line: built, annotated, both counted").
 
+A PULL REQUEST THAT CHANGES ITS OWN RULES NEVER READS AS A CLEAN RUN. Every
+run-level line of the head block is matched against a closed list
+(scripts/lib/summary.mjs#RUN_LEVEL_LINES) and shown above the table in its
+own words; a line outside the list means no summary. The policy-removed
+line, and the count of control changes the count line gives (reached
+through the pointer line, whose own count has to agree with it), are shown
+under "This pull request changes the rules it is judged by:" and named in
+the heading, and a pass is then "passed under the base rules". With any
+run-level line present, Limits never says the report lists none. Pinned by
+scripts/tests/summary.test.mjs ("the policy removed: shown under the same title, named in the heading, never a plain pass",
+"a pointer and a count line that disagree on the control changes: no summary" and
+"the closed list holds every run-level line the renderer prints, each once"),
+and on renderText's output by tests/summary-render.test.ts
+("the policy removed: the line under its own title, the heading says so, and Limits never says none").
+
+A PLACE IS SHOWN ONLY WHEN IT IS CERTAIN. A file and a line are read only
+for the two secrets gates, only from the first ":N: " of a named finding,
+and never when the part before it could not be the whole subject (longer
+than a subject can be, holding the separator before the message, or cut
+short); otherwise, and for every other gate, the subject is shown as the
+report gives it, with no line (scripts/lib/summary.mjs#parseFinding).
+Pinned by scripts/tests/summary.test.mjs ("an intent finding with a place in its message: its paths, no line",
+"a path cut at 160 characters with a place in the message: the cut path, no line" and
+"the first of several places, for a secrets gate: the file and line before the message").
+
+THE COMMIT LINE IS READ FROM GIT, NEVER FROM THE EVENT. The gates step reads
+HEAD and its second parent, and on a pull_request event with no second
+parent, the merge ref in the checkout's own refs; the summary then names
+the merge and no head (scripts/lib/summary.mjs#commitLine). Pinned by
+scripts/tests/summary.test.mjs ("says it is the merge GitHub made, and does not name a head it cannot see")
+and tests/action-summary.test.ts ("a shallow checkout of the pull request merge ref: says it is that merge, from git alone").
+The summary script is run with a time limit and without the variables the
+step sets for it reaching conductor: pinned by tests/action-summary.test.ts
+("conductor and the gates do not inherit NODE_BIN or ACTION_PATH").
+
 THE LIMITS ARE A CLOSED LIST, IN THE NOTE'S OWN WORDS. Only a note line of a
 gate section (`  note ID: ` or `  ! ID: `, two spaces in) whose id is in
 scripts/lib/summary.mjs#LIMIT_NOTES is lifted, only between the report's
 count line and its verdict sentence, never from the preview block, and only
 under a gate section header; the not-covered line of the head block is
-listed too. A note-shaped line anywhere else is not read. Pinned by
+listed too. A note-shaped line anywhere else is not read. When a gate is
+missing, could not run, checked nothing or is not enforced, one more line
+says how many and points at the table, and `Limits of this run: the report
+lists none.` is printed only when nothing at all narrows the run. Pinned by
 scripts/tests/summary.test.mjs ("lifts only the closed list of notes, in their own words, and leaves every other note in the report",
 "lists the not-covered line, and never reads a note out of the preview block" and
 "a note-shaped line inside a finding message is not a note").

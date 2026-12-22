@@ -67,12 +67,14 @@ function repo(merge = false): { dir: string; head: string; second: string } {
 }
 
 /** Runs the gates step for real against a conductor shim that writes `body` as its text report and exits as told. */
-function gates(body: string, options: { exit: number; cwd?: string; node?: boolean }) {
+function gates(body: string, options: { exit: number; cwd?: string; node?: boolean; nodeBin?: string; env?: Record<string, string> }) {
   const dir = tempDir();
   const bin = path.join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
   const bodyFile = path.join(dir, 'body.txt');
   writeFileSync(bodyFile, body);
+  const envFile = path.join(dir, 'conductor-env.txt');
+  writeFileSync(envFile, '');
   const shim = path.join(bin, 'conductor');
   writeFileSync(
     shim,
@@ -82,6 +84,7 @@ function gates(body: string, options: { exit: number; cwd?: string; node?: boole
       "  printf '  --text-report <path>  write the text report too\\n'",
       '  exit 0',
       'fi',
+      `env > ${JSON.stringify(envFile)}`,
       'prev=""',
       'for arg in "$@"; do',
       `  if [ "$prev" = "--text-report" ]; then cat ${JSON.stringify(bodyFile)} > "$arg"; fi`,
@@ -121,10 +124,16 @@ function gates(body: string, options: { exit: number; cwd?: string; node?: boole
       ADVISORY: 'false',
       PREVIEW: 'false',
       TEXT_REPORT: path.join(dir, 'conductor-text-report.txt'),
-      ...(options.node === false ? {} : { NODE_BIN: process.execPath, ACTION_PATH: ROOT }),
+      ...(options.node === false ? {} : { NODE_BIN: options.nodeBin ?? process.execPath, ACTION_PATH: ROOT }),
+      ...options.env,
     },
   });
-  return { status: result.status ?? -1, summary: readFileSync(summary, 'utf8'), output: readFileSync(githubOutput, 'utf8') };
+  return {
+    status: result.status ?? -1,
+    summary: readFileSync(summary, 'utf8'),
+    output: readFileSync(githubOutput, 'utf8'),
+    conductorEnv: readFileSync(envFile, 'utf8'),
+  };
 }
 
 describe('action.yml: the summary at the top of the step summary', () => {
@@ -133,7 +142,7 @@ describe('action.yml: the summary at the top of the step summary', () => {
     const published = gates(DEMO_8, { exit: 1, cwd: checkout.dir });
     expect(published.status).toBe(1);
     // The lines end with a blank one; the step writes one blank line under them.
-    const expected = summaryModule.buildSummary(DEMO_8, { commit: checkout.head }).lines.join('\n').trimEnd();
+    const expected = summaryModule.buildSummary(DEMO_8, { commit: checkout.head, surface: 'step-summary' }).lines.join('\n').trimEnd();
     const lead = `${expected}\n\nconductor verdict: blocked (2)\n`;
     expect(published.summary.slice(0, lead.length)).toBe(lead);
     expect(published.output).toContain(`judged-commit=${checkout.head}\n`);
@@ -148,10 +157,61 @@ describe('action.yml: the summary at the top of the step summary', () => {
     );
   });
 
-  it('a report whose token does not match the exit status: the one unbuilt line, then the text as before', () => {
+  it('a shallow checkout of the pull request merge ref: says it is that merge, from git alone', () => {
+    const checkout = repo();
+    execFileSync('git', ['update-ref', 'refs/remotes/pull/5/merge', checkout.head], { cwd: checkout.dir, env: GIT_ENV });
+    const published = gates(DEMO_8, { exit: 1, cwd: checkout.dir, env: { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/5/merge' } });
+    expect(published.output).toContain('judged-shallow-merge=true\n');
+    expect(published.summary).toContain(
+      `Judged commit ${checkout.head.slice(0, 7)}, the merge GitHub made for this pull request (shallow checkout: the pushed head it merges is not shown).`
+    );
+  });
+
+  it('the same checkout on a push event, or with the ref elsewhere: the bare sentence', () => {
+    const checkout = repo();
+    execFileSync('git', ['update-ref', 'refs/remotes/pull/5/merge', checkout.head], { cwd: checkout.dir, env: GIT_ENV });
+    for (const env of [{ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/pull/5/merge' }, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/6/merge' }]) {
+      const published = gates(DEMO_8, { exit: 1, cwd: checkout.dir, env });
+      expect(published.output).not.toContain('judged-shallow-merge');
+      expect(published.summary).toContain(`Judged commit ${checkout.head.slice(0, 7)}. Rules read from`);
+    }
+  });
+
+  it('conductor and the gates do not inherit NODE_BIN or ACTION_PATH', () => {
+    const published = gates(DEMO_8, { exit: 1 });
+    expect(published.conductorEnv).toMatch(/^CONDUCTOR_BIN=/m);
+    expect(published.conductorEnv).not.toMatch(/^(?:NODE_BIN|ACTION_PATH)=/m);
+  });
+
+  it('a summary script that hangs: stopped at its time limit, the one line written, the exit status conductor\'s', () => {
+    const dir = tempDir();
+    const hang = path.join(dir, 'node');
+    writeFileSync(hang, '#!/bin/sh\nexec sleep 120\n');
+    chmodSync(hang, 0o755);
+    const started = Date.now();
+    const published = gates(DEMO_8, { exit: 1, nodeBin: hang });
+    expect(Date.now() - started).toBeLessThan(60000);
+    expect(published.status).toBe(1);
+    expect(published.summary.startsWith('Summary not shown: the summary script did not run.\n\nconductor verdict: blocked (2)\n')).toBe(true);
+  }, 90000);
+
+  it('a report with no head block: nothing above the text the step always wrote', () => {
+    const published = gates('Conductor did not produce a report on this run.\n', { exit: 2 });
+    expect(published.summary.startsWith('conductor verdict: could-not-run\n')).toBe(true);
+  });
+
+  it('the commit is read above the comment on the conductor call, which stays next to its command', () => {
+    const run = step('gates').run ?? '';
+    const offPath = run.indexOf('# Off PATH, which the install step');
+    expect(run.indexOf('judged_commit_raw=')).toBeLessThan(offPath);
+    const between = run.slice(offPath, run.indexOf('\nstatus=0\n', offPath)).split('\n');
+    expect(between.every((line) => line.trim().startsWith('#'))).toBe(true);
+  });
+
+  it('a report whose token does not match the exit status (the step deletes it): nothing above the text as before', () => {
     const published = gates(DEMO_8, { exit: 0 });
     expect(published.status).toBe(0);
-    expect(published.summary.startsWith(`${summaryModule.SUMMARY_UNBUILT}\n\nconductor verdict: unknown\n`)).toBe(true);
+    expect(published.summary.startsWith('conductor verdict: unknown\n')).toBe(true);
   });
 
   it('with no node resolved, writes exactly what it wrote before', () => {
@@ -214,6 +274,11 @@ describe('action.yml: the commit ids the poster is handed', () => {
     expect(argv.slice(argv.indexOf('--merge-of'), argv.indexOf('--merge-of') + 2)).toEqual(['--merge-of', 'b'.repeat(40)]);
   });
 
+  it('passes --shallow-merge only for exactly true', () => {
+    expect(post({ JUDGED_COMMIT: 'a'.repeat(40), JUDGED_SHALLOW_MERGE: 'true' })).toContain('--shallow-merge');
+    expect(post({ JUDGED_COMMIT: 'a'.repeat(40), JUDGED_SHALLOW_MERGE: '' })).not.toContain('--shallow-merge');
+  });
+
   it('passes none of them when they are empty', () => {
     const argv = post({});
     expect(argv).not.toContain('--commit');
@@ -223,5 +288,6 @@ describe('action.yml: the commit ids the poster is handed', () => {
   it('reads them from the gates step', () => {
     expect(step('pr-post').env?.JUDGED_COMMIT).toBe('${{ steps.gates.outputs.judged-commit }}');
     expect(step('pr-post').env?.JUDGED_MERGE_OF).toBe('${{ steps.gates.outputs.judged-merge-of }}');
+    expect(step('pr-post').env?.JUDGED_SHALLOW_MERGE).toBe('${{ steps.gates.outputs.judged-shallow-merge }}');
   });
 });
