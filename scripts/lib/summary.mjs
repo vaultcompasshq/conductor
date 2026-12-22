@@ -712,7 +712,10 @@ const FACT_VALUES = {
   'entries-distinct': INTEGER,
   lockfiles: LISTED,
   'sources-with-findings': INTEGER,
-  [OSV_TOML_FACT]: new RegExp('^[^ ].*' + OSV_TOML_TAIL.replace(/[.;]/g, '\\$&') + '$'),
+  // A plain check, not a pattern built from the words.
+  [OSV_TOML_FACT]: {
+    test: (value) => value.length > OSV_TOML_TAIL.length && !value.startsWith(' ') && value.endsWith(OSV_TOML_TAIL),
+  },
   'packages-read': INTEGER,
   'not-scanned': LISTED,
 };
