@@ -1408,12 +1408,35 @@ describe('a refused run with no gate lines', () => {
     ['a line of another shape under the refusal', (text) => text.replace('Nothing was checked.\n', 'Nothing was checked.\nsomething else\n')],
     ['a verdict sentence of another shape', (text) => text.replace('so no gate ran and nothing here is a result of any kind.', 'so all is well.')],
     ['a token other than could-not-run', (text) => text.replace('verdict-token: could-not-run', 'verdict-token: pass')],
+    ['a version line of another shape', (text) => text.replace(/^conductor [^\n]*/, 'conductor 1.3.1 and more')],
+    ['a lead line of another shape', (text) => text.replace(/\nconductor: refused the trust base [^\n]*/, '\nconductor: something else happened.')],
+    ['no body under the lead line', (text) => text.split('\n').slice(0, 5).join('\n') + '\n'],
+    ['a second run-level line', (text) => text.replace('no gate ran\n', 'no gate ran\nnew in this pull request: 1 (vulnerabilities gate; 0 already on the base)\n')],
   ])('%s: no summary', (_name, change) => {
     expect(buildSummary(change(demo('refused-invalid-policy.txt')), CONTEXT).built).toBe(false);
   });
 });
 
+describe('a refused run with a verdict sentence too long to show whole', () => {
+  it('no summary, and the reason says why', () => {
+    const text = demo('refused-invalid-policy.txt').replaceAll('27d3fe4e957be28533b14f4e09dac5c513d76528', 'r'.repeat(1500));
+    expect(buildSummary(text, CONTEXT).reason).toBe('a verdict sentence too long to show whole');
+  });
+});
+
 describe('the existing-findings block is one line about the run', () => {
+  it('a block longer than a note is shown whole, not cut at the note length', () => {
+    const words = Array.from({ length: 60 }, (_, n) => 'word' + n).join(' ');
+    const text = report({
+      token: 'pass',
+      head: [SEC(CLEAN)],
+      sections: [['secrets  vault-guard 1.15.3  exit 0  1ms'], ['existing findings: 2 on the base, not blocking.', '  ' + words]],
+      gates: 1,
+    });
+    const lines = buildSummary(text, CONTEXT).lines;
+    expect(lines).toContain('- `existing findings: 2 on the base, not blocking. ' + words + '`');
+  });
+
   it('its wrapped lines are joined, and it is counted once', () => {
     const text = report({
       token: 'pass',
@@ -1502,23 +1525,59 @@ describe('only a listed value may hold the separator, and only inside its parent
     buildSummary(report({ token: 'pass', head: [head], sections: [[header, line, THRESHOLD(suppressed)]], gates: 1 }), CONTEXT);
   const IGNORED = '  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml GHSA-x (accepted   for now)' + TAIL;
 
+  const bullet = (ids, list, extra = '') =>
+    '- vulnerabilities (osv-scanner): ' + ids.length + (ids.length === 1 ? ' advisory' : ' advisories') + ' ignored by osv-scanner.toml: ' +
+    ids.map((id) => '`' + id + '`').join(', ') + extra + '. Reasons, as written in that file: `' + list + '`. ' +
+    'Counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner.';
+
   it('the advisories osv-scanner.toml ignored: the row counts them and Limits names them', () => {
-    const summary = osvToml(IGNORED);
+    const summary = osvToml(IGNORED, 1);
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
-    expect(tableRows(summary.lines)).toContain('| vulnerabilities (osv-scanner) | passed | 2 suppressed by osv-scanner.toml |');
-    expect(summary.lines).toContain('- vulnerabilities (osv-scanner): `suppressed-by-osv-scanner.toml GHSA-x (accepted for now)' + TAIL + '`');
+    expect(tableRows(summary.lines)).toContain('| vulnerabilities (osv-scanner) | passed | 1 suppressed by osv-scanner.toml |');
+    expect(summary.lines).toContain(bullet(['GHSA-x'], 'GHSA-x (accepted for now)'));
   });
 
   it('the not-scanned list the umbrella adds may follow the suppressions', () => {
-    expect(osvToml(IGNORED + '   not-scanned 1 (b/requirements.txt)').built).toBe(true);
+    expect(osvToml(IGNORED + '   not-scanned 1 (b/requirements.txt)', 1).built).toBe(true);
   });
 
-  it('a long list of ignored advisories is cut at the note length and marked', () => {
-    const many = Array.from({ length: 40 }, (_, n) => 'GHSA-' + n + ' (reviewed)').join(', ');
-    const summary = osvToml('  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml ' + many + TAIL);
-    const line = summary.lines.find((entry) => entry.includes('suppressed-by-osv-scanner.toml'));
-    expect(line.endsWith('...`')).toBe(true);
-    expect(line.length).toBeLessThan(460);
+  it('every id is listed before the reasons, which are cut at the note length and marked; over 20, the rest are counted', () => {
+    const ids = Array.from({ length: 23 }, (_, n) => 'GHSA-' + n);
+    const many = ids.map((id) => id + ' (' + 'r'.repeat(70) + ')').join(', ');
+    const summary = osvToml('  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml ' + many + TAIL, 23);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    const line = summary.lines.find((entry) => entry.includes('ignored by osv-scanner.toml'));
+    expect(line.startsWith(bullet(ids.slice(0, 20), '').split('. Reasons')[0].replace('20 advisories', '23 advisories') + ', and 3 more ids in the full report. Reasons, as written in that file: `GHSA-0 (rrr')).toBe(true);
+    expect(line).toContain("...`. Counted by osv-scanner");
+  });
+
+  it.each([
+    ['more ids than the suppressed count', IGNORED.replace('GHSA-x (accepted', 'GHSA-y (b), GHSA-x (accepted'), 1],
+    ['a count above the ids times the lockfiles', IGNORED, 2],
+    ['the same id twice', IGNORED.replace('GHSA-x (accepted', 'GHSA-x (b), GHSA-x (accepted'), 2],
+    ['an id of another shape', IGNORED.replace('GHSA-x (accepted', 'GHSA x (accepted'), 1],
+    ['an entry with no parentheses', IGNORED.replace('GHSA-x (accepted   for now)', 'GHSA-x accepted'), 1],
+  ])('the osv-scanner.toml ids with %s: no summary', (_name, line, suppressed) => {
+    expect(osvToml(line, suppressed).reason).toBe('a gate section line of no known shape');
+  });
+
+  it('a real report whose long reasons come first still lists every id', () => {
+    const summary = buildSummary(demo('osv-toml-long-reasons.txt'), CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    const line = summary.lines.find((entry) => entry.includes('ignored by osv-scanner.toml'));
+    for (const id of ['GHSA-29mw-wpgm-hmr9', 'GHSA-35jh-r3h4-6jhm', 'GHSA-r5fr-rjxr-66jc', 'GHSA-xxjr-mmjv-4gpg']) {
+      expect(line.split('. Reasons')[0]).toContain('`' + id + '`');
+    }
+  });
+
+  it.each([
+    ['a lockfiles value that is no count and list', '  lockfiles many   sources-with-findings 0', false],
+    ['no lockfiles', '  lockfiles 0   sources-with-findings 0', true],
+    ['the same key twice in a row', '  lockfiles 1 (a)   lockfiles 1 (b)   sources-with-findings 0', false],
+    ['a packages-read that is no number', '  lockfiles 1 (a)   packages-read none', false],
+    ['the suppressions with a space before the value', '  lockfiles 1 (a.lock)   sources-with-findings 0   suppressed-by-osv-scanner.toml  GHSA-x (a)' + TAIL, false],
+  ])('the vulnerabilities facts with %s', (_name, line, built) => {
+    expect(osvToml(line, 1).built).toBe(built);
   });
 
   it.each([
@@ -1553,5 +1612,26 @@ describe('only a listed value may hold the separator, and only inside its parent
     const summary = facts('  lockfiles 1 (x)   placeholderSkips 7/package-lock.json)   sources-with-findings 0');
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(summary.lines.join('\n')).not.toContain('placeholderSkips');
+  });
+});
+
+describe('the drift score as intent-guard prints it', () => {
+  const intent = (overall) =>
+    buildSummary(
+      report({
+        token: 'pass',
+        head: [INT(CLEAN)],
+        sections: [['intent  intent-guard 1.13.1  exit 0  1ms', '  contractFound true   contractFrozen true   driftOverall ' + overall + '   driftAction proceed   budgetAction proceed']],
+        gates: 1,
+      }),
+      CONTEXT
+    );
+
+  it.each(['0', '100', '42', '33.333333333333336', '0.000001', '1e-7', '2.5e-7'])('a score of %s: built', (overall) => {
+    expect([intent(overall).built, intent(overall).reason]).toEqual([true, undefined]);
+  });
+
+  it.each(['101', '-1', '100.5', 'NaN', 'Infinity', '1e+21'])('a score of %s, which intent-guard cannot print: no summary', (overall) => {
+    expect(intent(overall).reason).toBe('a gate section line of no known shape');
   });
 });

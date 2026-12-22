@@ -1,0 +1,38 @@
+conductor 1.3.1
+verdict-token: pass
+gate dependencies (dep-guard 0.23.0): ran, exit 0, 0 blocking
+gate secrets (vault-guard 1.15.3): ran, exit 0, 0 blocking
+gate intent (intent-guard 1.13.0): ran, exit 0, 0 blocking, checked nothing, not enforced
+gate secrets-history (gitleaks 8.30.1): ran, exit 0, 0 blocking
+gate vulnerabilities (osv-scanner 2.6.0): ran, exit 0, 0 blocking
+conductor run: 5 gate(s), 0 finding(s)
+not-covered: vulnerabilities (osv-scanner): JavaScript (no lockfile), Python (requirements not pinned)
+
+dependencies  dep-guard 0.23.0  exit 0  1039ms  via dep-guard on path
+  threshold medium   suppressed 0   ignored 0
+  mode audit   corpusBuiltAt 2026-12-19T04:46:53.821Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
+  note audit-no-tamper-comparison: lib/package-lock.json: this scan has no earlier revision to compare against, so the lockfile-tamper signals that work by comparison (integrity-removed, integrity-changed, integrity-downgraded, tarball-repointed, tarball-repointed-unverified, host-changed, scheme-downgrade, local-source-changed, resolution-unreadable) could not be evaluated for any entry in this lockfile; only the specifier-based git-source and url-source signals ran
+  note pypi-names-not-checked: 1 Python dependency name in requirements.txt was read and not checked for existence: dep-guard ships no PyPI name list, and the PyPI existence check runs only with --online. Typosquat compared them with this repository's own Python names only.
+
+secrets  vault-guard 1.15.3  exit 0  517ms  via vault-guard on path
+  threshold medium   suppressed 0   ignored not reported
+  filesScanned 8   patternsActive 59   placeholderSkips 0
+
+intent  intent-guard 1.13.0  exit 0  336ms  via intent-guard on path  [not enforced]
+  threshold not reported   suppressed 0   ignored 0
+  contractFound false   contractFrozen false
+  no contract: No .intent-guard/intent-contract.yaml (or legacy .conductor/intent-contract.yaml) found and require-frozen is off, so there was no contract to check against and nothing was checked.
+  not enforced: enforce is false for this gate in .guardrails.yaml, and it checked nothing here: intent ran but found no contract to check against. This is not a clean result.
+
+secrets-history  gitleaks 8.30.1  exit 0  136ms  via gitleaks on path
+  threshold any   suppressed 0   ignored 0
+  entries-raw 0   entries-distinct 0
+
+vulnerabilities  osv-scanner 2.6.0  exit 0  658ms  via osv-scanner on path
+  not covered: JavaScript (no lockfile), Python (requirements not pinned)
+  threshold any   suppressed 4   ignored 0
+  lockfiles 1 (lib/package-lock.json)   sources-with-findings 0   suppressed-by-osv-scanner.toml GHSA-29mw-wpgm-hmr9 (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb...), GHSA-35jh-r3h4-6jhm (false positive, dev only, test fixture, reviewed by security team, approved fine...), GHSA-r5fr-rjxr-66jc (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...), GHSA-xxjr-mmjv-4gpg (cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc...); counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner   not-scanned 1 (requirements.txt)
+  note conductor/manifests-not-handed: Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: manifests, whose dependencies it sees only through a lockfile (package.json); requirements files that failed the pin check (requirements.txt).
+  ! conductor/requirements-not-scanned: requirements.txt not scanned: line 1 "requests>=2" is not pinned with ==, so any version osv-scanner reported would be a guess.
+
+verdict: exit 0, no gate blocked, but not every enabled gate checked something: intent ran but found no contract to check against.

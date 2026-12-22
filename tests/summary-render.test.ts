@@ -414,9 +414,29 @@ describe('advisories osv-scanner.toml ignored, as renderText prints them', () =>
     expect([summary.built, summary.reason]).toEqual([true, undefined]);
     expect(rows(summary)).toContain('| vulnerabilities (osv-scanner) | passed | 4 suppressed by osv-scanner.toml |');
     expect(summary.lines).toContain(
-      "- vulnerabilities (osv-scanner): `suppressed-by-osv-scanner.toml GHSA-29mw-wpgm-hmr9 (no expiry), GHSA-35jh-r3h4-6jhm (synthetic fixture); counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner`"
+      '- vulnerabilities (osv-scanner): 2 advisories ignored by osv-scanner.toml: `GHSA-29mw-wpgm-hmr9`, `GHSA-35jh-r3h4-6jhm`. ' +
+        'Reasons, as written in that file: `GHSA-29mw-wpgm-hmr9 (no expiry), GHSA-35jh-r3h4-6jhm (synthetic fixture)`. ' +
+        'Counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner.'
     );
     expect(summary.lines[0]).toContain('see the limits below');
+  });
+
+  it('long reasons before the id that matters: every id is listed ahead of the cut', () => {
+    const entries: Array<[string, string]> = [
+      ['GHSA-aaaa-innocuous', 'false positive, dev only, test fixture, reviewed by security team ok'],
+      ['GHSA-bbbb', 'y'.repeat(80)],
+      ['GHSA-cccc', 'z'.repeat(80)],
+      ['GHSA-dddd', 'w'.repeat(80)],
+      ['GHSA-CRITICAL-RCE', 'whatever'],
+    ];
+    const text = entries.map(([id, why]) => id + ' and 1 alias has been filtered out because: ' + why).join('\n') + '\nFiltered 5 vulnerabilities from output\n';
+    const summary = buildSummary(render(result([osv(text)], 0)));
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    const line = summary.lines.find((entry) => entry.includes('ignored by osv-scanner.toml')) ?? '';
+    expect(line.split('. Reasons')[0]).toBe(
+      '- vulnerabilities (osv-scanner): 5 advisories ignored by osv-scanner.toml: ' + entries.map(([id]) => '`' + id + '`').join(', ')
+    );
+    expect(line).toContain('...`. Counted by osv-scanner');
   });
 
   it('a reason that holds a key of its own gate: no summary', () => {

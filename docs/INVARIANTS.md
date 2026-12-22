@@ -7701,8 +7701,8 @@ and on renderText's output by tests/summary-render.test.ts
 ("the policy removed: the line under its own title, the heading says so, and Limits never says none" and
 "a gate not in pull-request mode: its line above the table, and the rules sentence names it").
 
-A PATH A PULL REQUEST CHOSE NEVER MAKES ITS SUMMARY VANISH, AND A REFUSAL
-WITH NO GATE LINES STILL GETS ITS HEADING. On the facts line every key
+A PATH WITH SPACES IN IT KEEPS ITS SUMMARY UNLESS IT HOLDS A FACT KEY OF
+ITS OWN GATE, AND A REFUSAL WITH NO GATE LINES STILL GETS ITS HEADING. On the facts line every key
 has its own closed value shape (scripts/lib/summary.mjs#FACT_VALUES): a
 number, a fixed word, a date, a path list, the osv-scanner.toml
 suppressions with the fixed words the normalizer ends them with. Each gate
@@ -7718,8 +7718,12 @@ not after sources-with-findings, means no summary. Every run detail a
 normalizer can write is in that list, held there by
 scripts/tests/summary-facts.test.mjs. The advisories osv-scanner.toml
 ignored are shown: the vulnerabilities row counts them in the section's
-suppressed count, and the fact is listed under Limits in its own words,
-cut at the note length. The existing-findings block
+suppressed count, and one Limits bullet names every id first (up to 20,
+then how many more), each of the shape the normalizer accepts, and only
+then the reasons as the file wrote them, cut at the note length, so no
+reason can push an id past the cut. The ids must parse out exactly: each
+once, each of that shape, and no more of them than the suppressed count
+and no fewer than that count over the lockfiles, or no summary. The existing-findings block
 is one line about the run, its wrapped lines joined back into its
 sentences. A refused run whose report is the compact refusal the renderer
 prints (the token, the trust-base line, the verdict sentence, its lead line
@@ -7734,6 +7738,9 @@ scripts/tests/summary.test.mjs ("a lockfile under a directory with three spaces 
 "the advisories osv-scanner.toml ignored: the row counts them and Limits names them",
 "the osv-scanner.toml suppressions with %s: no summary",
 "the osv-scanner.toml suppressions in another gate section: no summary",
+"every id is listed before the reasons, which are cut at the note length and marked; over 20, the rest are counted",
+"the osv-scanner.toml ids with %s: no summary",
+"a real report whose long reasons come first still lists every id",
 "its wrapped lines are joined, and it is counted once",
 "the compact refusal the renderer prints: the refused heading and the verdict sentence, no table" and
 "%s: no summary" in the describe block "a refused run with no gate lines").

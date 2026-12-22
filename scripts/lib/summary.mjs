@@ -281,6 +281,7 @@ export function gateRow(line, token) {
     threshold: null,
     offline: false,
     osvToml: false,
+    lockfileCount: 0,
     unfrozen: false,
     indexBase: false,
   };
@@ -689,6 +690,18 @@ const INTEGER = /^[0-9]{1,12}$/;
 const WORD = /^[A-Za-z][A-Za-z0-9_.-]{0,40}$/;
 const BOOLEAN = /^(?:true|false)$/;
 const LISTED = /^(?:0|[0-9]{1,6} \(.*\))$/;
+/**
+ * intent-guard 1.13.1's drift.overall as String() prints it: a number from 0
+ * to 100, either a rounded weighted score or a threshold from its own config,
+ * which may be any finite number in that range (so a long fraction, or an
+ * exponent below 1e-6).
+ */
+const DRIFT_SCORE = /^(?:100|[0-9]{1,2}(?:\.[0-9]{1,24})?|[1-9](?:\.[0-9]{1,20})?e-[0-9]{1,3})$/;
+/** An advisory id as normalizeOsvScanner accepts it (OSV_FILTERED_ID, cut by cleanReason). */
+const OSV_ID = /^[A-Za-z0-9._:-]{1,83}$/;
+/** cleanReason's longest reason: 80 characters and a marker. */
+const OSV_REASON_MAX = 83;
+const OSV_IDS_SHOWN = 20;
 /** The fixed words normalizeOsvScanner writes after the advisories osv-scanner.toml filtered. */
 const OSV_TOML_TAIL = '; counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner';
 const OSV_TOML_FACT = 'suppressed-by-osv-scanner.toml';
@@ -705,7 +718,7 @@ const FACT_VALUES = {
   placeholderSkips: INTEGER,
   contractFound: BOOLEAN,
   contractFrozen: BOOLEAN,
-  driftOverall: /^-?[0-9]{1,6}(?:\.[0-9]{1,12})?$/,
+  driftOverall: DRIFT_SCORE,
   driftAction: WORD,
   budgetAction: WORD,
   'entries-raw': INTEGER,
@@ -766,6 +779,33 @@ function factParts(line, product) {
     parts.push([key + ' ' + value, key, value]);
   }
   return parts;
+}
+
+/**
+ * The ids in the osv-scanner.toml suppressions, `<id> (<reason>)` joined by
+ * ', ' as normalizeOsvScanner writes them, or null when the list is not of
+ * that shape. A reason is text from a repository file and can hold the
+ * separator, so the list is split at every place an entry can start: a
+ * reason that forges an entry adds an id, which the count check in
+ * readSection then refuses (each id is counted at least once and at most
+ * once per lockfile).
+ */
+function osvTomlIds(value) {
+  const list = value.slice(0, value.length - OSV_TOML_TAIL.length);
+  const starts = [0];
+  for (const match of list.matchAll(/\), (?=[A-Za-z0-9._:-]{1,83} \()/g)) {
+    starts.push(match.index + 3);
+  }
+  const ids = [];
+  for (let n = 0; n < starts.length; n++) {
+    const entry = list.slice(starts[n], n + 1 < starts.length ? starts[n + 1] - 2 : list.length);
+    const parts = /^([^ ]+) \((.*)\)$/.exec(entry);
+    if (parts === null || !OSV_ID.test(parts[1]) || parts[2].length > OSV_REASON_MAX || ids.includes(parts[1])) {
+      return null;
+    }
+    ids.push(parts[1]);
+  }
+  return { ids, list };
 }
 
 const indentOf = (line) => line.length - line.trimStart().length;
@@ -831,9 +871,26 @@ function readSection(block, row, limits) {
           need(Object.hasOwn(FACT_VALUES, key), 'a fact this does not know');
           // The advisories osv-scanner.toml ignored, and why, in the
           // repository's own words: listed under Limits, cut and marked.
+          if (key === 'lockfiles') {
+            row.lockfileCount = Number(value.split(' ')[0]);
+          }
           if (key === OSV_TOML_FACT) {
-            row.osvToml = true;
-            limits.push({ group: label, text: '- ' + label + ': ' + inert(key + ' ' + value, NOTE_MAX) });
+            // Every id first, short and of a fixed shape, so no reason can
+            // push one past the cut; then the reasons, cut and marked.
+            const parsed = osvTomlIds(value);
+            need(parsed !== null, 'a gate section line of no known shape');
+            row.osvToml = parsed.ids.length;
+            const more = parsed.ids.length - OSV_IDS_SHOWN;
+            limits.push({
+              group: label,
+              text:
+                '- ' + label + ': ' + parsed.ids.length + (parsed.ids.length === 1 ? ' advisory' : ' advisories') +
+                ' ignored by osv-scanner.toml: ' +
+                parsed.ids.slice(0, OSV_IDS_SHOWN).map((id) => inert(id, OSV_REASON_MAX)).join(', ') +
+                (more > 0 ? ', and ' + more + ' more ids in the full report' : '') +
+                '. Reasons, as written in that file: ' + inert(parsed.list, NOTE_MAX) +
+                '. Counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner.',
+            });
           }
           if (LIFTED_FACTS.has(key) && value !== '0') {
             limits.push({ group: label, text: '- ' + label + ': ' + inert(key + ' ' + value, NOTE_MAX) });
@@ -851,8 +908,12 @@ function readSection(block, row, limits) {
         throw new Unreadable('a gate section line of no known shape');
     }
   }
-  // normalizeOsvScanner writes the suppressions only with a count above 0.
-  need(!row.osvToml || row.suppressed > 0, 'a gate section line of no known shape');
+  // normalizeOsvScanner writes the suppressions only with a count above 0;
+  // osv-scanner counts each id once per lockfile that carries it.
+  need(
+    row.osvToml === false || (row.suppressed >= row.osvToml && row.suppressed <= row.osvToml * row.lockfileCount),
+    'a gate section line of no known shape'
+  );
 }
 
 /**
@@ -1196,7 +1257,7 @@ function qualifiers(row) {
 
 function foundCell(row, entries) {
   const counts = [
-    ...(row.suppressed > 0 ? [row.osvToml ? row.suppressed + ' suppressed by osv-scanner.toml' : 'suppressed ' + row.suppressed] : []),
+    ...(row.suppressed > 0 ? [row.osvToml !== false ? row.suppressed + ' suppressed by osv-scanner.toml' : 'suppressed ' + row.suppressed] : []),
     ...(row.ignored > 0 ? ['ignored ' + row.ignored] : []),
   ];
   const parts = [];

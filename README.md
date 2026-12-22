@@ -1546,8 +1546,8 @@ requested` when dep-guard makes no claim and conductor asked for none), a
 dependencies threshold that is not dep-guard's default, an unfrozen draft
 intent contract, or an intent base that is the git index. Advisories that
 `osv-scanner.toml` ignored are counted in the vulnerabilities row (`4
-suppressed by osv-scanner.toml`) and listed under "Limits of this run" with
-the reasons the file gives. A file and a line are
+suppressed by osv-scanner.toml`) and listed under "Limits of this run", every
+advisory id first and then the reasons the file gives. A file and a line are
 shown only for the two secrets gates, only when nothing in the finding's
 line could make them the wrong place, and a history finding is never paired
 with a working-tree one. Every line of the report between its count line
