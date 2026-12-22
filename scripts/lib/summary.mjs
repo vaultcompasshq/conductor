@@ -372,17 +372,21 @@ function checkCounts(kind, count, rows) {
   need(rows.every((row) => !(row.ran && row.blocking > 0 && row.result === RESULTS.unmapped)), 'blocking findings the token does not account for');
 }
 
-/** Which commit was judged, from the ids the Action recorded. Never from the report. */
-export function commitLine({ commit, mergeOf, prHead } = {}, rules = null) {
+/**
+ * Which commit was judged, from the ids the Action recorded from git (the
+ * checkout's HEAD and, on a merge commit, its second parent). Never from the
+ * report, and never from the event's head commit id: on a pull request the
+ * second parent of GitHub's merge commit is the head that was pushed, which
+ * is what a reader matches against the pull request.
+ */
+export function commitLine({ commit, mergeOf } = {}, rules = null) {
   const short = (sha) => sha.slice(0, 7);
   const valid = (sha) => typeof sha === 'string' && SHA.test(sha);
   let line;
   if (!valid(commit)) {
     line = 'The judged commit was not recorded.';
-  } else if (valid(prHead) && prHead === commit) {
-    line = `Judged commit ${short(commit)}, the head of this pull request.`;
-  } else if (valid(prHead) && valid(mergeOf) && mergeOf === prHead) {
-    line = `Judged commit ${short(commit)}, the merge of this pull request's head ${short(prHead)} into its base.`;
+  } else if (valid(mergeOf)) {
+    line = `Judged commit ${short(commit)}, a merge commit whose second parent is ${short(mergeOf)}.`;
   } else {
     line = `Judged commit ${short(commit)}.`;
   }
@@ -432,9 +436,9 @@ function foundCell(row, entries) {
 /**
  * The summary: `{ built: true, lines }`, or `{ built: false, lines:
  * [SUMMARY_UNBUILT], reason }` when any part of the report does not fit.
- * `context` holds the judged commit, the second parent of a merge commit and
- * the pull request's head, each a full commit id or absent; the Action
- * records them, and the report is never read for them.
+ * `context` holds the judged commit and the second parent of a merge commit,
+ * each a full commit id or absent; the Action records them from git, and the
+ * report is never read for them.
  */
 export function buildSummary(reportText, context = {}) {
   try {

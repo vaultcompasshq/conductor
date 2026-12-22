@@ -3,7 +3,7 @@
 //
 //   "$NODE_BIN" "$ACTION_PATH/scripts/pr-comment.mjs" \
 //     --report <file> --pr <number> --repo <owner/repo> --gh "$GH_BIN" \
-//     [--commit <sha>] [--merge-of <sha>] [--pr-head <sha>]
+//     [--commit <sha>] [--merge-of <sha>]
 //
 // NODE_BIN and GH_BIN are absolute paths the action resolved in its first
 // step, before any gate package was installed.
@@ -11,7 +11,7 @@
 // It reads conductor's own text report off disk and hands it to
 // `postReport` (scripts/lib/pr-comment.mjs) to post or update as a sticky
 // pull request comment, with the summary above it (scripts/lib/summary.mjs,
-// the same code the step summary is rendered by). The three commit ids are
+// the same code the step summary is rendered by). The two commit ids are
 // for the summary's one line about which commit was judged; each is used
 // only when it is a full commit id.
 //
@@ -34,7 +34,7 @@ import { composeCommentBody } from './lib/summary.mjs';
 
 /**
  * `--report <file> --pr <number> --repo <owner/repo> [--marker <text>] [--gh <path>]
- * [--commit <sha>] [--merge-of <sha>] [--pr-head <sha>]`.
+ * [--commit <sha>] [--merge-of <sha>]`.
  */
 export function parseArgs(argv) {
   const opts = {
@@ -45,9 +45,8 @@ export function parseArgs(argv) {
     gh: undefined,
     commit: undefined,
     mergeOf: undefined,
-    prHead: undefined,
   };
-  const ids = { '--commit': 'commit', '--merge-of': 'mergeOf', '--pr-head': 'prHead' };
+  const ids = { '--commit': 'commit', '--merge-of': 'mergeOf' };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--report') {
@@ -112,7 +111,7 @@ function warn(message) {
 }
 
 function main() {
-  const { report, pr, repo, marker, gh, commit, mergeOf, prHead } = parseArgs(process.argv.slice(2));
+  const { report, pr, repo, marker, gh, commit, mergeOf } = parseArgs(process.argv.slice(2));
 
   if (!report || !pr || !repo) {
     warn(
@@ -159,7 +158,7 @@ function main() {
 
   const run = (argv) => ghRun(argv, gh === undefined || gh === '' ? 'gh' : gh);
   const buildBody = (text, bodyMarker) =>
-    composeCommentBody(text, bodyMarker, { commit, mergeOf, prHead }, buildCommentBody);
+    composeCommentBody(text, bodyMarker, { commit, mergeOf }, buildCommentBody);
   const result = postReport({ run, repo, pr, reportText, marker, writeBodyFile, buildBody });
   if (!result.posted) {
     warn(result.warning);

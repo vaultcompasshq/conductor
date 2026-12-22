@@ -35,7 +35,7 @@ const demo = (name) => readFileSync(path.join(FIXTURES, name), 'utf8');
 
 const COMMIT = '4f769cb0'.padEnd(40, '1');
 const HEAD_SHA = '9d0e5a7c'.padEnd(40, '2');
-const CONTEXT = { commit: COMMIT, mergeOf: HEAD_SHA, prHead: HEAD_SHA };
+const CONTEXT = { commit: COMMIT, mergeOf: HEAD_SHA };
 const RUNBOOK = 'https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings';
 const BACKTICK = String.fromCharCode(0x60);
 const RLO = String.fromCharCode(0x202e);
@@ -74,7 +74,7 @@ describe('the demo pull requests', () => {
     expect(summary.lines).toEqual([
       '### Conductor: blocked, 2 blocking findings in 2 of 5 gates',
       '',
-      "Judged commit 4f769cb, the merge of this pull request's head 9d0e5a7 into its base. Rules read from the base branch (commit f9c2072).",
+      'Judged commit 4f769cb, a merge commit whose second parent is 9d0e5a7. Rules read from the base branch (commit f9c2072).',
       '',
       '| Gate | Result | What it found |',
       '|---|---|---|',
@@ -97,12 +97,12 @@ describe('the demo pull requests', () => {
   });
 
   it('demo 16: four advisories on one gate, the cell capped with the count of the rest', () => {
-    const summary = buildSummary(demo('demo-pr-16.txt'), { commit: COMMIT, prHead: COMMIT });
+    const summary = buildSummary(demo('demo-pr-16.txt'), { commit: COMMIT });
     expect(summary.built).toBe(true);
     expect(summary.lines.slice(0, 11)).toEqual([
       '### Conductor: blocked, 4 blocking findings in 1 of 5 gates',
       '',
-      'Judged commit 4f769cb, the head of this pull request. Rules read from the base branch (commit f9c2072).',
+      'Judged commit 4f769cb. Rules read from the base branch (commit f9c2072).',
       '',
       '| Gate | Result | What it found |',
       '|---|---|---|',
@@ -130,7 +130,7 @@ describe('the demo pull requests', () => {
   it('demo 8 as the comment posted it, without the pointer line: built, with no rules sentence', () => {
     const summary = buildSummary(demo('demo-pr-8-as-posted.txt'), CONTEXT);
     expect(summary.built).toBe(true);
-    expect(summary.lines[2]).toBe("Judged commit 4f769cb, the merge of this pull request's head 9d0e5a7 into its base.");
+    expect(summary.lines[2]).toBe('Judged commit 4f769cb, a merge commit whose second parent is 9d0e5a7.');
   });
 });
 
@@ -467,9 +467,9 @@ describe('the commit line', () => {
     [{}, 'The judged commit was not recorded.'],
     [{ commit: 'not-a-sha' }, 'The judged commit was not recorded.'],
     [{ commit: COMMIT }, 'Judged commit 4f769cb.'],
-    [{ commit: COMMIT, prHead: COMMIT }, 'Judged commit 4f769cb, the head of this pull request.'],
-    [CONTEXT, "Judged commit 4f769cb, the merge of this pull request's head 9d0e5a7 into its base."],
-    [{ commit: COMMIT, mergeOf: COMMIT, prHead: HEAD_SHA }, 'Judged commit 4f769cb.'],
+    [CONTEXT, 'Judged commit 4f769cb, a merge commit whose second parent is 9d0e5a7.'],
+    [{ commit: COMMIT, mergeOf: 'short' }, 'Judged commit 4f769cb.'],
+    [{ mergeOf: HEAD_SHA }, 'The judged commit was not recorded.'],
   ])('%j', (context, line) => {
     expect(commitLine(context)).toBe(line);
   });
@@ -511,7 +511,7 @@ describe('scripts/step-summary.mjs', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'conductor-step-summary-'));
     const file = path.join(dir, 'report.txt');
     writeFileSync(file, demo('demo-pr-8.txt'));
-    const result = run(['--report', file, '--commit', COMMIT, '--merge-of', HEAD_SHA, '--pr-head', HEAD_SHA]);
+    const result = run(['--report', file, '--commit', COMMIT, '--merge-of', HEAD_SHA]);
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(`${buildSummary(demo('demo-pr-8.txt'), CONTEXT).lines.join('\n')}\n`);
   });

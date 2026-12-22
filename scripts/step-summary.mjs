@@ -3,7 +3,7 @@
 // the step summary:
 //
 //   "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" --report <file> \
-//     [--commit <sha>] [--merge-of <sha>] [--pr-head <sha>]
+//     [--commit <sha>] [--merge-of <sha>]
 //
 // It prints the lines buildSummary (scripts/lib/summary.mjs) renders, the
 // same lines the pull request comment carries, to stdout, and the gates step
@@ -17,10 +17,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { SUMMARY_UNBUILT, buildSummary } from './lib/summary.mjs';
 
-/** `--report <file> [--commit <sha>] [--merge-of <sha>] [--pr-head <sha>]`. */
+/** `--report <file> [--commit <sha>] [--merge-of <sha>]`. */
 export function parseArgs(argv) {
-  const opts = { report: null, commit: undefined, mergeOf: undefined, prHead: undefined };
-  const names = { '--report': 'report', '--commit': 'commit', '--merge-of': 'mergeOf', '--pr-head': 'prHead' };
+  const opts = { report: null, commit: undefined, mergeOf: undefined };
+  const names = { '--report': 'report', '--commit': 'commit', '--merge-of': 'mergeOf' };
   for (let i = 0; i < argv.length; i += 1) {
     const name = names[argv[i]];
     if (name !== undefined) {
@@ -32,14 +32,14 @@ export function parseArgs(argv) {
 }
 
 function main() {
-  const { report, commit, mergeOf, prHead } = parseArgs(process.argv.slice(2));
+  const { report, commit, mergeOf } = parseArgs(process.argv.slice(2));
   let text = null;
   try {
     text = report === null ? null : readFileSync(report, 'utf8');
   } catch {
     text = null;
   }
-  const lines = text === null ? [SUMMARY_UNBUILT] : buildSummary(text, { commit, mergeOf, prHead }).lines;
+  const lines = text === null ? [SUMMARY_UNBUILT] : buildSummary(text, { commit, mergeOf }).lines;
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 

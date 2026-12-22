@@ -52,9 +52,9 @@ describe('parseArgs', () => {
     expect(parseArgs([])).toEqual({ report: null, pr: null, repo: null, marker: undefined });
   });
 
-  it('reads --commit, --merge-of and --pr-head, the commit ids the summary line names', () => {
-    const opts = parseArgs(['--commit', 'a'.repeat(40), '--merge-of', 'b'.repeat(40), '--pr-head', 'c'.repeat(40)]);
-    expect([opts.commit, opts.mergeOf, opts.prHead]).toEqual(['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)]);
+  it('reads --commit and --merge-of, the commit ids the summary line names', () => {
+    const opts = parseArgs(['--commit', 'a'.repeat(40), '--merge-of', 'b'.repeat(40)]);
+    expect([opts.commit, opts.mergeOf]).toEqual(['a'.repeat(40), 'b'.repeat(40)]);
     expect(parseArgs([]).commit).toBeUndefined();
   });
 
@@ -159,12 +159,12 @@ describe('the pr-comment CLI', () => {
     const text = readFileSync(path.join(path.dirname(SCRIPT), 'tests', 'fixtures', 'summary', 'demo-pr-8.txt'), 'utf8');
     writeFileSync(reportFile, text);
     const commit = '4f769cb0'.padEnd(40, '1');
-    const run = runCli(['--report', reportFile, '--pr', '42', '--repo', 'acme/widgets', '--commit', commit, '--pr-head', commit], { bin });
+    const run = runCli(['--report', reportFile, '--pr', '42', '--repo', 'acme/widgets', '--commit', commit], { bin });
     expect(run.status).toBe(0);
     const body = readFileSync(readArgv(record)[1][3].slice('body=@'.length), 'utf8');
     const lines = body.split('\n');
     expect(lines[0]).toBe('<!-- conductor-report: pr-comment -->');
-    const summary = buildSummary(text, { commit, prHead: commit }).lines;
+    const summary = buildSummary(text, { commit }).lines;
     expect(lines.slice(1, 1 + summary.length)).toEqual(summary);
     expect(lines[1]).toBe('### Conductor: blocked, 2 blocking findings in 2 of 5 gates');
     expect(body).toContain('\n### Conductor report\n\nconductor verdict: blocked (2)\n');

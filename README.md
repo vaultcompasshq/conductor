@@ -1486,7 +1486,7 @@ secret (the commit ids here are placeholders):
 ```markdown
 ### Conductor: blocked, 2 blocking findings in 2 of 5 gates
 
-Judged commit a1b2c3d, the merge of this pull request's head e4f5a6b into its base. Rules read from the base branch (commit f9c2072).
+Judged commit a1b2c3d, a merge commit whose second parent is e4f5a6b. Rules read from the base branch (commit f9c2072).
 
 | Gate | Result | What it found |
 |---|---|---|

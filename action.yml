@@ -1136,10 +1136,6 @@ runs:
         # (no node found), the step summary is what it was before.
         NODE_BIN: ${{ steps.tools.outputs.node }}
         ACTION_PATH: ${{ github.action_path }}
-        # The pull request's head commit, display only: the summary says
-        # whether the judged commit is that head or GitHub's merge of it.
-        # Empty outside a pull request.
-        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -eu
         # Inherited by conductor and every gate it spawns. A gate reads its own
@@ -1399,7 +1395,12 @@ runs:
             judged_merge_of="$judged_merge_of_raw"
           fi
         fi
-        printf 'judged-commit=%s\njudged-merge-of=%s\n' "$judged_commit" "$judged_merge_of" >> "$GITHUB_OUTPUT"
+        if [ -n "$judged_commit" ]; then
+          printf 'judged-commit=%s\n' "$judged_commit" >> "$GITHUB_OUTPUT"
+        fi
+        if [ -n "$judged_merge_of" ]; then
+          printf 'judged-merge-of=%s\n' "$judged_merge_of" >> "$GITHUB_OUTPUT"
+        fi
         if [ "$text_report_supported" -eq 1 ]; then
           # The token line is the SECOND line of the report conductor wrote,
           # read from the file and from no other source, and taken as data:
@@ -1482,9 +1483,6 @@ runs:
               fi
               if [ -n "$judged_merge_of" ]; then
                 summary_args+=(--merge-of "$judged_merge_of")
-              fi
-              if [[ "${PR_HEAD_SHA:-}" =~ $commit_shape ]]; then
-                summary_args+=(--pr-head "$PR_HEAD_SHA")
               fi
               if summary_text="$(env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$NODE_BIN" "$ACTION_PATH/scripts/step-summary.mjs" "${summary_args[@]}" 2>/dev/null)"; then
                 printf '%s\n\n' "$summary_text" >> "$GITHUB_STEP_SUMMARY"
@@ -2311,12 +2309,11 @@ runs:
         NODE_BIN: ${{ steps.tools.outputs.node }}
         GH_BIN: ${{ steps.tools.outputs.gh }}
         # For the summary's line about which commit was judged: what the
-        # gates step recorded (each a full commit id or empty) and the pull
-        # request's head. Display only; the poster drops anything that is not
-        # a full commit id.
+        # gates step recorded from git, each a full commit id or empty.
+        # Display only; the poster drops anything that is not a full commit
+        # id.
         JUDGED_COMMIT: ${{ steps.gates.outputs.judged-commit }}
         JUDGED_MERGE_OF: ${{ steps.gates.outputs.judged-merge-of }}
-        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -eu
 
@@ -2335,8 +2332,5 @@ runs:
         fi
         if [ -n "${JUDGED_MERGE_OF:-}" ]; then
           NODE_ARGS+=(--merge-of "$JUDGED_MERGE_OF")
-        fi
-        if [ -n "${PR_HEAD_SHA:-}" ]; then
-          NODE_ARGS+=(--pr-head "$PR_HEAD_SHA")
         fi
         "$NODE_BIN" "$ACTION_PATH/scripts/pr-comment.mjs" "${NODE_ARGS[@]}"

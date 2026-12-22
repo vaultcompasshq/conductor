@@ -67,7 +67,7 @@ function repo(merge = false): { dir: string; head: string; second: string } {
 }
 
 /** Runs the gates step for real against a conductor shim that writes `body` as its text report and exits as told. */
-function gates(body: string, options: { exit: number; cwd?: string; node?: boolean; prHead?: string }) {
+function gates(body: string, options: { exit: number; cwd?: string; node?: boolean }) {
   const dir = tempDir();
   const bin = path.join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -122,7 +122,6 @@ function gates(body: string, options: { exit: number; cwd?: string; node?: boole
       PREVIEW: 'false',
       TEXT_REPORT: path.join(dir, 'conductor-text-report.txt'),
       ...(options.node === false ? {} : { NODE_BIN: process.execPath, ACTION_PATH: ROOT }),
-      PR_HEAD_SHA: options.prHead ?? '',
     },
   });
   return { status: result.status ?? -1, summary: readFileSync(summary, 'utf8'), output: readFileSync(githubOutput, 'utf8') };
@@ -140,12 +139,12 @@ describe('action.yml: the summary at the top of the step summary', () => {
     expect(published.output).toContain(`judged-commit=${checkout.head}\n`);
   });
 
-  it('names the merge of the pull request head when the judged commit is one', () => {
+  it('names the second parent when the judged commit is a merge commit', () => {
     const checkout = repo(true);
-    const published = gates(DEMO_8, { exit: 1, cwd: checkout.dir, prHead: checkout.second });
+    const published = gates(DEMO_8, { exit: 1, cwd: checkout.dir });
     expect(published.output).toContain(`judged-merge-of=${checkout.second}\n`);
     expect(published.summary).toContain(
-      `Judged commit ${checkout.head.slice(0, 7)}, the merge of this pull request's head ${checkout.second.slice(0, 7)} into its base.`
+      `Judged commit ${checkout.head.slice(0, 7)}, a merge commit whose second parent is ${checkout.second.slice(0, 7)}.`
     );
   });
 
@@ -163,14 +162,18 @@ describe('action.yml: the summary at the top of the step summary', () => {
 
   it('outside a repository records no commit, and says so in the summary', () => {
     const published = gates(DEMO_8, { exit: 1 });
-    expect(published.output).not.toMatch(/judged-commit=[0-9a-f]/);
+    expect(published.output).not.toMatch(/judged-/);
     expect(published.summary).toContain('The judged commit was not recorded.');
   });
 
-  it('reads node, the action path and the pull request head from the step env', () => {
+  it('reads node and the action path from the step env, and no commit id from the event', () => {
     expect(step('gates').env?.NODE_BIN).toBe('${{ steps.tools.outputs.node }}');
     expect(step('gates').env?.ACTION_PATH).toBe('${{ github.action_path }}');
-    expect(step('gates').env?.PR_HEAD_SHA).toBe('${{ github.event.pull_request.head.sha }}');
+    // The judged commit comes from git in the checkout, never from github.sha or
+    // the event's head.sha (the trust-base rule in tests/action.test.ts).
+    for (const id of ['gates', 'pr-post']) {
+      expect(Object.values(step(id).env ?? {}).join('\n')).not.toMatch(/github\.sha|head\.sha/);
+    }
     expect(step('gates').run).toMatch(/"\$NODE_BIN" "\$ACTION_PATH\/scripts\/step-summary\.mjs"/);
   });
 });
@@ -198,7 +201,6 @@ describe('action.yml: the commit ids the poster is handed', () => {
         GH_BIN: '/resolved/gh',
         JUDGED_COMMIT: '',
         JUDGED_MERGE_OF: '',
-        PR_HEAD_SHA: '',
         ...env,
       },
     });
@@ -206,23 +208,20 @@ describe('action.yml: the commit ids the poster is handed', () => {
     return readFileSync(record, 'utf8').split('\n').filter((line) => line !== '');
   }
 
-  it('passes --commit, --merge-of and --pr-head when the steps published them', () => {
-    const argv = post({ JUDGED_COMMIT: 'a'.repeat(40), JUDGED_MERGE_OF: 'b'.repeat(40), PR_HEAD_SHA: 'b'.repeat(40) });
+  it('passes --commit and --merge-of when the gates step published them', () => {
+    const argv = post({ JUDGED_COMMIT: 'a'.repeat(40), JUDGED_MERGE_OF: 'b'.repeat(40) });
     expect(argv.slice(argv.indexOf('--commit'), argv.indexOf('--commit') + 2)).toEqual(['--commit', 'a'.repeat(40)]);
     expect(argv.slice(argv.indexOf('--merge-of'), argv.indexOf('--merge-of') + 2)).toEqual(['--merge-of', 'b'.repeat(40)]);
-    expect(argv.slice(argv.indexOf('--pr-head'), argv.indexOf('--pr-head') + 2)).toEqual(['--pr-head', 'b'.repeat(40)]);
   });
 
   it('passes none of them when they are empty', () => {
     const argv = post({});
     expect(argv).not.toContain('--commit');
     expect(argv).not.toContain('--merge-of');
-    expect(argv).not.toContain('--pr-head');
   });
 
-  it('reads them from the gates step and the event', () => {
+  it('reads them from the gates step', () => {
     expect(step('pr-post').env?.JUDGED_COMMIT).toBe('${{ steps.gates.outputs.judged-commit }}');
     expect(step('pr-post').env?.JUDGED_MERGE_OF).toBe('${{ steps.gates.outputs.judged-merge-of }}');
-    expect(step('pr-post').env?.PR_HEAD_SHA).toBe('${{ github.event.pull_request.head.sha }}');
   });
 });
