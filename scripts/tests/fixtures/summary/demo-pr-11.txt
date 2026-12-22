@@ -1,0 +1,46 @@
+conductor 1.3.0
+verdict-token: blocked (2)
+gate dependencies (dep-guard 0.23.0): ran, exit 0, 0 blocking
+gate secrets (vault-guard 1.15.3): ran, exit 0, 0 blocking
+gate intent (intent-guard 1.13.0): ran, exit 1, 2 blocking
+gate secrets-history (gitleaks 8.30.1): ran, exit 0, 0 blocking
+gate vulnerabilities (osv-scanner 2.6.0): ran, exit 0, 0 blocking
+findings: 2 (2 blocking):
+finding: BLOCKING intent-guard intent-guard/budget.protected_paths src/billing/charge.js: Touched protected path(s): src/billing/charge.js
+finding: BLOCKING intent-guard intent-guard/drift.scope_creep contract: scope_creep: Out-of-scope touched: "Do not touch billing" (matched: billing)
+control-changes: count at report line 42; 0 proposed; verdict at report line 46
+next-step: intent (intent-guard) blocked. Full report: add --gate intent --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+conductor run: 5 gate(s), 2 finding(s)
+
+dependencies  dep-guard 0.23.0  exit 0  376ms  via dep-guard on path
+  threshold medium   suppressed 0   ignored 0
+  mode base   corpusBuiltAt 2026-12-19T04:46:53.821Z   lockfileFormat pnpm   online false   lookups 0   skipped-by-deadline 0
+  note pnpm-no-install-script-flag: pnpm-lock.yaml: pnpm lockfiles do not record install-script metadata; the install-script check is skipped for this lockfile
+
+secrets  vault-guard 1.15.3  exit 0  260ms  via vault-guard on path
+  threshold medium   suppressed 0   ignored not reported
+  filesScanned 15   patternsActive 59   placeholderSkips 0
+
+intent  intent-guard 1.13.0  exit 1  286ms  via intent-guard on path
+  contract: the repository's own frozen .intent-guard/intent-contract.yaml   base: f9c20729fafbfad6497cb10973ad4c8c7fbd1509
+  BLOCKING  critical* intent-guard/budget.protected_paths  src/billing/charge.js
+      Touched protected path(s): src/billing/charge.js
+  BLOCKING  high*     intent-guard/drift.scope_creep  contract: scope_creep
+      Out-of-scope touched: "Do not touch billing" (matched: billing)
+  threshold not reported   suppressed 0   ignored 0
+  contractFound true   contractFrozen true   driftOverall 71   driftAction soft_block   budgetAction hard_block
+
+secrets-history  gitleaks 8.30.1  exit 0  790ms  via gitleaks on path
+  threshold any   suppressed 0   ignored 0
+  entries-raw 0   entries-distinct 0
+
+vulnerabilities  osv-scanner 2.6.0  exit 0  402ms  via osv-scanner on path
+  threshold any   suppressed 0   ignored 0
+  lockfiles 1 (pnpm-lock.yaml)   sources-with-findings 0
+  note conductor/manifests-not-handed: Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: workflow files, which can pin actions (.github/workflows/gates.yml, .github/workflows/security.yml).
+
+  pull-request mode: rules from f9c20729fafbfad6497cb10973ad4c8c7fbd1509. 0 control change(s) proposed in this pull request.
+
+* severity assigned by the umbrella; that gate reports no per-finding severity.
+
+verdict: exit 1, 2 blocking finding(s) in 1 of 5 enforced gate(s).

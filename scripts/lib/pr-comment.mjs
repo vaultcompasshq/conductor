@@ -221,11 +221,11 @@ export function headBlock(reportText) {
  * reads it (directly under the named findings), never a line of that shape
  * anywhere else.
  */
-function readHead(reportText) {
+export function readHead(reportText) {
   const lines = String(reportText).split('\n');
   const token = TOKEN_LINE.exec(lines[1] ?? '');
   if (!VERSION_LINE.test(lines[0] ?? '') || token === null) {
-    return { head: null, pointerAt: -1 };
+    return { head: null, pointerAt: -1, nextSteps: [], countAt: -1 };
   }
   // A PROPOSAL TOKEN IS READ ONLY WITH ITS LINE, as the gates step reads it:
   // line 3 must be the fixed proposal line, carrying the token's own number.
@@ -235,12 +235,17 @@ function readHead(reportText) {
   if (token[1].startsWith('proposal')) {
     const line = PROPOSAL_LINE.exec(lines[2] ?? '');
     if (line === null || (token[1] !== 'proposal-nothing-checked' && token[1] !== `proposal (${line[1]})`)) {
-      return { head: null, pointerAt: -1 };
+      return { head: null, pointerAt: -1, nextSteps: [], countAt: -1 };
     }
   }
   const head = { token: token[1], runLevel: [], gates: [], findings: [], notCovered: [] };
   let named = 0;
   let pointerAt = -1;
+  // Read for the summary above the comment (scripts/lib/summary.mjs), and
+  // never copied into the lead below: the next-step lines passed over, and
+  // where the report's count line is, or -1.
+  const nextSteps = [];
+  let countAt = -1;
   // The first line the loop below did not take.
   let next = lines.length;
   for (let i = 2; i < lines.length && i < HEAD_LINES_MAX; i += 1) {
@@ -296,6 +301,7 @@ function readHead(reportText) {
       next += 1;
     }
     for (let steps = 0; steps < NEXT_STEP_MAX && next < HEAD_LINES_MAX && NEXT_STEP_LINE.test(lines[next] ?? ''); steps += 1) {
+      nextSteps.push(lines[next]);
       next += 1;
     }
     const pending = [];
@@ -310,13 +316,14 @@ function readHead(reportText) {
     // ends at, the one place it is printed, and only whole. Shown under the
     // gate rows.
     if (next < HEAD_LINES_MAX && REPORT_COUNT_LINE.test(lines[next] ?? '')) {
+      countAt = next;
       const line = lines[next + 1] ?? '';
       if (line.length <= HEAD_LINE_MAX && NOT_COVERED_LINE.test(line)) {
         head.notCovered.push(line);
       }
     }
   }
-  return { head, pointerAt };
+  return { head, pointerAt, nextSteps, countAt };
 }
 
 /**
@@ -356,22 +363,27 @@ function headLines(head) {
  * A report with a head block gets the verdict line, one row per gate and the
  * named findings above the report, and the report itself collapsed under
  * them: still whole but for the control-changes pointer line, which is for
- * the Action (issue 264), still fenced, one click away. Any other body (a note
+ * the Action (issue 264), still fenced, one click away.
+ *
+ * `reserve`: characters something placed above this body takes (the summary,
+ * scripts/lib/summary.mjs#composeCommentBody), taken out of the report's
+ * room so the whole comment stays under the same limit. 0 by default, which
+ * is the body as it always was. Any other body (a note
  * that conductor could not run, a report with no per-gate line) is posted
  * as it always was. The room the
  * head takes comes out of the report's limit, so the body stays under what
  * GitHub accepts.
  */
-export function buildCommentBody(reportText, marker = MARKER) {
+export function buildCommentBody(reportText, marker = MARKER, reserve = 0) {
   const { head: block, pointerAt } = readHead(reportText);
   const head = headLines(block);
   // No gate row, no new layout: a report from a conductor older than the head
   // block has the version and the token and nothing else to lead with, and
   // collapsing it would hide the whole answer behind a bare verdict line.
   if (block === null || block.gates.length === 0) {
-    return [marker, '### Conductor report', '', fenceReport(truncateReport(reportText)), ''].join('\n');
+    return [marker, '### Conductor report', '', fenceReport(truncateReport(reportText, Math.max(1000, COMMENT_LIMIT - reserve))), ''].join('\n');
   }
-  const room = Math.max(1000, COMMENT_LIMIT - head.join('\n').length);
+  const room = Math.max(1000, COMMENT_LIMIT - head.join('\n').length - reserve);
   // THE POINTER LINE IS FOR THE ACTION (issue 264). It tells the gates step
   // at which lines of the report FILE the control changes and the verdict
   // are; a reviewer reading the comment has no use for it, and its numbers
@@ -498,6 +510,10 @@ export function updateCommentArgs(repo, commentId, bodyFile) {
  * argument. Injected rather than hardcoded to `node:fs` so a test can assert
  * on exactly what was written without touching a real filesystem.
  *
+ * `buildBody(reportText, marker)` makes the body; buildCommentBody by
+ * default. scripts/pr-comment.mjs passes the one that adds the summary above
+ * it (scripts/lib/summary.mjs#composeCommentBody).
+ *
  * NEVER THROWS. A posting failure -- most commonly the read-only
  * `GITHUB_TOKEN` Actions hands a fork `pull_request`, but also a rate limit
  * or a transient API error -- is exactly the case this exists to degrade
@@ -505,9 +521,9 @@ export function updateCommentArgs(repo, commentId, bodyFile) {
  * an exception, and nothing here can fail the action or change the gate's
  * own verdict.
  */
-export function postReport({ run, repo, pr, reportText, marker = MARKER, writeBodyFile }) {
+export function postReport({ run, repo, pr, reportText, marker = MARKER, writeBodyFile, buildBody = buildCommentBody }) {
   try {
-    const bodyFile = writeBodyFile(buildCommentBody(reportText, marker));
+    const bodyFile = writeBodyFile(buildBody(reportText, marker));
 
     const listed = run(listCommentsArgs(repo, pr));
     const comments = JSON.parse(listed.stdout || '[]');

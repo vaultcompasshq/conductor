@@ -1,0 +1,48 @@
+conductor 1.3.0
+verdict-token: blocked (2)
+gate dependencies (dep-guard 0.23.0): ran, exit 0, 0 blocking
+gate secrets (vault-guard 1.15.3): ran, exit 1, 1 blocking
+gate intent (intent-guard 1.13.0): ran, exit 0, 0 blocking
+gate secrets-history (gitleaks 8.30.1): ran, exit 3, 1 blocking
+gate vulnerabilities (osv-scanner 2.6.0): ran, exit 0, 0 blocking
+findings: 2 (2 blocking):
+finding: BLOCKING vault-guard vault-guard/doppler-token tests/fixtures/config.json:2: Possible secret of type 'doppler-token'
+finding: BLOCKING gitleaks gitleaks/generic-api-key tests/fixtures/config.json:2: Detected a Generic API Key, potentially exposing access to various services and sensitive operations.
+control-changes: count at report line 44; 0 proposed; verdict at report line 48
+next-step: secrets (vault-guard) blocked. Full report: add --gate secrets --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+next-step: secrets-history (gitleaks) blocked. Full report: add --gate secrets-history --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+conductor run: 5 gate(s), 2 finding(s)
+
+dependencies  dep-guard 0.23.0  exit 0  240ms  via dep-guard on path
+  threshold medium   suppressed 0   ignored 0
+  mode base   corpusBuiltAt 2026-12-19T04:46:53.821Z   lockfileFormat pnpm   online false   lookups 0   skipped-by-deadline 0
+  note pnpm-no-install-script-flag: pnpm-lock.yaml: pnpm lockfiles do not record install-script metadata; the install-script check is skipped for this lockfile
+
+secrets  vault-guard 1.15.3  exit 1  188ms  via vault-guard on path
+  BLOCKING  critical  vault-guard/doppler-token  tests/fixtures/config.json:2:27
+      Possible secret of type 'doppler-token'
+  threshold medium   suppressed 0   ignored not reported
+  filesScanned 16   patternsActive 59   placeholderSkips 0
+
+intent  intent-guard 1.13.0  exit 0  187ms  via intent-guard on path
+  contract: the repository's own frozen .intent-guard/intent-contract.yaml   base: f9c20729fafbfad6497cb10973ad4c8c7fbd1509
+  threshold not reported   suppressed 0   ignored 0
+  contractFound true   contractFrozen true   driftOverall 0   driftAction proceed   budgetAction ok
+
+secrets-history  gitleaks 8.30.1  exit 3  460ms  via gitleaks on path
+  BLOCKING  high*     gitleaks/generic-api-key  tests/fixtures/config.json:2:5
+      Detected a Generic API Key, potentially exposing access to various services and sensitive operations.
+      commit 6b6d835  fingerprint 6b6d8354d080a05157fb2cc07690ca46548c6d96:tests/fixtures/config.json:generic-api-key:2  also in 327a05d
+  threshold any   suppressed 0   ignored 0
+  entries-raw 2   entries-distinct 1
+
+vulnerabilities  osv-scanner 2.6.0  exit 0  268ms  via osv-scanner on path
+  threshold any   suppressed 0   ignored 0
+  lockfiles 1 (pnpm-lock.yaml)   sources-with-findings 0
+  note conductor/manifests-not-handed: Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: workflow files, which can pin actions (.github/workflows/gates.yml, .github/workflows/security.yml).
+
+  pull-request mode: rules from f9c20729fafbfad6497cb10973ad4c8c7fbd1509. 0 control change(s) proposed in this pull request.
+
+* severity assigned by the umbrella; that gate reports no per-finding severity.
+
+verdict: exit 1, 2 blocking finding(s) in 2 of 5 enforced gate(s).

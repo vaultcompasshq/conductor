@@ -1,0 +1,64 @@
+conductor 1.3.0
+verdict-token: blocked (4)
+new in this pull request: 4 (vulnerabilities gate; 0 already on the base)
+gate dependencies (dep-guard 0.23.0): ran, exit 0, 0 blocking
+gate secrets (vault-guard 1.15.3): ran, exit 0, 0 blocking
+gate intent (intent-guard 1.13.0): ran, exit 0, 0 blocking
+gate secrets-history (gitleaks 8.30.1): ran, exit 0, 0 blocking
+gate vulnerabilities (osv-scanner 2.6.0): ran, exit 1, 4 blocking
+findings: 4 (4 blocking):
+finding: BLOCKING osv-scanner osv-scanner/GHSA-35jh-r3h4-6jhm lodash@4.17.20 (pnpm-lock.yaml) fix 4.17.21: Command Injection in lodash
+finding: BLOCKING osv-scanner osv-scanner/GHSA-r5fr-rjxr-66jc lodash@4.17.20 (pnpm-lock.yaml) fix 4.18.0: lodash vulnerable to Code Injection via '_.template' imports key names
+finding: BLOCKING osv-scanner osv-scanner/GHSA-29mw-wpgm-hmr9 lodash@4.17.20 (pnpm-lock.yaml) fix 4.17.21: Regular Expression Denial of Service (ReDoS) in lodash
+finding: BLOCKING osv-scanner osv-scanner/GHSA-xxjr-mmjv-4gpg lodash@4.17.20 (pnpm-lock.yaml) fix 4.17.23: Lodash has Prototype Pollution Vulnerability in '_.unset', '_.omit', and '_.pullAt' functions
+control-changes: count at report line 60; 0 proposed; verdict at report line 64
+next-step: vulnerabilities (osv-scanner) blocked. Full report: add --gate vulnerabilities --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+conductor run: 5 gate(s), 4 finding(s)
+
+dependencies  dep-guard 0.23.0  exit 0  684ms  via dep-guard on path
+  threshold medium   suppressed 0   ignored 0
+  mode base   corpusBuiltAt 2026-12-19T04:46:53.821Z   lockfileFormat pnpm   online false   lookups 0   skipped-by-deadline 0
+  note pnpm-no-install-script-flag: pnpm-lock.yaml: pnpm lockfiles do not record install-script metadata; the install-script check is skipped for this lockfile
+  note delta-new-lock-entries: pnpm-lock.yaml: 1 lockfile entry is new in this change with no earlier resolution behind them, so the lockfile-tamper signals that work by comparison (integrity-removed, integrity-changed, integrity-downgraded, tarball-repointed, tarball-repointed-unverified, host-changed, scheme-downgrade, local-source-changed, resolution-unreadable) could not be evaluated for it
+
+secrets  vault-guard 1.15.3  exit 0  213ms  via vault-guard on path
+  threshold medium   suppressed 0   ignored not reported
+  filesScanned 15   patternsActive 59   placeholderSkips 0
+
+intent  intent-guard 1.13.0  exit 0  228ms  via intent-guard on path
+  contract: the repository's own frozen .intent-guard/intent-contract.yaml   base: f9c20729fafbfad6497cb10973ad4c8c7fbd1509
+  threshold not reported   suppressed 0   ignored 0
+  contractFound true   contractFrozen true   driftOverall 0   driftAction proceed   budgetAction ok
+
+secrets-history  gitleaks 8.30.1  exit 0  609ms  via gitleaks on path
+  threshold any   suppressed 0   ignored 0
+  entries-raw 0   entries-distinct 0
+
+vulnerabilities  osv-scanner 2.6.0  exit 1  868ms  via osv-scanner on path
+  BLOCKING  high*     osv-scanner/GHSA-35jh-r3h4-6jhm  lodash@4.17.20 (pnpm-lock.yaml)  fix 4.17.21  introduced
+      Command Injection in lodash
+  BLOCKING  high*     osv-scanner/GHSA-r5fr-rjxr-66jc  lodash@4.17.20 (pnpm-lock.yaml)  fix 4.18.0  introduced
+      lodash vulnerable to Code Injection via `_.template` imports key names
+  BLOCKING  medium*   osv-scanner/GHSA-29mw-wpgm-hmr9  lodash@4.17.20 (pnpm-lock.yaml)  fix 4.17.21  introduced
+      Regular Expression Denial of Service (ReDoS) in lodash
+  BLOCKING  medium*   osv-scanner/GHSA-xxjr-mmjv-4gpg  lodash@4.17.20 (pnpm-lock.yaml)  fix 4.17.23  introduced
+      Lodash has Prototype Pollution Vulnerability in `_.unset`, `_.omit`, and `_.pullAt` functions
+  to clear a blocking advisory that lists a fix: move the package to its "fix" version or later.
+    osv-scanner names the package and the lockfile. It does not say whether your own manifest names the
+    package or which dependency brings it in, so this report cannot either; "pnpm why <package>" shows it.
+    - your manifest names it: raise the version there and update the lockfile.
+    - another package brings it in (a transitive dependency): upgrade that package to a release that takes
+      the fixed version, or pin the fixed version yourself with "overrides" in pnpm-workspace.yaml or "pnpm.overrides" in package.json, whichever your pnpm version reads (pnpm).
+    - neither can be done yet: an [[IgnoredVulns]] entry in osv-scanner.toml with a reason and an ignoreUntil
+      date. The cost: the advisory stops blocking while the vulnerable version stays installed, and a pull
+      request is judged by the base branch's osv-scanner.toml, so the entry counts once it is merged there.
+  threshold any   suppressed 0   ignored 0
+  base comparison  f9c20729fafbfad6497cb10973ad4c8c7fbd1509  introduced 4  present-on-base 0  present-on-base: block (blocking)
+  lockfiles 1 (pnpm-lock.yaml)   sources-with-findings 1
+  note conductor/manifests-not-handed: Tracked files not handed to osv-scanner, which is handed lockfiles only, so its verdict does not cover them: workflow files, which can pin actions (.github/workflows/gates.yml, .github/workflows/security.yml).
+
+  pull-request mode: rules from f9c20729fafbfad6497cb10973ad4c8c7fbd1509. 0 control change(s) proposed in this pull request.
+
+* severity assigned by the umbrella; that gate reports no per-finding severity.
+
+verdict: exit 1, 4 blocking finding(s) in 1 of 5 enforced gate(s).
