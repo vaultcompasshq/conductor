@@ -527,7 +527,8 @@ unreachable, an i/o timeout on the dial or the read, a connection reset by
 peer, a DNS lookup that failed (no such host, server misbehaving, i/o
 timeout, no answer from DNS server, temporary failure in name resolution),
 context deadline exceeded, and an HTTP proxy that refused the CONNECT
-(Forbidden, Proxy Authentication Required). A TLS failure and every other
+(Forbidden, Proxy Authentication Required, each optionally followed by a
+space and the proxy's own note). A TLS failure and every other
 cause read by the first-line rule, unchanged. The line is matched after
 colour codes, control characters and a CRLF line end are removed
 (`osvUnreachableReason`, src/gate-runner.ts#osvUnreachableReason, with the

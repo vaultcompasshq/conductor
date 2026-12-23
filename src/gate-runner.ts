@@ -530,8 +530,12 @@ const OSV_NO_ANSWER_CAUSES: readonly string[] = [
   String.raw`(?:read|write) tcp [^ ]+->[^ ]+: (?:read|write): connection reset by peer`,
   String.raw`dial tcp: lookup [^ ]+(?: on [^ ]+)?: (?:no such host|server misbehaving|i\/o timeout|no answer from DNS server|Temporary failure in name resolution)`,
   String.raw`context deadline exceeded(?: \(Client\.Timeout exceeded while awaiting headers\))?`,
-  String.raw`Forbidden`,
-  String.raw`Proxy Authentication Required`,
+  // An HTTP proxy that refused the CONNECT. Go's client reports the reason
+  // phrase from the proxy's status line, which a proxy may extend with its own
+  // note ("Forbidden - blocked by policy"), so anything after a space is part
+  // of the same cause.
+  String.raw`Forbidden(?: .+)?`,
+  String.raw`Proxy Authentication Required(?: .+)?`,
 ];
 
 /**
