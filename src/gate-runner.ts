@@ -508,15 +508,47 @@ const OSV_PROGRESS: readonly RegExp[] = [
 ];
 
 /**
- * osv-scanner's error line when its query to api.osv.dev got no response at
- * all (tests/fixtures/stated-reason-captures.json): refused, unresolved, a
- * proxy that turned it away, or a deadline. The group is the part that names
- * the request and the cause; the whole line is longer than the excerpt, so
- * the cause was what got cut. An answer from the database, such as a server
- * error or a refused query, is a different line and does not match.
+ * The causes after which osv-scanner's batch query got no answer at all, as
+ * Go's net and net/http word them (tests/fixtures/stated-reason-captures.json
+ * holds the refused proxy; the others are constructed in that form in
+ * tests/stated-reason.test.ts): connection refused, network is unreachable,
+ * an i/o timeout on the dial or the read, a connection reset, a DNS lookup
+ * that failed (no such host, server misbehaving, i/o timeout, no answer from
+ * DNS server, temporary failure in name resolution), context deadline
+ * exceeded, and an HTTP proxy that refused the CONNECT (Forbidden, Proxy
+ * Authentication Required). Any of them may follow "proxyconnect tcp: ",
+ * which says the step that failed was reaching the proxy. Each is the whole
+ * cause, to the end of the line. A TLS failure is not here: something
+ * answered, and what it said is not known to mean the database was not
+ * reached.
  */
-const OSV_UNREACHABLE =
-  /^Error during extraction: \(extracting as vulnmatch\/osvdev\) (?:max retries exceeded: attempt \d+: )?((?:request failed: )?(?:Post|Get) "https:\/\/api\.osv\.dev\/[^"]*": .+)$/;
+const OSV_NO_ANSWER_CAUSES: readonly string[] = [
+  String.raw`dial tcp [^ ]+: connect: connection refused`,
+  String.raw`dial tcp [^ ]+: connect: network is unreachable`,
+  String.raw`dial tcp [^ ]+: i\/o timeout`,
+  String.raw`read tcp [^ ]+->[^ ]+: i\/o timeout`,
+  String.raw`(?:read|write) tcp [^ ]+->[^ ]+: (?:read|write): connection reset by peer`,
+  String.raw`dial tcp: lookup [^ ]+(?: on [^ ]+)?: (?:no such host|server misbehaving|i\/o timeout|no answer from DNS server|Temporary failure in name resolution)`,
+  String.raw`context deadline exceeded(?: \(Client\.Timeout exceeded while awaiting headers\))?`,
+  String.raw`Forbidden`,
+  String.raw`Proxy Authentication Required`,
+];
+
+/**
+ * osv-scanner's error line when its batch query to api.osv.dev got no answer
+ * (OSV_NO_ANSWER_CAUSES). Only the batch query: a request for an advisory's
+ * details (Get .../v1/vulns/...) is sent after the batch query was answered,
+ * so the database was reached. The group is the part that names the request
+ * and the cause; the whole line is longer than the excerpt, so the cause was
+ * what got cut. An answer from the database, such as a server error or a
+ * refused query, a TLS failure, and every other cause do not match, and are
+ * read by the first-line rule.
+ */
+const OSV_UNREACHABLE = new RegExp(
+  String.raw`^Error during extraction: \(extracting as vulnmatch\/osvdev\) (?:max retries exceeded: attempt \d+: )?` +
+    String.raw`((?:request failed: )?Post "https:\/\/api\.osv\.dev\/v1\/querybatch": (?:proxyconnect tcp: )?` +
+    `(?:${OSV_NO_ANSWER_CAUSES.join('|')}))$`
+);
 
 /** The sentence added to the reason when osv-scanner did not reach its database. Fixed text, never the gate's. */
 const OSV_UNREACHABLE_DETAIL =

@@ -257,7 +257,7 @@ describe('osv-scanner that could not reach its database', () => {
     "request failed: Post 'https://api.osv.dev/v1/querybatch': proxyconnect tcp: dial tcp 127.0.0.1:9: " +
     'connect: connection refused';
 
-  function run(stderr: string): RunResult {
+  function run(stderr: string, writeStub?: (bin: string) => void): RunResult {
     const repo = tempDir();
     const git = (...args: string[]): string =>
       execFileSync('git', ['-c', 'user.email=test@example.invalid', '-c', 'user.name=test', ...args], {
@@ -271,7 +271,11 @@ describe('osv-scanner that could not reach its database', () => {
     const bin = tempDir();
     // The stdout the real binary printed beside every one of these: valid
     // JSON with no results, which must never read as a clean scan.
-    stubGate(bin, 'osv-scanner', { stdout: '{"results":[]}', stderr, exit: 127, version: '2.6.0' });
+    if (writeStub === undefined) {
+      stubGate(bin, 'osv-scanner', { stdout: '{"results":[]}', stderr, exit: 127, version: '2.6.0' });
+    } else {
+      writeStub(bin);
+    }
     const gate: GatePolicy = {
       role: 'vulnerabilities',
       product: 'osv-scanner',
@@ -357,5 +361,109 @@ describe('osv-scanner that could not reach its database', () => {
       detail: GENERIC,
       ...(said === undefined ? {} : { gateSaid: said }),
     });
+  });
+
+  // Which lines say the batch query got no answer. Every cause but the
+  // captured refused proxy is constructed, in the words Go's net and net/http
+  // use for it, on the captured line's shape.
+  const QUERY = 'https://api.osv.dev/v1/querybatch';
+  const line = (cause: string, url = QUERY, prefix = osvdev): string =>
+    `${prefix}max retries exceeded: attempt 4: request failed: Post "${url}": ${cause}`;
+  const withLine = (text: string): string => `${progress}\n${text}\n`;
+  const said = (cause: string, url = QUERY): string => `request failed: Post '${url}': ${cause}`;
+
+  it.each([
+    ['connection refused (constructed)', 'dial tcp 34.149.80.19:443: connect: connection refused'],
+    ['the proxy refused (the captured cause)', 'proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'],
+    ['no such host (constructed)', 'dial tcp: lookup api.osv.dev on 127.0.0.53:53: no such host'],
+    ['no such host, no resolver named (constructed)', 'dial tcp: lookup api.osv.dev: no such host'],
+    ['the resolver misbehaved (constructed)', 'dial tcp: lookup api.osv.dev on 10.0.0.2:53: server misbehaving'],
+    ['the resolver timed out (constructed)', 'dial tcp: lookup api.osv.dev on 10.0.0.2:53: i/o timeout'],
+    ['the proxy name did not resolve (constructed)', 'proxyconnect tcp: dial tcp: lookup proxy.example.invalid: no such host'],
+    ['the dial timed out (constructed)', 'dial tcp 34.149.80.19:443: i/o timeout'],
+    ['the read timed out (constructed)', 'read tcp 10.0.0.5:50312->34.149.80.19:443: i/o timeout'],
+    ['the client deadline (constructed)', 'context deadline exceeded (Client.Timeout exceeded while awaiting headers)'],
+    ['the network is unreachable (constructed)', 'dial tcp 34.149.80.19:443: connect: network is unreachable'],
+    ['the connection was reset (constructed)', 'read tcp 10.0.0.5:50312->34.149.80.19:443: read: connection reset by peer'],
+    ['the proxy answered 403 (constructed, the form the PR run saw)', 'Forbidden'],
+    ['the proxy wanted credentials (constructed)', 'Proxy Authentication Required'],
+  ])('not reached: %s', (_label, cause) => {
+    const gate = run(withLine(line(cause))).gates[0]!;
+
+    expect(gate.couldNotRun?.detail).toBe(`${GENERIC} ${UNREACHABLE}`);
+    expect(gate.couldNotRun?.gateSaid).toBe(said(cause));
+  });
+
+  const REFUSED_CAUSE = 'dial tcp 34.149.80.19:443: connect: connection refused';
+  it.each([
+    [
+      'a TLS failure (constructed)',
+      line('tls: failed to verify certificate: x509: certificate signed by unknown authority'),
+    ],
+    [
+      'a request for advisory details, sent after the batch query was answered (constructed)',
+      line(REFUSED_CAUSE, 'https://api.osv.dev/v1/vulns/GHSA-xxxx-xxxx-xxxx').replace('Post "', 'Get "'),
+    ],
+    ['a Get of the batch query url (constructed)', line(REFUSED_CAUSE).replace('Post "', 'Get "')],
+    ['text before the line (constructed)', `warning: ${line(REFUSED_CAUSE)}`],
+    ['text after the cause (constructed)', `${line(REFUSED_CAUSE)} then tls: handshake failure`],
+    ['a host spelt without its dots (constructed)', line(REFUSED_CAUSE, 'https://apixosvxdev/v1/querybatch')],
+    ['a host that only starts with api.osv.dev (constructed)', line(REFUSED_CAUSE, 'https://api.osv.dev.example.invalid/v1/querybatch')],
+    ['another host with the same path (constructed)', line(REFUSED_CAUSE, 'https://example.invalid/v1/querybatch')],
+    ['no slash after the host (constructed)', line(REFUSED_CAUSE, 'https://api.osv.devv1/querybatch')],
+    ['the request without the extraction prefix (constructed)', `request failed: Post "${QUERY}": ${REFUSED_CAUSE}`],
+    [
+      'another extractor (constructed)',
+      line(REFUSED_CAUSE, QUERY, 'Error during extraction: (extracting as javascript/packagelockjson) '),
+    ],
+  ])('the first-line rule: %s', (_label, text) => {
+    const stderr = withLine(text);
+    const gate = run(stderr).gates[0]!;
+
+    expect(gate.couldNotRun?.detail).toBe(GENERIC);
+    expect(gate.couldNotRun?.gateSaid).toBe(gateStatedReason(stderr, '{"results":[]}', false));
+  });
+
+  it('a CRLF line end and colour codes (constructed): still matched, quoted clean', () => {
+    const cause = 'dial tcp 34.149.80.19:443: connect: connection refused';
+    for (const text of [`${line(cause)}\r`, `\x1b[31m${line(cause)}\x1b[0m`]) {
+      const gate = run(withLine(text)).gates[0]!;
+
+      expect(gate.couldNotRun?.detail).toBe(`${GENERIC} ${UNREACHABLE}`);
+      expect(gate.couldNotRun?.gateSaid).toBe(said(cause));
+    }
+  });
+
+  it('killed by a signal after printing the line (constructed): the signal reason, no sentence', () => {
+    const stderr = OSV_UNREACHABLE;
+    const result = run(stderr, (bin) => {
+      writeFileSync(path.join(bin, 'osv-scanner.stderr'), stderr);
+      const script = [
+        '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then echo 2.6.0; exit 0; fi',
+        `cat ${JSON.stringify(path.join(bin, 'osv-scanner.stderr'))} >&2`,
+        'kill -9 $$',
+      ];
+      writeFileSync(path.join(bin, 'osv-scanner'), `${script.join('\n')}\n`, { mode: 0o755 });
+    });
+    const gate = result.gates[0]!;
+
+    expect(gate.exitCode).toBeNull();
+    expect(gate.couldNotRun).toEqual({
+      reason: 'gate-error',
+      detail: 'the gate was killed by signal SIGKILL before it exited.',
+    });
+  });
+
+  it('another gate printing the same line (constructed): no sentence', () => {
+    const bin = tempDir();
+    stubGate(bin, 'vault-guard', { stdout: '', stderr: OSV_UNREACHABLE, exit: 2, version: '1.10.0' });
+    const outcome = runGate(
+      { role: 'secrets', product: 'vault-guard', enabled: true, stage: 'commit', enforce: true, excludedByCli: false, options: {} },
+      { repoRoot: tempDir(), staged: true, pathValue: bin }
+    );
+
+    expect(outcome.couldNotRun?.detail).toBe('the gate exited 2, which it uses for "could not run".');
+    expect(outcome.couldNotRun?.gateSaid).not.toMatch(/^request failed/);
   });
 });
