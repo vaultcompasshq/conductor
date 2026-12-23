@@ -1671,7 +1671,13 @@ function summaryLines(reportText, context) {
     out.push('This pull request changes the rules it is judged by:', '', ...facts.rules, '');
   }
   if (other.length > 0) {
-    out.push('What the report says about this run as a whole:', '', ...other.map((entry) => '- ' + entry.lead + inert(entry.line.trim(), entry.max ?? NOTE_MAX)), '');
+    // One push per line, not a spread (issue 297): `other` carries one line per
+    // proposal, a count the pull request decides.
+    out.push('What the report says about this run as a whole:', '');
+    for (const entry of other) {
+      out.push('- ' + entry.lead + inert(entry.line.trim(), entry.max ?? NOTE_MAX));
+    }
+    out.push('');
   }
   out.push(
     commitLine(context, rules.sentence),

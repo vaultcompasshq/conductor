@@ -285,6 +285,21 @@ function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean)
 export const FINDINGS_SHOWN_PER_GATE = 20;
 
 /**
+ * Appends every item, one push at a time (issue 297). Never
+ * `target.push(...items)` for a list whose length the input decides: a
+ * spread passes each item as its own argument, a call can take only so many
+ * (about 125,000 on Node 22), and past that it throws "Maximum call stack
+ * size exceeded". A gate section is such a list: a gate that could not run
+ * prints its stderr into it one line per line, and --verbose prints every
+ * finding.
+ */
+export function appendAll<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) {
+    target.push(item);
+  }
+}
+
+/**
  * The base comparison under the vulnerabilities gate's threshold line: the
  * ref, the two counts, the base policy and what it means here, then one line
  * per lockfile the comparison was unavailable for. Nothing on a run with no
@@ -2788,7 +2803,7 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
 
   if (!refused) {
     for (const gate of result.gates) {
-      lines.push(...gateSection(gate, Boolean(options.verbose)));
+      appendAll(lines, gateSection(gate, Boolean(options.verbose)));
     }
   }
 
@@ -2807,7 +2822,8 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
   // Where the pull-request-mode block starts, as an index into `lines`.
   const trustAt = lines.length + 1;
   if (trust.lines.length > 0) {
-    lines.push('', ...trust.lines);
+    lines.push('');
+    appendAll(lines, trust.lines);
   }
 
   // A derived severity is marked with a trailing asterisk above; say what
