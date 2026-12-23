@@ -1,5 +1,5 @@
 {
-  "about": "Raw stderr bytes, colour codes kept, captured on 2026-10-17 for the stated-reason rule (gateStatedReason). Every entry was captured from the real tool at the version named; none is constructed. The absolute path of the scratch repository in the vault-guard error line, and of the scratch directory in the osv-scanner lines, is replaced with <repo>, the only edit. See tests/fixtures/README.md.",
+  "about": "Raw stderr bytes, colour codes kept, captured on 2026-10-17, or on the date an entry gives, for the stated-reason rule (gateStatedReason). Every entry was captured from the real tool at the version named; none is constructed. The absolute path of the scratch repository in the vault-guard error line, and of the scratch directory in the osv-scanner lines, is replaced with <repo>, the only edit. See tests/fixtures/README.md.",
   "vault-guard-1.10.0-incomplete": {
     "tool": "vault-guard 1.10.0",
     "how": "vault-guard scan -f json, FORCE_COLOR=1, in a repository with one file at mode 000 and nothing else to report.",
@@ -29,5 +29,17 @@
     "how": "osv-scanner scan source --format json with conductor's own --lockfile arguments for a truncated, invalid package-lock.json and a valid requirements.txt, and --no-resolve. Captured on 2026-10-18 for audit finding N4. The scratch directory's absolute path, written by osv-scanner with and without its leading slash, is replaced with <repo>.",
     "exit": 127,
     "stderr": "Starting filesystem walk for root: /\nScanned <repo>/requirements.txt file and found 1 package\nEnd status: 0 dirs visited, 2 inodes visited, 2 Extract calls, 1.683791ms elapsed, 1.684ms wall time\nError during extraction: (extracting as javascript/packagelockjson) <repo>/package-lock.json: could not extract: unexpected end of JSON input\nextraction failed on specified lockfile\n"
+  },
+  "osv-scanner-2.6.0-database-unreachable": {
+    "tool": "osv-scanner 2.6.0",
+    "how": "osv-scanner scan source --format json with a --lockfile argument for each of one pnpm-lock.yaml, HTTPS_PROXY and HTTP_PROXY set to http://127.0.0.1:9 (nothing listens there), so api.osv.dev could not be reached. Captured on 2026-12-23. The scratch directory's absolute path is replaced with <repo>.",
+    "exit": 127,
+    "stderr": "Starting filesystem walk for root: /\nScanned <repo>/pnpm-lock.yaml file and found 1 package\nEnd status: 0 dirs visited, 1 inodes visited, 1 Extract calls, 297.422\u00b5s elapsed, 297.498\u00b5s wall time\nError during extraction: (extracting as vulnmatch/osvdev) max retries exceeded: attempt 4: request failed: Post \"https://api.osv.dev/v1/querybatch\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n"
+  },
+  "osv-scanner-2.6.0-database-unreachable-with-config": {
+    "tool": "osv-scanner 2.6.0",
+    "how": "The same with an osv-scanner.toml at the root that ignores one advisory: osv-scanner scan source --format json with a --lockfile argument for each of a pnpm-lock.yaml and a uv.lock, HTTPS_PROXY and HTTP_PROXY set to http://127.0.0.1:9 (nothing listens there), so api.osv.dev could not be reached. Captured on 2026-12-23. The scratch directory's absolute path is replaced with <repo>.",
+    "exit": 127,
+    "stderr": "Starting filesystem walk for root: /\nScanned <repo>/pnpm-lock.yaml file and found 1 package\nScanned <repo>/uv.lock file and found 1 package\nEnd status: 0 dirs visited, 2 inodes visited, 2 Extract calls, 485.251\u00b5s elapsed, 485.373\u00b5s wall time\nLoaded filter from: <repo>/osv-scanner.toml\nError during extraction: (extracting as vulnmatch/osvdev) max retries exceeded: attempt 4: request failed: Post \"https://api.osv.dev/v1/querybatch\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n<repo>/osv-scanner.toml has unused ignores:\n - GHSA-xxxx-xxxx-xxxx\n"
   }
 }

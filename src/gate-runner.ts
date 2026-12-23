@@ -507,6 +507,70 @@ const OSV_PROGRESS: readonly RegExp[] = [
   /^End status: /,
 ];
 
+/**
+ * The causes after which osv-scanner's batch query got no answer at all, as
+ * Go's net and net/http word them (tests/fixtures/stated-reason-captures.json
+ * holds the refused proxy; the others are constructed in that form in
+ * tests/stated-reason.test.ts): connection refused, network is unreachable,
+ * an i/o timeout on the dial or the read, a connection reset, a DNS lookup
+ * that failed (no such host, server misbehaving, i/o timeout, no answer from
+ * DNS server, temporary failure in name resolution), context deadline
+ * exceeded, and an HTTP proxy that refused the CONNECT (Forbidden, Proxy
+ * Authentication Required). Any of them may follow "proxyconnect tcp: ",
+ * which says the step that failed was reaching the proxy. Each is the whole
+ * cause, to the end of the line. A TLS failure is not here: something
+ * answered, and what it said is not known to mean the database was not
+ * reached.
+ */
+const OSV_NO_ANSWER_CAUSES: readonly string[] = [
+  String.raw`dial tcp [^ ]+: connect: connection refused`,
+  String.raw`dial tcp [^ ]+: connect: network is unreachable`,
+  String.raw`dial tcp [^ ]+: i\/o timeout`,
+  String.raw`read tcp [^ ]+->[^ ]+: i\/o timeout`,
+  String.raw`(?:read|write) tcp [^ ]+->[^ ]+: (?:read|write): connection reset by peer`,
+  String.raw`dial tcp: lookup [^ ]+(?: on [^ ]+)?: (?:no such host|server misbehaving|i\/o timeout|no answer from DNS server|Temporary failure in name resolution)`,
+  String.raw`context deadline exceeded(?: \(Client\.Timeout exceeded while awaiting headers\))?`,
+  String.raw`Forbidden`,
+  String.raw`Proxy Authentication Required`,
+];
+
+/**
+ * osv-scanner's error line when its batch query to api.osv.dev got no answer
+ * (OSV_NO_ANSWER_CAUSES). Only the batch query: a request for an advisory's
+ * details (Get .../v1/vulns/...) is sent after the batch query was answered,
+ * so the database was reached. The group is the part that names the request
+ * and the cause; the whole line is longer than the excerpt, so the cause was
+ * what got cut. An answer from the database, such as a server error or a
+ * refused query, a TLS failure, and every other cause do not match, and are
+ * read by the first-line rule.
+ */
+const OSV_UNREACHABLE = new RegExp(
+  String.raw`^Error during extraction: \(extracting as vulnmatch\/osvdev\) (?:max retries exceeded: attempt \d+: )?` +
+    String.raw`((?:request failed: )?Post "https:\/\/api\.osv\.dev\/v1\/querybatch": (?:proxyconnect tcp: )?` +
+    `(?:${OSV_NO_ANSWER_CAUSES.join('|')}))$`
+);
+
+/** The sentence added to the reason when osv-scanner did not reach its database. Fixed text, never the gate's. */
+const OSV_UNREACHABLE_DETAIL =
+  'osv-scanner could not reach its vulnerability database (api.osv.dev), so nothing was checked by it.';
+
+/**
+ * What osv-scanner said when it could not reach its database, as an excerpt,
+ * or null when that is not why it failed. It is looked for on every line,
+ * because lines the first-line rule takes for a reason ("Loaded filter from:
+ * ...", a package count) come before it. Like every stated reason it is read
+ * after the exit code was judged, and changes no outcome.
+ */
+function osvUnreachableReason(stderr: string): string | null {
+  for (const raw of stripAnsi(stderr).split('\n')) {
+    const request = OSV_UNREACHABLE.exec(plainLine(raw))?.[1];
+    if (request !== undefined) {
+      return sanitizeGateSaid(request);
+    }
+  }
+  return null;
+}
+
 function plainLine(raw: string): string {
   return raw.replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -3152,16 +3216,20 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
     // WHY, in the gate's own words, when it said. Read here and nowhere
     // earlier: the exit code has already been judged above, and this only
     // annotates the result. It never reads stdout for a verdict.
+    const unreachable =
+      exitCode === null || gate.product !== 'osv-scanner' ? null : osvUnreachableReason(withRun.stderr);
     const gateSaid =
       exitCode === null
         ? null
-        : gateStatedReason(withRun.stderr, child.stdout, profile.output.kind === 'stdout');
+        : unreachable ?? gateStatedReason(withRun.stderr, child.stdout, profile.output.kind === 'stdout');
     return {
       ...withRun,
       exitCode,
       couldNotRun: {
         reason: 'gate-error',
-        detail,
+        // Said here and not in the finding below, whose message carries the
+        // stderr that shows it, so the finding stays as it was.
+        detail: unreachable === null ? detail : `${detail} ${OSV_UNREACHABLE_DETAIL}`,
         ...(gateSaid === null ? {} : { gateSaid }),
       },
       // The child's own stderr goes with it. The text report prints it from

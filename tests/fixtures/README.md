@@ -355,14 +355,14 @@ capped run where `categories.constraint_violation` stayed 0. This is the
 fixture for the case the capped-finding fix must not touch: an uncapped
 constraint_violation finding in a run that blocks stays blocking.
 
-## Stated-reason captures (vault-guard 1.10.0, gitleaks 8.30.1, osv-scanner 2.4.0)
+## Stated-reason captures (vault-guard 1.10.0, gitleaks 8.30.1, osv-scanner 2.4.0 and 2.6.0)
 
 `stated-reason-captures.json` holds raw stderr, ANSI colour codes kept and
 written as JSON escapes so the file stays ASCII, for the rule that picks the
-"gate said" line of a gate that could not run. Captured on 2026-10-17, each
-from the real binary; none is constructed. The only edit is the scratch
-repository's absolute path in one vault-guard error line, replaced with
-`<repo>`.
+"gate said" line of a gate that could not run. Captured on 2026-10-17 unless
+an entry says otherwise, each from the real binary; none is constructed.
+The only edit is the scratch repository's absolute path in one vault-guard
+error line, replaced with `<repo>`.
 
 - vault-guard 1.10.0, installed into a scratch prefix (never globally),
   `vault-guard scan -f json` with `FORCE_COLOR=1`, in a repository holding
@@ -396,6 +396,15 @@ repository's absolute path in one vault-guard error line, replaced with
   line, then "Error during extraction: ..." and "extraction failed on
   specified lockfile". The scratch directory's path is replaced with
   `<repo>`.
+- osv-scanner 2.6.0, `scan source --format json` with one `--lockfile`
+  argument per file and HTTPS_PROXY and HTTP_PROXY set to
+  `http://127.0.0.1:9`, where nothing listens, so api.osv.dev could not be
+  reached (captured 2026-12-23, twice: over one pnpm-lock.yaml, and over a
+  pnpm-lock.yaml and a uv.lock beside an `osv-scanner.toml` with one ignored
+  advisory). Both exit 127 after four attempts with valid JSON and no results
+  on stdout. The error line names the request and "connection refused"; in
+  the second, "Loaded filter from: ..." comes before it and the unused
+  ignores after it. The scratch directory's path is replaced with `<repo>`.
 
 ## Phase 3 readability captures (osv-scanner 2.4.0, gitleaks 8.30.1)
 
