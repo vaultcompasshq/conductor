@@ -505,7 +505,19 @@ const OSV_PROGRESS: readonly RegExp[] = [
   /^Starting filesystem walk for root: /,
   /^Scanned .+ file and found \d+ packages?$/,
   /^End status: /,
+  // Which osv-scanner.toml it read (2.4.0 and 2.6.0, issue 298). Printed
+  // before any network error, so the first-line rule quoted it as the cause.
+  /^Loaded filter from: /,
 ];
+
+/**
+ * osv-scanner's "<path> has unused ignores:" line, printed after its error
+ * and followed by one indented " - <id>" line per ignore. Informational, with
+ * those lines and only those: the block ends at the first line that is not
+ * an indented "- <id>" entry, so an indented error after it is still read.
+ */
+const OSV_UNUSED_IGNORES = /^.+ has unused ignores:$/;
+const OSV_UNUSED_IGNORE_ENTRY = /^- \S+$/;
 
 /**
  * The causes after which osv-scanner's batch query got no answer at all, as
@@ -541,40 +553,97 @@ const OSV_NO_ANSWER_CAUSES: readonly string[] = [
 ];
 
 /**
+ * How osv-scanner begins the line for a failed exchange with its database,
+ * in each version read (tests/fixtures/stated-reason-captures.json):
+ * 2.6.0 "Error during extraction: (extracting as vulnmatch/osvdev) ", 2.4.0
+ * "error when retrieving vulns: ". 2.4.0 then prints the same error a second
+ * time without the prefix; that bare line is never read, so a line from
+ * anything else that happens to say "request failed" does not match.
+ */
+const OSV_DATABASE_PREFIX = String.raw`^(?:Error during extraction: \(extracting as vulnmatch\/osvdev\) |error when retrieving vulns: )`;
+
+/**
  * osv-scanner's error line when its batch query to api.osv.dev got no answer
  * (OSV_NO_ANSWER_CAUSES). Only the batch query: a request for an advisory's
  * details (Get .../v1/vulns/...) is sent after the batch query was answered,
  * so the database was reached. The group is the part that names the request
  * and the cause; the whole line is longer than the excerpt, so the cause was
- * what got cut. An answer from the database, such as a server error or a
- * refused query, a TLS failure, and every other cause do not match, and are
- * read by the first-line rule.
+ * what got cut. An answer from the database (OSV_DATABASE_ERROR), a TLS
+ * failure, and every other cause do not match.
  */
 const OSV_UNREACHABLE = new RegExp(
-  String.raw`^Error during extraction: \(extracting as vulnmatch\/osvdev\) (?:max retries exceeded: attempt \d+: )?` +
+  OSV_DATABASE_PREFIX +
+    String.raw`(?:max retries exceeded: attempt \d+: )?` +
     String.raw`((?:request failed: )?Post "https:\/\/api\.osv\.dev\/v1\/querybatch": (?:proxyconnect tcp: )?` +
     `(?:${OSV_NO_ANSWER_CAUSES.join('|')}))$`
 );
+
+/**
+ * osv-scanner's error line when its database answered with an HTTP error
+ * status (issue 298): 'client error: status="403 Forbidden" body=...' for a
+ * 4xx, 'server error: status="500 ..." body=...' for a 5xx, the latter after
+ * "max retries exceeded: " since a server error is retried. Both versions
+ * word the answer the same way after their own prefix. The group is the
+ * answer, from "client error" or "server error" on, to the end of the line
+ * (".*" reaches it, so the pattern has no "$": one would change nothing).
+ */
+const OSV_DATABASE_ERROR = new RegExp(
+  OSV_DATABASE_PREFIX + String.raw`(?:max retries exceeded: )?((?:client|server) error: status="[45]\d\d[^"]*" body=.*)`
+);
+
+/**
+ * osv-scanner's line for an osv-scanner.toml it could not use and skipped
+ * (2.4.0 and 2.6.0, exit 130): a failure that IS about that file, so it is
+ * the line quoted even when the database could not be reached as well.
+ */
+const OSV_CONFIG_IGNORED = /^Ignored invalid config file at .+ because: /;
 
 /** The sentence added to the reason when osv-scanner did not reach its database. Fixed text, never the gate's. */
 const OSV_UNREACHABLE_DETAIL =
   'osv-scanner could not reach its vulnerability database (api.osv.dev), so nothing was checked by it.';
 
 /**
- * What osv-scanner said when it could not reach its database, as an excerpt,
- * or null when that is not why it failed. It is looked for on every line,
- * because lines the first-line rule takes for a reason ("Loaded filter from:
- * ...", a package count) come before it. Like every stated reason it is read
- * after the exit code was judged, and changes no outcome.
+ * The sentence added when its query was answered with an HTTP error status.
+ * Fixed text, never the gate's. It does not say who answered: a
+ * TLS-intercepting proxy that answers 403 with its own page prints the same
+ * line as the database's own 403, so stderr cannot tell the two apart.
  */
-function osvUnreachableReason(stderr: string): string | null {
+const OSV_DATABASE_ERROR_DETAIL =
+  "osv-scanner's query to its vulnerability database (api.osv.dev) was answered with an error, by the database or by a proxy in front of it, so nothing was checked by it.";
+
+/**
+ * Why osv-scanner's exchange with its database failed, when its stderr says
+ * so: the fixed sentence for the detail and the excerpt to quote, or null
+ * when neither line is there and the first-line rule decides. Every line is
+ * looked at, because lines before the error (a package count, "Loaded filter
+ * from: ...") are not the cause. The first unreachable or database-error
+ * line wins; an "Ignored invalid config file" line, when present, is the
+ * excerpt instead, since that failure is about osv-scanner.toml. Like every
+ * stated reason it is read after the exit code was judged, and changes no
+ * outcome. Nothing from stderr goes into the sentence.
+ */
+function osvDatabaseReason(stderr: string): { sentence: string; gateSaid: string | null } | null {
+  let found: { sentence: string; excerpt: string } | null = null;
+  let config: string | null = null;
   for (const raw of stripAnsi(stderr).split('\n')) {
-    const request = OSV_UNREACHABLE.exec(plainLine(raw))?.[1];
-    if (request !== undefined) {
-      return sanitizeGateSaid(request);
+    const line = plainLine(raw);
+    if (config === null && OSV_CONFIG_IGNORED.test(line)) {
+      config = line;
+    }
+    if (found === null) {
+      const request = OSV_UNREACHABLE.exec(line)?.[1];
+      const answer = request === undefined ? OSV_DATABASE_ERROR.exec(line)?.[1] : undefined;
+      if (request !== undefined) {
+        found = { sentence: OSV_UNREACHABLE_DETAIL, excerpt: request };
+      } else if (answer !== undefined) {
+        found = { sentence: OSV_DATABASE_ERROR_DETAIL, excerpt: answer };
+      }
     }
   }
-  return null;
+  if (found === null) {
+    return null;
+  }
+  return { sentence: found.sentence, gateSaid: sanitizeGateSaid(config ?? found.excerpt) };
 }
 
 function plainLine(raw: string): string {
@@ -621,6 +690,11 @@ function statedReasonFromStderr(stderr: string): string | null {
       line.informational = true;
     } else if (OSV_PROGRESS.some((pattern) => pattern.test(line.text))) {
       line.informational = true;
+    } else if (OSV_UNUSED_IGNORES.test(line.text)) {
+      line.informational = true;
+      for (let j = i + 1; j < lines.length && lines[j]!.indented && OSV_UNUSED_IGNORE_ENTRY.test(lines[j]!.text); j++) {
+        lines[j]!.informational = true;
+      }
     }
   }
 
@@ -3222,12 +3296,12 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
     // WHY, in the gate's own words, when it said. Read here and nowhere
     // earlier: the exit code has already been judged above, and this only
     // annotates the result. It never reads stdout for a verdict.
-    const unreachable =
-      exitCode === null || gate.product !== 'osv-scanner' ? null : osvUnreachableReason(withRun.stderr);
+    const database =
+      exitCode === null || gate.product !== 'osv-scanner' ? null : osvDatabaseReason(withRun.stderr);
     const gateSaid =
       exitCode === null
         ? null
-        : unreachable ?? gateStatedReason(withRun.stderr, child.stdout, profile.output.kind === 'stdout');
+        : database?.gateSaid ?? gateStatedReason(withRun.stderr, child.stdout, profile.output.kind === 'stdout');
     return {
       ...withRun,
       exitCode,
@@ -3235,7 +3309,7 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
         reason: 'gate-error',
         // Said here and not in the finding below, whose message carries the
         // stderr that shows it, so the finding stays as it was.
-        detail: unreachable === null ? detail : `${detail} ${OSV_UNREACHABLE_DETAIL}`,
+        detail: database === null ? detail : `${detail} ${database.sentence}`,
         ...(gateSaid === null ? {} : { gateSaid }),
       },
       // The child's own stderr goes with it. The text report prints it from
