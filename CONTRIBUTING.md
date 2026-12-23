@@ -239,9 +239,20 @@ Move them with the default (a test asserts each pair agrees), and re-derive
 the published-versions-below counts stated in the step's comments, in
 `tests/action.test.ts` and in `docs/INVARIANTS.md` from `npm view <package>
 versions`, since a moved floor puts one more published version below it.
-Such a bump ships as an action-only tag: `package.json` stays put, and the
+Such a bump ships as an action-only tag: the `package.json` version stays put, and the
 CHANGELOG section for the tag has to say what the newer gate changes for an
 adopter who took the default, including anything it stops blocking.
+
+Checklist for every gate default move, in the same pull request:
+
+- the gate's devDependency in `package.json`, where this repository has one,
+  and `pnpm-lock.yaml`;
+- the summary's note lists in `scripts/lib/summary.mjs`, which
+  `scripts/tests/summary-codes.test.mjs` holds to the installed gate
+  versions.
+
+And for every release: add a `FAIL_ON_DEFAULTS` entry for it in the adoption
+bar of the separate assessment tool.
 
 A change that adds an Action input the CLI must understand to act on, the
 `advisory` input and `--advisory` flag being the example on record, is always

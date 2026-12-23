@@ -2114,7 +2114,7 @@ describe('action.yml installs the gates without trusting them first', () => {
     // the install; they are not what makes the check cover the right thing.
     // Naming a package that is not installed is the quiet case: the audit
     // skips it and still exits 0.
-    expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.15.4');
+    expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.15.5');
     expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.13.1');
     expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.4.0');
     expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.23.1');
@@ -2151,7 +2151,7 @@ describe('action.yml installs the gates outside the tree', () => {
     }
     expect(action.inputs?.['conductor-version']?.default).toBe('1.4.0');
     expect(action.inputs?.['dep-guard-version']?.default).toBe('0.23.1');
-    expect(action.inputs?.['vault-guard-version']?.default).toBe('1.15.4');
+    expect(action.inputs?.['vault-guard-version']?.default).toBe('1.15.5');
     expect(action.inputs?.['intent-guard-version']?.default).toBe('1.13.1');
   });
 
@@ -2198,7 +2198,7 @@ describe('action.yml installs the gates outside the tree', () => {
       '--ignore-scripts',
       '@vaultcompass/conductor@1.4.0',
       '@vaultcompass/dep-guard@0.23.1',
-      '@vaultcompass/vault-guard@1.15.4',
+      '@vaultcompass/vault-guard@1.15.5',
       '@vaultcompass/intent-guard@1.13.1',
       'audit',
       'signatures',
@@ -2499,7 +2499,10 @@ function tagVersion(prefix: string): string {
  * pins in all. The conductor constant has since moved to 1.4.0, which puts
  * 1.3.1 below it too: counted again on 2026-12-22, 38 conductor below 1.4.0
  * (every version published), 34 dep-guard below 0.23.1, 45 vault-guard below
- * 1.15.4 and 23 intent-guard below 1.13.1, 140 pins in all.
+ * 1.15.4 and 23 intent-guard below 1.13.1, 140 pins in all. The vault-guard
+ * constant has since moved to 1.15.5, which puts 1.15.4 below it too: counted
+ * again on 2026-12-23, 38 conductor below 1.4.0, 34 dep-guard below 0.23.1, 46
+ * vault-guard below 1.15.5 and 23 intent-guard below 1.13.1, 141 pins in all.
  *
  * Each value here is a version somebody could really have pinned, not a number
  * invented to be low. A raised constant leaves them valid, since they only have
@@ -2631,10 +2634,10 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // pin_not_backward's third arm: pin_major == tag_major, pin_minor ==
     // tag_minor, and pin_patch below tag_patch. Every case above this one
     // drives the major or minor comparison. As of this tag the TAG constants
-    // are 1.4.0 (conductor), 0.23.1 (dep-guard), 1.15.4 (vault-guard) and
+    // are 1.4.0 (conductor), 0.23.1 (dep-guard), 1.15.5 (vault-guard) and
     // 1.13.1 (intent-guard). Only an input whose shipped patch is above 0 has a
     // lower patch to refuse on the UNMODIFIED step, and as of this tag three
-    // do: dep-guard (0.23.0), vault-guard (1.15.3) and intent-guard (1.13.0),
+    // do: dep-guard (0.23.0), vault-guard (1.15.4) and intent-guard (1.13.0),
     // all real published versions, while conductor ships patch 0, so for it
     // the arm is reachable only on a copy. For all four it is
     // driven on the same step with one constant's patch advanced by one (the shipped version itself is
@@ -2712,7 +2715,7 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       ['DEP_GUARD_VERSION', '0.23.1'],
       ['DEP_GUARD_VERSION', '0.24.0'],
       ['DEP_GUARD_VERSION', '0.100.0'],
-      ['VAULT_GUARD_VERSION', '1.15.4'],
+      ['VAULT_GUARD_VERSION', '1.15.5'],
       ['VAULT_GUARD_VERSION', '1.16.0'],
       ['CONDUCTOR_VERSION', '1.4.0'],
       ['CONDUCTOR_VERSION', '1.4.1'],
@@ -2764,6 +2767,7 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       ['vault-guard-version', '1.15.0'],
       ['vault-guard-version', '1.15.2'],
       ['vault-guard-version', '1.15.3'],
+      ['vault-guard-version', '1.15.4'],
       ['intent-guard-version', '1.10.6'],
       ['intent-guard-version', '1.11.0'],
       ['intent-guard-version', '1.12.0'],
