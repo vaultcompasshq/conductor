@@ -36,8 +36,8 @@ importers:
         specifier: 0.23.1
         version: 0.23.1
       '@vaultcompass/vault-guard-core':
-        specifier: 1.15.4
-        version: 1.15.4
+        specifier: 1.15.5
+        version: 1.15.5
       jest:
         specifier: ^30.4.2
         version: 30.5.2(@types/node@22.20.8)
@@ -594,8 +594,8 @@ packages:
     engines: {node: '>=22'}
     hasBin: true
 
-  '@vaultcompass/vault-guard-core@1.15.4':
-    resolution: {integrity: sha512-zpY+LZO0vZ9sPEoWEbnSWXierULcaeT3vcefDjCH3W3tWukxLDLo15ozA8ePo5BvimFmYvClk9zA3NsI9U098g==}
+  '@vaultcompass/vault-guard-core@1.15.5':
+    resolution: {integrity: sha512-eAwLOSCZEW6f7Wr6y6u4qS2ANupeRHvoWX649UqFRToK1K9s6Uzj88H6aizOjZP+rWuvEg4bNuQSvhNQwvHQIw==}
     engines: {node: '>=22.0.0', npm: '>=9.0.0', pnpm: '>=9.0.0'}
 
   ajv@8.20.0:
@@ -2068,7 +2068,7 @@ snapshots:
       '@vaultcompass/dep-guard-core': 0.23.1
       commander: 12.1.0
 
-  '@vaultcompass/vault-guard-core@1.15.4':
+  '@vaultcompass/vault-guard-core@1.15.5':
     dependencies:
       ignore: 7.0.18
 
