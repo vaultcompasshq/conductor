@@ -7138,15 +7138,17 @@ list: a gate that could not run prints its stderr into it one line per
 line, and --verbose (which the Action always passes) prints every finding.
 renderText appends each gate section, and the pull-request-mode block (one
 line per proposal), with src/output-text.ts#appendAll, a loop. The step
-summary appends its run-level lines (one per proposal) one push at a time
-(scripts/lib/summary.mjs#summaryLines). The spreads left in those files
+summary appends its run-level lines one push at a time
+(scripts/lib/summary.mjs#summaryLines); that list is short today, since the
+summary counts proposals rather than listing them, so this is defence only. The spreads left in those files
 are of lists a gate count, a fixed handful of lines, or a cap bounds.
 Pinned by tests/large-gate-section.test.ts ("text, --verbose: a 200,000-line stderr is printed whole and the run still exits 2 with a report"),
 tests/large-gate-section.test.ts ("text, --verbose: 200,000 findings in one section are all printed"),
 tests/large-gate-section.test.ts ("text, --text-report beside SARIF: a 200,000-line stderr is written whole to the file"),
 tests/large-gate-section.test.ts ("SARIF, --verbose: a 200,000-line stderr gives one gate-failed result and exit 2")
-and tests/large-gate-section.test.ts ("SARIF: 200,000 findings in one section give 200,000 results"); the first three
-fail on the spread. NOT claimed: that the run's own pipeline (gate-runner,
+tests/large-gate-section.test.ts ("SARIF: 200,000 findings in one section give 200,000 results")
+and tests/large-gate-section.test.ts ("text: 200,000 proposals in pull-request mode are all printed"); the first three
+fail on the gate-section spread and the last on the pull-request-mode block's. NOT claimed: that the run's own pipeline (gate-runner,
 run, init) has no spread of a long list; those were not changed here.
 
 INIT ENABLES AN EXTERNAL GATE ONLY WHEN ITS BINARY IS FOUND, AND SAYS CI MUST

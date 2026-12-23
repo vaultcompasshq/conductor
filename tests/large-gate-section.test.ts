@@ -206,3 +206,18 @@ describe('a gate section past the argument limit (issue 297)', () => {
     expect(total).toBe(LARGE);
   }, 30_000);
 });
+
+describe('the pull-request-mode block past the argument limit (issue 297)', () => {
+  it('text: 200,000 proposals in pull-request mode are all printed', () => {
+    const run = { ...result([outcome({})]), trustBase: { ref: 'origin/main', policyChanged: false, refusal: null } } as RunResult;
+    run.proposals = Array.from({ length: LARGE }, (_, index) => ({
+      product: 'dep-guard',
+      role: 'dependencies',
+      line: `proposal number ${index}`,
+    })) as RunResult['proposals'];
+    const text = renderText(run);
+    const proposed = text.split('\n').filter((line) => line.startsWith('  proposed  '));
+    expect(proposed).toHaveLength(LARGE);
+    expect(text).toContain(`proposal number ${LARGE - 1}`);
+  }, 30_000);
+});

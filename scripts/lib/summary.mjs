@@ -1671,8 +1671,9 @@ function summaryLines(reportText, context) {
     out.push('This pull request changes the rules it is judged by:', '', ...facts.rules, '');
   }
   if (other.length > 0) {
-    // One push per line, not a spread (issue 297): `other` carries one line per
-    // proposal, a count the pull request decides.
+    // One push per line, not a spread (issue 297). `other` is short today (the
+    // summary counts proposals rather than listing them), so this is defence
+    // against a list that grows later, not a fix of a reachable crash.
     out.push('What the report says about this run as a whole:', '');
     for (const entry of other) {
       out.push('- ' + entry.lead + inert(entry.line.trim(), entry.max ?? NOTE_MAX));
