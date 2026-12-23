@@ -513,9 +513,11 @@ const OSV_PROGRESS: readonly RegExp[] = [
 /**
  * osv-scanner's "<path> has unused ignores:" line, printed after its error
  * and followed by one indented " - <id>" line per ignore. Informational, with
- * those lines, like a note block.
+ * those lines and only those: the block ends at the first line that is not
+ * an indented "- <id>" entry, so an indented error after it is still read.
  */
 const OSV_UNUSED_IGNORES = /^.+ has unused ignores:$/;
+const OSV_UNUSED_IGNORE_ENTRY = /^- \S+$/;
 
 /**
  * The causes after which osv-scanner's batch query got no answer at all, as
@@ -582,10 +584,11 @@ const OSV_UNREACHABLE = new RegExp(
  * 4xx, 'server error: status="500 ..." body=...' for a 5xx, the latter after
  * "max retries exceeded: " since a server error is retried. Both versions
  * word the answer the same way after their own prefix. The group is the
- * answer, from "client error" or "server error" on.
+ * answer, from "client error" or "server error" on, to the end of the line
+ * (".*" reaches it, so the pattern has no "$": one would change nothing).
  */
 const OSV_DATABASE_ERROR = new RegExp(
-  OSV_DATABASE_PREFIX + String.raw`(?:max retries exceeded: )?((?:client|server) error: status="[45]\d\d[^"]*" body=.*)$`
+  OSV_DATABASE_PREFIX + String.raw`(?:max retries exceeded: )?((?:client|server) error: status="[45]\d\d[^"]*" body=.*)`
 );
 
 /**
@@ -599,9 +602,14 @@ const OSV_CONFIG_IGNORED = /^Ignored invalid config file at .+ because: /;
 const OSV_UNREACHABLE_DETAIL =
   'osv-scanner could not reach its vulnerability database (api.osv.dev), so nothing was checked by it.';
 
-/** The sentence added when its database answered with an error. Fixed text, never the gate's. */
+/**
+ * The sentence added when its query was answered with an HTTP error status.
+ * Fixed text, never the gate's. It does not say who answered: a
+ * TLS-intercepting proxy that answers 403 with its own page prints the same
+ * line as the database's own 403, so stderr cannot tell the two apart.
+ */
 const OSV_DATABASE_ERROR_DETAIL =
-  "osv-scanner's vulnerability database (api.osv.dev) answered its query with an error, so nothing was checked by it.";
+  "osv-scanner's query to its vulnerability database (api.osv.dev) was answered with an error, by the database or by a proxy in front of it, so nothing was checked by it.";
 
 /**
  * Why osv-scanner's exchange with its database failed, when its stderr says
@@ -684,7 +692,7 @@ function statedReasonFromStderr(stderr: string): string | null {
       line.informational = true;
     } else if (OSV_UNUSED_IGNORES.test(line.text)) {
       line.informational = true;
-      for (let j = i + 1; j < lines.length && lines[j]!.indented; j++) {
+      for (let j = i + 1; j < lines.length && lines[j]!.indented && OSV_UNUSED_IGNORE_ENTRY.test(lines[j]!.text); j++) {
         lines[j]!.informational = true;
       }
     }

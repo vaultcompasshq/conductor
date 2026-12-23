@@ -480,11 +480,12 @@ describe('osv-scanner that could not reach its database', () => {
   // made is in tests/fixtures/stated-reason-captures.json. Only the scratch
   // directory's path is replaced, with <repo>.
   const DATABASE_ERROR =
-    "osv-scanner's vulnerability database (api.osv.dev) answered its query with an error, so nothing was checked by it.";
+    "osv-scanner's query to its vulnerability database (api.osv.dev) was answered with an error, by the database or by a proxy in front of it, so nothing was checked by it.";
   const PROXY_NOTE =
     "request failed: Post 'https://api.osv.dev/v1/querybatch': Forbidden - access to this host is blocked by policy";
   const SERVER_500 = "server error: status='500 Internal Server Error' body=internal error";
   const CLIENT_403 = "client error: status='403 Forbidden' body=Forbidden";
+  const PROBE_SAID = "client error: status='403 Forbidden' body=<html>";
   const cap = (version: string, name: string, config: boolean): string =>
     captured(`osv-scanner-${version}-${name}-${config ? 'with' : 'no'}-config`);
   // 2.4.0 printed nothing on stdout in these runs; 2.6.0 printed its empty JSON.
@@ -600,5 +601,97 @@ describe('osv-scanner that could not reach its database', () => {
     expect(informational).toContain('Loaded filter from: ');
     expect(informational).toContain('has unused ignores:');
     expect(gateStatedReason(informational, null, false)).toBeNull();
+  });
+
+  // Review of pull request 301: each test below fails under one widened or
+  // reordered pattern in osvDatabaseReason and the informational lines.
+  it('a TLS-intercepting proxy answering 403 with its HTML page (captured, 2.6.0): the same sentence, which does not say who answered', () => {
+    const stderr = captured('osv-scanner-2.6.0-proxy-html-403-no-config');
+    const gate = runCaptured('2.6.0', stderr).gates[0]!;
+
+    expect(gate.couldNotRun?.detail).toBe(`${GENERIC} ${DATABASE_ERROR}`);
+    expect(gate.couldNotRun?.gateSaid).toBe(PROBE_SAID);
+    expect(gate.findings).toEqual([normalizeFailedGate('vulnerabilities', 'osv-scanner', GENERIC, stderr)]);
+  });
+
+  it('"Loaded filter" in the middle of a line (constructed): not informational', () => {
+    expect(gateStatedReason('error: Loaded filter from: <repo>/osv-scanner.toml could not be applied\n', null, false)).toBe(
+      'error: Loaded filter from: <repo>/osv-scanner.toml could not be applied'
+    );
+  });
+
+  it('a line that only says "unused" (constructed): not informational', () => {
+    expect(gateStatedReason('error: 2 unused lockfiles could not be read\n', null, false)).toBe(
+      'error: 2 unused lockfiles could not be read'
+    );
+  });
+
+  it('an indented error after the unused-ignores entries (constructed from the 2.6.0 capture): the error is read', () => {
+    const lines = cap('2.6.0', 'database-500', true).split('\n');
+    const stderr = [lines[5], lines[6], '   error: the report could not be written', ''].join('\n');
+    expect(lines[5]).toContain('has unused ignores:');
+    expect(gateStatedReason(stderr, null, false)).toBe('error: the report could not be written');
+  });
+
+  it("text before 2.4.0's line (constructed from the capture): the first-line rule", () => {
+    const stderr = cap('2.4.0', 'unreachable', false).replace('error when retrieving vulns: ', 'warning: error when retrieving vulns: ');
+    const gate = runCaptured('2.4.0', stderr).gates[0]!;
+
+    expect(gate.couldNotRun?.detail).toBe(GENERIC);
+    expect(gate.couldNotRun?.gateSaid).toBe(gateStatedReason(stderr, '', false));
+  });
+
+  it('a status with no body= after it (constructed): the first-line rule', () => {
+    const stderr = withLine(`${osvdev}client error: status="403 Forbidden" then tls: handshake failure`);
+    const gate = run(stderr).gates[0]!;
+
+    expect(gate.couldNotRun?.detail).toBe(GENERIC);
+    expect(gate.couldNotRun?.gateSaid).toBe(gateStatedReason(stderr, '{"results":[]}', false));
+  });
+
+  it('a lockfile under a config directory (constructed from the 2.6.0 capture): only the Ignored line names a config', () => {
+    const stderr = cap('2.6.0', 'unreachable', false).replace('<repo>/pnpm-lock.yaml', '<repo>/config/pnpm-lock.yaml');
+    expect(stderr).toContain('<repo>/config/pnpm-lock.yaml');
+    expect(runCaptured('2.6.0', stderr).gates[0]!.couldNotRun?.gateSaid).toBe(REFUSED);
+  });
+
+  it('the Ignored line with text before it (constructed): not read as osv-scanner\'s own line', () => {
+    const stderr = cap('2.6.0', 'unreachable', false).replace(
+      'Error during extraction:',
+      'warning: Ignored invalid config file at <repo>/osv-scanner.toml because: bad\nError during extraction:'
+    );
+    expect(runCaptured('2.6.0', stderr).gates[0]!.couldNotRun?.gateSaid).toBe(REFUSED);
+  });
+
+  it.each(['2.4.0', '2.6.0'])('captured osv-scanner %s, two invalid osv-scanner.toml files: the first is quoted', (version) => {
+    const gate = runCaptured(version, captured(`osv-scanner-${version}-two-invalid-configs-unreachable`), 130).gates[0]!;
+
+    expect(gate.couldNotRun?.detail).toBe(`the gate exited 130, which it uses for "could not run". ${UNREACHABLE}`);
+    expect(gate.couldNotRun?.gateSaid).toMatch(/^Ignored invalid config file at <repo>\/a\/osv-scanner\.toml because: toml: /);
+  });
+
+  it('an unreachable line and a database answer (constructed): the first one decides', () => {
+    const unreachable = line('proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused');
+    const answer = `${osvdev}client error: status="403 Forbidden" body=Forbidden`;
+    const first = run(withLine(`${unreachable}\n${answer}`)).gates[0]!;
+    const second = run(withLine(`${answer}\n${unreachable}`)).gates[0]!;
+
+    expect(first.couldNotRun).toEqual({ reason: 'gate-error', detail: `${GENERIC} ${UNREACHABLE}`, gateSaid: REFUSED });
+    expect(second.couldNotRun).toEqual({ reason: 'gate-error', detail: `${GENERIC} ${DATABASE_ERROR}`, gateSaid: CLIENT_403 });
+  });
+
+  it('the Ignored line without a database line (constructed from the 2.4.0 TLS capture): the first-line rule, no sentence', () => {
+    const tlsCapture = cap('2.4.0', 'tls-unverified', false);
+    const stderr = tlsCapture.replace(
+      'error when retrieving vulns:',
+      'warning: a line before the config line\nIgnored invalid config file at <repo>/osv-scanner.toml because: bad\nerror when retrieving vulns:'
+    );
+    const gate = runCaptured('2.4.0', stderr, 130).gates[0]!;
+
+    expect(gate.couldNotRun).toEqual({
+      reason: 'gate-error',
+      detail: 'the gate exited 130, which it uses for "could not run".',
+      gateSaid: 'warning: a line before the config line',
+    });
   });
 });

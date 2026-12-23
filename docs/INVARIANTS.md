@@ -540,12 +540,22 @@ space and the proxy's own note). Second (issue 298), when the line is the
 database's own answer with an HTTP error status, `client error: status="4xx
 ..." body=...` or `server error: status="5xx ..." body=...` (optionally
 after `max retries exceeded: `), the excerpt is that answer and the detail
-gains a different fixed sentence: the database answered with an error and
-nothing was checked. Neither sentence names osv-scanner.toml. When osv-scanner
+gains a different fixed sentence: the query was answered with an error, by
+the database or by a proxy in front of it, and nothing was checked. It does
+not say which: a TLS-intercepting proxy that answers 403 with its own page
+prints the same line as the database's own 403, so stderr cannot tell the
+two apart. Neither sentence names osv-scanner.toml. When osv-scanner
 also printed `Ignored invalid config file at <path> because: ...` (it
 skipped an osv-scanner.toml it could not use, and exits 130), that line is
 the excerpt instead, since that failure is about the file
-(src/gate-runner.ts#OSV_CONFIG_IGNORED). A TLS failure and every other
+(src/gate-runner.ts#OSV_CONFIG_IGNORED); with two such lines, the first.
+The request or the answer is then not quoted: the excerpt is one line and
+the cut at 160 characters leaves no room for both, the sentence in the
+detail already says the database was not reached or answered with an error,
+and the `conductor/gate-failed` finding carries the whole stderr, which
+shows both causes. The unused-ignores block is only its entries: it ends at
+the first line that is not an indented `- <id>`, so an indented error after
+it is still read. A TLS failure and every other
 cause read by the first-line rule, unchanged. The line is matched after
 colour codes, control characters and a CRLF line end are removed
 (`osvDatabaseReason`, src/gate-runner.ts#osvDatabaseReason, with the
