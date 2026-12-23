@@ -337,16 +337,6 @@ describe('osv-scanner that could not reach its database', () => {
         'could not extract: unexpected end of JSON input',
     ],
     [
-      'the database answered with a server error (constructed)',
-      `${progress}\n${osvdev}max retries exceeded: server error: status="503 Service Unavailable" body=\n`,
-      `${osvdev}max retries exceeded: server error: status='503 Service Unavailable' body=`,
-    ],
-    [
-      'the database refused the query (constructed)',
-      `${progress}\n${osvdev}client error: status="400 Bad Request" body=\n`,
-      `${osvdev}client error: status='400 Bad Request' body=`,
-    ],
-    [
       'another host could not be reached (constructed)',
       `${progress}\nrequest failed: Post "https://example.invalid/v1": dial tcp: connection refused\n`,
       "request failed: Post 'https://example.invalid/v1': dial tcp: connection refused",
@@ -410,7 +400,16 @@ describe('osv-scanner that could not reach its database', () => {
     ['a Get of the batch query url (constructed)', line(REFUSED_CAUSE).replace('Post "', 'Get "')],
     ['a cause that only starts with Forbidden (constructed)', line('ForbiddenX')],
     ['a cause that only starts with Proxy Authentication Required (constructed)', line('Proxy Authentication RequiredX')],
-    ['the database itself answered 403 (the form osv-scanner 2.6.0 prints for it)', 'Error during extraction: (extracting as vulnmatch/osvdev) client error: status="403 Forbidden" body=Forbidden by test database'],
+    ['a database answer from another extractor (constructed)', 'Error during extraction: (extracting as javascript/packagelockjson) client error: status="403 Forbidden" body=Forbidden'],
+    ['a status that is not an error (constructed)', `${osvdev}client error: status="302 Found" body=`],
+    [
+      "2.4.0's bare repeat of the unreachable line, without its prefix (cut from the capture)",
+      'max retries exceeded: attempt 4: request failed: Post "https://api.osv.dev/v1/querybatch": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused',
+    ],
+    [
+      "2.4.0's bare repeat of a database answer, without its prefix (constructed)",
+      'max retries exceeded: server error: status="500 Internal Server Error" body=internal error',
+    ],
     ['a TLS failure after a proxy note (constructed)', line('tls: Forbidden certificate')],
     ['text before the line (constructed)', `warning: ${line(REFUSED_CAUSE)}`],
     ['text after the cause (constructed)', `${line(REFUSED_CAUSE)} then tls: handshake failure`],
@@ -472,5 +471,134 @@ describe('osv-scanner that could not reach its database', () => {
 
     expect(outcome.couldNotRun?.detail).toBe('the gate exited 2, which it uses for "could not run".');
     expect(outcome.couldNotRun?.gateSaid).not.toMatch(/^request failed/);
+  });
+
+  // Issue 298 and the osv-scanner 2.4.0 wording. Every capture here is real
+  // stderr from the release binaries osv-scanner_darwin_amd64 2.4.0 and 2.6.0
+  // (checked against each release's SHA256SUMS), captured on 2026-12-23 over
+  // one pnpm-lock.yaml, with and without an osv-scanner.toml; how each was
+  // made is in tests/fixtures/stated-reason-captures.json. Only the scratch
+  // directory's path is replaced, with <repo>.
+  const DATABASE_ERROR =
+    "osv-scanner's vulnerability database (api.osv.dev) answered its query with an error, so nothing was checked by it.";
+  const PROXY_NOTE =
+    "request failed: Post 'https://api.osv.dev/v1/querybatch': Forbidden - access to this host is blocked by policy";
+  const SERVER_500 = "server error: status='500 Internal Server Error' body=internal error";
+  const CLIENT_403 = "client error: status='403 Forbidden' body=Forbidden";
+  const cap = (version: string, name: string, config: boolean): string =>
+    captured(`osv-scanner-${version}-${name}-${config ? 'with' : 'no'}-config`);
+  // 2.4.0 printed nothing on stdout in these runs; 2.6.0 printed its empty JSON.
+  const runCaptured = (version: string, stderr: string, exit = 127): RunResult =>
+    run(stderr, (bin) =>
+      stubGate(bin, 'osv-scanner', { stdout: version === '2.4.0' ? '' : '{"results":[]}', stderr, exit, version })
+    );
+  const configLabel = (config: boolean): string => (config ? 'with an osv-scanner.toml' : 'no osv-scanner.toml');
+  const each = <T extends unknown[]>(rows: (version: string, config: boolean) => T[]): T[] =>
+    ['2.4.0', '2.6.0'].flatMap((version) => [false, true].flatMap((config) => rows(version, config)));
+
+  it.each(
+    each((version, config) => [
+      [version, configLabel(config), cap(version, 'unreachable', config), REFUSED],
+      [version, `${configLabel(config)}, a proxy that refused with its note`, cap(version, 'proxy-403-note', config), PROXY_NOTE],
+    ])
+  )('captured osv-scanner %s, %s: could not reach its database', (version, _label, stderr, said) => {
+    const result = runCaptured(version, stderr);
+    const gate = result.gates[0]!;
+
+    expect(gate.couldNotRun).toEqual({ reason: 'gate-error', detail: `${GENERIC} ${UNREACHABLE}`, gateSaid: said });
+    expect(result.exitCode).toBe(2);
+    expect(gate.exitCode).toBe(127);
+    expect(gate.findings).toEqual([normalizeFailedGate('vulnerabilities', 'osv-scanner', GENERIC, stderr)]);
+  });
+
+  // osv-scanner 2.4.0 on macOS did not accept the test certificate that 2.6.0
+  // accepted, so its database answers are its captured line shape ("error
+  // when retrieving vulns: ...", then the same error bare) with the answer
+  // 2.6.0 captured in place of the cause.
+  const as240 = (config: boolean, answer: string): string =>
+    cap('2.4.0', 'unreachable', config)
+      .split('attempt 4: request failed: Post "https://api.osv.dev/v1/querybatch": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused')
+      .join(answer);
+
+  it.each([
+    ...[false, true].flatMap((config) => [
+      ['2.6.0', `${configLabel(config)}, a 500 answer`, cap('2.6.0', 'database-500', config), SERVER_500],
+      ['2.6.0', `${configLabel(config)}, a 403 answer`, cap('2.6.0', 'database-403', config), CLIENT_403],
+      [
+        '2.4.0',
+        `${configLabel(config)}, a 500 answer (constructed: the 2.4.0 capture's shape, the 2.6.0 captured answer)`,
+        as240(config, 'server error: status="500 Internal Server Error" body=internal error'),
+        SERVER_500,
+      ],
+      [
+        '2.4.0',
+        `${configLabel(config)}, a 403 answer (constructed: the 2.4.0 capture's shape, the 2.6.0 captured answer)`,
+        as240(config, 'client error: status="403 Forbidden" body=Forbidden'),
+        CLIENT_403,
+      ],
+    ]),
+    [
+      '2.6.0',
+      'a 503 answer (constructed)',
+      `${progress}\n${osvdev}max retries exceeded: server error: status="503 Service Unavailable" body=\n`,
+      "server error: status='503 Service Unavailable' body=",
+    ],
+    ['2.6.0', 'a 400 answer (constructed)', `${progress}\n${osvdev}client error: status="400 Bad Request" body=\n`, "client error: status='400 Bad Request' body="],
+  ])('osv-scanner %s, %s: the database answered with an error, never osv-scanner.toml', (version, _label, stderr, said) => {
+    const result = runCaptured(version, stderr);
+    const gate = result.gates[0]!;
+    const report = renderText(result, { verbose: true });
+
+    expect(gate.couldNotRun).toEqual({ reason: 'gate-error', detail: `${GENERIC} ${DATABASE_ERROR}`, gateSaid: said });
+    expect(report).toContain(`    ${GENERIC} ${DATABASE_ERROR}\n    gate said: "${said}"\n`);
+    expect(JSON.stringify(gate.couldNotRun)).not.toContain('osv-scanner.toml');
+    expect(result.exitCode).toBe(2);
+    expect(gate.exitCode).toBe(127);
+    expect(gate.findings).toEqual([normalizeFailedGate('vulnerabilities', 'osv-scanner', GENERIC, stderr)]);
+  });
+
+  it.each([false, true])('captured osv-scanner 2.4.0 TLS failure, osv-scanner.toml present %s: the error line, no sentence', (config) => {
+    const gate = runCaptured('2.4.0', cap('2.4.0', 'tls-unverified', config)).gates[0]!;
+
+    expect(gate.couldNotRun?.detail).toBe(GENERIC);
+    expect(gate.couldNotRun?.gateSaid).toMatch(
+      /^error when retrieving vulns: max retries exceeded: attempt 4: request failed: Post 'https:\/\/api\.osv\.dev\/v1\/querybatch': tls: /
+    );
+    expect(gate.couldNotRun?.gateSaid).not.toContain('osv-scanner.toml');
+  });
+
+  // osv-scanner.toml is named when the failure is about that file: an
+  // invalid one is ignored with its own line, and the run exits 130.
+  it.each(
+    ['2.4.0', '2.6.0'].flatMap((version) => [
+      [version, 'not valid TOML', captured(`osv-scanner-${version}-invalid-config-syntax-unreachable`)],
+      [version, 'a misspelt key', captured(`osv-scanner-${version}-invalid-config-unknown-key-unreachable`)],
+    ])
+  )('captured osv-scanner %s, an osv-scanner.toml that is %s, unreachable: the file is named', (version, _label, stderr) => {
+    const result = runCaptured(version, stderr, 130);
+    const gate = result.gates[0]!;
+    const generic = 'the gate exited 130, which it uses for "could not run".';
+
+    expect(gate.couldNotRun?.detail).toBe(`${generic} ${UNREACHABLE}`);
+    expect(gate.couldNotRun?.gateSaid).toMatch(/^Ignored invalid config file at <repo>\/osv-scanner\.toml because: /);
+    expect(result.exitCode).toBe(2);
+    expect(gate.exitCode).toBe(130);
+    expect(gate.findings).toEqual([normalizeFailedGate('vulnerabilities', 'osv-scanner', generic, stderr)]);
+  });
+
+  it('the 2.4.0 misspelt-key capture is quoted whole', () => {
+    const gate = runCaptured('2.4.0', captured('osv-scanner-2.4.0-invalid-config-unknown-key-unreachable'), 130).gates[0]!;
+
+    expect(gate.couldNotRun?.gateSaid).toBe(
+      'Ignored invalid config file at <repo>/osv-scanner.toml because: unknown keys in config file: IgnoredVulns.reasn'
+    );
+  });
+
+  it("osv-scanner's filter and unused-ignore lines alone (cut from the 2.6.0 capture): no excerpt at all", () => {
+    const lines = cap('2.6.0', 'database-500', true).split('\n');
+    const informational = [lines[3], lines[5], lines[6], ''].join('\n');
+    expect(informational).toContain('Loaded filter from: ');
+    expect(informational).toContain('has unused ignores:');
+    expect(gateStatedReason(informational, null, false)).toBeNull();
   });
 });

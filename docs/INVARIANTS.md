@@ -507,16 +507,24 @@ field when that field is present (a string, or an object's message and code).
 Otherwise a stderr that contains a `note (...)` or `warning (...)` line is
 quoted from the last line that is neither. Otherwise it is the first stderr
 line that is not informational (a `note:` block, gitleaks' rename-detection
-warnings, osv-scanner's progress lines), preferring a block that
+warnings, osv-scanner's progress lines, including its `Loaded filter from:`
+line, and its `<path> has unused ignores:` line with the indented ids after
+it), preferring a block that
 starts at an INCOMPLETE or ERR marker, or for a gate whose output is JSON on
 stdout a string `reason` field; absent when every line is informational
 (`gateStatedReason`, src/gate-runner.ts#gateStatedReason, whose stderr half is
 `statedReasonFromStderr`, src/gate-runner.ts#statedReasonFromStderr, with osv-scanner's
-progress patterns at src/gate-runner.ts#OSV_PROGRESS). One osv-scanner
-failure is read ahead of that rule, and only for a gate whose product is
-osv-scanner and that exited (not one killed by a signal): when a line,
-wherever it sits, is osv-scanner's
-`Error during extraction: (extracting as vulnmatch/osvdev)` line for its
+progress patterns at src/gate-runner.ts#OSV_PROGRESS and the unused-ignore
+pattern at src/gate-runner.ts#OSV_UNUSED_IGNORES). Two osv-scanner
+failures are read ahead of that rule, and only for a gate whose product is
+osv-scanner and that exited (not one killed by a signal). The versions read
+are osv-scanner 2.4.0 and 2.6.0, whose lines for a failed exchange with the
+database start `error when retrieving vulns: ` (2.4.0) and
+`Error during extraction: (extracting as vulnmatch/osvdev) ` (2.6.0)
+(src/gate-runner.ts#OSV_DATABASE_PREFIX); 2.4.0's second, bare copy of the
+same error is not read. Another version that words these lines differently
+reads by the first-line rule. First, when a line, wherever it sits, is that
+line for its
 batch query (`Post "https://api.osv.dev/v1/querybatch"`, never a `Get`
 of an advisory, which is sent after the batch query was answered) and the
 whole rest of the line is a cause that means no answer came back, the
@@ -528,15 +536,26 @@ peer, a DNS lookup that failed (no such host, server misbehaving, i/o
 timeout, no answer from DNS server, temporary failure in name resolution),
 context deadline exceeded, and an HTTP proxy that refused the CONNECT
 (Forbidden, Proxy Authentication Required, each optionally followed by a
-space and the proxy's own note). A TLS failure and every other
+space and the proxy's own note). Second (issue 298), when the line is the
+database's own answer with an HTTP error status, `client error: status="4xx
+..." body=...` or `server error: status="5xx ..." body=...` (optionally
+after `max retries exceeded: `), the excerpt is that answer and the detail
+gains a different fixed sentence: the database answered with an error and
+nothing was checked. Neither sentence names osv-scanner.toml. When osv-scanner
+also printed `Ignored invalid config file at <path> because: ...` (it
+skipped an osv-scanner.toml it could not use, and exits 130), that line is
+the excerpt instead, since that failure is about the file
+(src/gate-runner.ts#OSV_CONFIG_IGNORED). A TLS failure and every other
 cause read by the first-line rule, unchanged. The line is matched after
 colour codes, control characters and a CRLF line end are removed
-(`osvUnreachableReason`, src/gate-runner.ts#osvUnreachableReason, with the
-pattern at src/gate-runner.ts#OSV_UNREACHABLE, the causes at
-src/gate-runner.ts#OSV_NO_ANSWER_CAUSES and the sentence at
-src/gate-runner.ts#OSV_UNREACHABLE_DETAIL). osv-scanner's stderr is untrusted
-text, so nothing from it enters that sentence, and the finding for the gate
-does not carry it. The excerpt is sanitised to ASCII and cut to 160
+(`osvDatabaseReason`, src/gate-runner.ts#osvDatabaseReason, with the
+patterns at src/gate-runner.ts#OSV_UNREACHABLE and
+src/gate-runner.ts#OSV_DATABASE_ERROR, the causes at
+src/gate-runner.ts#OSV_NO_ANSWER_CAUSES and the sentences at
+src/gate-runner.ts#OSV_UNREACHABLE_DETAIL and
+src/gate-runner.ts#OSV_DATABASE_ERROR_DETAIL). osv-scanner's stderr is untrusted
+text, so nothing from it enters either sentence, and the finding for the gate
+does not carry them. The excerpt is sanitised to ASCII and cut to 160
 characters. It is read after the exit code has been
 judged and never changes the outcome or the exit code, and its absence is
 not an error. The rule is pinned case by case against captured bytes by
@@ -545,14 +564,19 @@ tests/stated-reason.test.ts ("the captured note block then a plain reason (const
 tests/stated-reason.test.ts ("a note block, a blank line, then an indented real reason (constructed): the reason is chosen") and, for
 osv-scanner (audit 2026-10-18 N4, whose first line is always its walk
 banner), tests/stated-reason.test.ts ("captured osv-scanner 2.4.0 truncated lockfile: the extraction error, never the progress lines"), tests/stated-reason.test.ts ("osv-scanner progress lines then a plain failure line (constructed from the capture): the failure line") and tests/stated-reason.test.ts ("osv-scanner progress lines alone (cut from the capture): no excerpt at all"); disabling the osv rule
-turned those three red. The unreachable database is pinned against captured
-osv-scanner 2.6.0 bytes by
+turned those three red. The unreachable database and the database's error
+answer are pinned against osv-scanner 2.4.0 and 2.6.0 bytes captured from
+the release binaries, each with and without an osv-scanner.toml, by
 tests/stated-reason.test.ts ("osv-scanner that could not reach its database"),
-which also pins each accepted cause (constructed in Go's wording, beside
-the captured refused proxy), that a TLS failure, a `Get`, another host or
+which keeps the captures from pull requests 296 and 299 as cases, and also
+pins each accepted cause (constructed in Go's wording, beside
+the captured ones), that a TLS failure, a `Get`, another host or
 path, another extractor, text before or after the line, a signal and
-another gate all read as they did, and that the run still exits 2 with the
-same finding. Its purity
+another gate all read as they did, that an invalid osv-scanner.toml is
+named, and that the run still exits 2 with the
+same finding. 2.4.0's database answers are constructed from its captured
+line shape, because 2.4.0 on macOS would not accept the test certificate
+that 2.6.0 accepted. Its purity
 by tests/stated-reason.test.ts ("gateSaid is read nowhere in the exit code, the run composition or the verdict token") and
 tests/stated-reason.test.ts ("a gate-error outcome over every captured input is the first-line rule outcome, gateSaid aside"). Also pinned
 by tests/gate-runner.test.ts ("carries the first stderr line of an exit 2
