@@ -387,6 +387,9 @@ describe('osv-scanner that could not reach its database', () => {
     ['the connection was reset (constructed)', 'read tcp 10.0.0.5:50312->34.149.80.19:443: read: connection reset by peer'],
     ['the proxy answered 403 (constructed, the form the PR run saw)', 'Forbidden'],
     ['the proxy wanted credentials (constructed)', 'Proxy Authentication Required'],
+    ['the proxy answered 403 with its own note (captured from osv-scanner 2.6.0 behind a local proxy)', 'Forbidden - access to this host is blocked by policy'],
+    ['the proxy wanted credentials, with its own note (constructed)', 'Proxy Authentication Required (login to the gateway first)'],
+    ['the proxy answered 403 with a note not starting with a dash (constructed)', 'Forbidden by corporate policy'],
   ])('not reached: %s', (_label, cause) => {
     const gate = run(withLine(line(cause))).gates[0]!;
 
@@ -405,6 +408,10 @@ describe('osv-scanner that could not reach its database', () => {
       line(REFUSED_CAUSE, 'https://api.osv.dev/v1/vulns/GHSA-xxxx-xxxx-xxxx').replace('Post "', 'Get "'),
     ],
     ['a Get of the batch query url (constructed)', line(REFUSED_CAUSE).replace('Post "', 'Get "')],
+    ['a cause that only starts with Forbidden (constructed)', line('ForbiddenX')],
+    ['a cause that only starts with Proxy Authentication Required (constructed)', line('Proxy Authentication RequiredX')],
+    ['the database itself answered 403 (the form osv-scanner 2.6.0 prints for it)', 'Error during extraction: (extracting as vulnmatch/osvdev) client error: status="403 Forbidden" body=Forbidden by test database'],
+    ['a TLS failure after a proxy note (constructed)', line('tls: Forbidden certificate')],
     ['text before the line (constructed)', `warning: ${line(REFUSED_CAUSE)}`],
     ['text after the cause (constructed)', `${line(REFUSED_CAUSE)} then tls: handshake failure`],
     ['a host spelt without its dots (constructed)', line(REFUSED_CAUSE, 'https://apixosvxdev/v1/querybatch')],
