@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Fixed
+
+- When osv-scanner cannot reach its vulnerability database, the vulnerabilities gate now says so. The reason line under the gate reads `the gate exited 127, which it uses for "could not run". osv-scanner could not reach its vulnerability database (api.osv.dev), so nothing was checked by it.`, and `gate said:` quotes the failed request with its cause. Before, `gate said:` quoted the first line osv-scanner prints that is not known progress output, which with an `osv-scanner.toml` in the repository was `Loaded filter from: ...`, and otherwise the error line, cut at 160 characters before it reached the cause. This is read only from osv-scanner's own line for a request to api.osv.dev that got no response (refused, unresolved, turned away by a proxy, or past its deadline); a server error or a refused query, and every other osv-scanner failure, reads as before. Wording only: the gate is still `gate-error` and could-not-run, the run still exits 2, and the finding, its fingerprint, the verdict token and the JSON and SARIF keys are unchanged. The two lines also reach the job log (`gate said:`) and the SARIF notification for the gate (both), so a consumer that matches that text sees the new wording.
+
 ## [1.4.0] - 2026-12-22
 
 **A minor release: a short summary above the pull request comment and the

@@ -507,6 +507,38 @@ const OSV_PROGRESS: readonly RegExp[] = [
   /^End status: /,
 ];
 
+/**
+ * osv-scanner's error line when its query to api.osv.dev got no response at
+ * all (tests/fixtures/stated-reason-captures.json): refused, unresolved, a
+ * proxy that turned it away, or a deadline. The group is the part that names
+ * the request and the cause; the whole line is longer than the excerpt, so
+ * the cause was what got cut. An answer from the database, such as a server
+ * error or a refused query, is a different line and does not match.
+ */
+const OSV_UNREACHABLE =
+  /^Error during extraction: \(extracting as vulnmatch\/osvdev\) (?:max retries exceeded: attempt \d+: )?((?:request failed: )?(?:Post|Get) "https:\/\/api\.osv\.dev\/[^"]*": .+)$/;
+
+/** The sentence added to the reason when osv-scanner did not reach its database. Fixed text, never the gate's. */
+const OSV_UNREACHABLE_DETAIL =
+  'osv-scanner could not reach its vulnerability database (api.osv.dev), so nothing was checked by it.';
+
+/**
+ * What osv-scanner said when it could not reach its database, as an excerpt,
+ * or null when that is not why it failed. It is looked for on every line,
+ * because lines the first-line rule takes for a reason ("Loaded filter from:
+ * ...", a package count) come before it. Like every stated reason it is read
+ * after the exit code was judged, and changes no outcome.
+ */
+function osvUnreachableReason(stderr: string): string | null {
+  for (const raw of stripAnsi(stderr).split('\n')) {
+    const request = OSV_UNREACHABLE.exec(plainLine(raw))?.[1];
+    if (request !== undefined) {
+      return sanitizeGateSaid(request);
+    }
+  }
+  return null;
+}
+
 function plainLine(raw: string): string {
   return raw.replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -3152,16 +3184,20 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
     // WHY, in the gate's own words, when it said. Read here and nowhere
     // earlier: the exit code has already been judged above, and this only
     // annotates the result. It never reads stdout for a verdict.
+    const unreachable =
+      exitCode === null || gate.product !== 'osv-scanner' ? null : osvUnreachableReason(withRun.stderr);
     const gateSaid =
       exitCode === null
         ? null
-        : gateStatedReason(withRun.stderr, child.stdout, profile.output.kind === 'stdout');
+        : unreachable ?? gateStatedReason(withRun.stderr, child.stdout, profile.output.kind === 'stdout');
     return {
       ...withRun,
       exitCode,
       couldNotRun: {
         reason: 'gate-error',
-        detail,
+        // Said here and not in the finding below, whose message carries the
+        // stderr that shows it, so the finding stays as it was.
+        detail: unreachable === null ? detail : `${detail} ${OSV_UNREACHABLE_DETAIL}`,
         ...(gateSaid === null ? {} : { gateSaid }),
       },
       // The child's own stderr goes with it. The text report prints it from

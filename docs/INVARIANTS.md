@@ -512,8 +512,17 @@ starts at an INCOMPLETE or ERR marker, or for a gate whose output is JSON on
 stdout a string `reason` field; absent when every line is informational
 (`gateStatedReason`, src/gate-runner.ts#gateStatedReason, whose stderr half is
 `statedReasonFromStderr`, src/gate-runner.ts#statedReasonFromStderr, with osv-scanner's
-progress patterns at src/gate-runner.ts#OSV_PROGRESS). It is sanitised to
-ASCII and cut to 160 characters. It is read after the exit code has been
+progress patterns at src/gate-runner.ts#OSV_PROGRESS). One osv-scanner
+failure is read ahead of that rule: when a line says its request to
+api.osv.dev got no response, wherever the line sits, the excerpt is that
+line from the request on, and `couldNotRun.detail` gains one fixed sentence
+saying the database was not reached
+(`osvUnreachableReason`, src/gate-runner.ts#osvUnreachableReason, with the
+pattern at src/gate-runner.ts#OSV_UNREACHABLE and the sentence at
+src/gate-runner.ts#OSV_UNREACHABLE_DETAIL). osv-scanner's stderr is untrusted
+text, so nothing from it enters that sentence, and the finding for the gate
+does not carry it. The excerpt is sanitised to ASCII and cut to 160
+characters. It is read after the exit code has been
 judged and never changes the outcome or the exit code, and its absence is
 not an error. The rule is pinned case by case against captured bytes by
 tests/stated-reason.test.ts ("captured vault-guard 1.10.0 INCOMPLETE: joins the file lines across the colour-only blank line"),
@@ -521,7 +530,11 @@ tests/stated-reason.test.ts ("the captured note block then a plain reason (const
 tests/stated-reason.test.ts ("a note block, a blank line, then an indented real reason (constructed): the reason is chosen") and, for
 osv-scanner (audit 2026-10-18 N4, whose first line is always its walk
 banner), tests/stated-reason.test.ts ("captured osv-scanner 2.4.0 truncated lockfile: the extraction error, never the progress lines"), tests/stated-reason.test.ts ("osv-scanner progress lines then a plain failure line (constructed from the capture): the failure line") and tests/stated-reason.test.ts ("osv-scanner progress lines alone (cut from the capture): no excerpt at all"); disabling the osv rule
-turned those three red. Its purity
+turned those three red. The unreachable database is pinned against captured
+osv-scanner 2.6.0 bytes by
+tests/stated-reason.test.ts ("osv-scanner that could not reach its database"),
+which also pins that the run still exits 2 with the same finding and that
+other osv-scanner failures read as they did. Its purity
 by tests/stated-reason.test.ts ("gateSaid is read nowhere in the exit code, the run composition or the verdict token") and
 tests/stated-reason.test.ts ("a gate-error outcome over every captured input is the first-line rule outcome, gateSaid aside"). Also pinned
 by tests/gate-runner.test.ts ("carries the first stderr line of an exit 2
