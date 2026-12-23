@@ -516,7 +516,9 @@ const OSV_PROGRESS: readonly RegExp[] = [
  * that failed (no such host, server misbehaving, i/o timeout, no answer from
  * DNS server, temporary failure in name resolution), context deadline
  * exceeded, and an HTTP proxy that refused the CONNECT (Forbidden, Proxy
- * Authentication Required). Any of them may follow "proxyconnect tcp: ",
+ * Authentication Required, each optionally followed by a space and the
+ * proxy's own note, since Go reports the proxy's reason phrase as the error
+ * text). Any of them may follow "proxyconnect tcp: ",
  * which says the step that failed was reaching the proxy. Each is the whole
  * cause, to the end of the line. A TLS failure is not here: something
  * answered, and what it said is not known to mean the database was not
