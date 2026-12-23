@@ -239,7 +239,7 @@ Move them with the default (a test asserts each pair agrees), and re-derive
 the published-versions-below counts stated in the step's comments, in
 `tests/action.test.ts` and in `docs/INVARIANTS.md` from `npm view <package>
 versions`, since a moved floor puts one more published version below it.
-Such a bump ships as an action-only tag: `package.json` stays put, and the
+Such a bump ships as an action-only tag: the `package.json` version stays put, and the
 CHANGELOG section for the tag has to say what the newer gate changes for an
 adopter who took the default, including anything it stops blocking.
 
