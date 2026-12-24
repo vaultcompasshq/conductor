@@ -1752,14 +1752,25 @@ WITHHOLDING IS NEVER SILENT. A gate that was not handed the base ref gets a
 line in the full report, a clause on the clean one-line summary, and a
 `conductor/trust-base-not-passed` notification (`withheldTrustBase` and
 `trustBaseLines` in src/output-text.ts, and
-`trustBaseWithheldNotifications` in src/output-sarif.ts). The one exception
-is a preview gate: dep-guard and vault-guard are not handed `--trust-base`
-in the preview (`PREVIEW_WITHHELD`), and that withholding is not stated per
-gate, because preview outcomes are never in `result.gates`, which is what
-both renderers read. What the reader sees instead is the preview header,
-which says the block runs under the proposed rules and does not affect the
-verdict. That dep-guard and vault-guard read their head control files in
-that block is the preview's definition, not a per-gate statement.
+`trustBaseWithheldNotifications` in src/output-sarif.ts). A preview gate
+gets none of those three, because preview outcomes are never in
+`result.gates`, which is what they read. dep-guard and vault-guard are not
+handed `--trust-base` in the preview (src/gate-runner.ts#PREVIEW_WITHHELD),
+and the preview block says so once per gate, in fixed text under that gate's
+header: `trust base: withheld in the preview, the gate reads its head control
+files` (src/output-text.ts#previewGateSection). A preview gate that was not
+withheld from gets no such line: gitleaks and osv-scanner, a gate refused for
+its version, and a gate stopped before its trust base was decided. The line
+is in the text report's preview block only. The `conductor: preview` log
+lines and the `conductor/preview-under-proposed-rules` SARIF note do not
+carry it, and nothing above the block changes. Pinned by
+tests/output-text.test.ts ("prints one fixed line under the header of each
+preview gate the trust base was withheld from"), tests/output-text.test.ts
+("prints no trust base line for a preview gate it was not withheld from"),
+tests/output-text.test.ts ("leaves the report above the preview, and a report
+without one, byte for byte the same") and, through a real run,
+tests/cli.test.ts ("the preview block says its vault-guard was not handed the
+trust base, and nothing else in the run says so").
 
 Both new SARIF statements are NOTIFICATIONS by the discriminator further
 down this file, and neither is a close call once that rule is applied. A
@@ -6559,6 +6570,28 @@ report's facts line drops them (output-text.ts's `gateSection`, scalars
 only, so a structured value does not render as `[object Object]`), because
 `properties.details` is a JSON bag with no such constraint.
 
+A SUPPRESSION COUNT IN THE LOG IS ONE THE GATE REPORTED, UNDER THE MECHANISM
+THE GATE NAMED, AND A COUNT NOBODY REPORTED IS `null`, NEVER 0 (issue 142).
+Each of the five normalizers in src/normalize.ts puts `suppressions` last in
+its `run.details`, so it reaches the gate's run by the rule just above and
+needs nothing in the renderer. It is an object, or `null` for a gate that
+reports no such count (gitleaks, intent-guard), so the text report's facts
+line, which prints scalars only, and the summary that reads that line do not
+change. `reportedCount` (src/normalize.ts#reportedCount) turns anything but a
+whole number of zero or more into `null`. One 0 is read from an absence:
+vault-guard omits its baseline count at zero, and it is read as 0 only beside
+an inline count, which vault-guard writes on every run from 1.5.0. An outcome
+that could not run carries `EMPTY_RUN` (src/gate-runner.ts#EMPTY_RUN), whose
+bag is empty, so it has no counts at all. No suppressed finding is ever
+written as a result. The keys and their units are in the SARIF section of
+docs/design-notes.md. Pinned by tests/output-sarif.test.ts ("carries the counts dep-guard, vault-guard and osv-scanner report, each under its own mechanism"),
+tests/output-sarif.test.ts ("says null, never 0, for a gate that reports no suppression count at all"),
+tests/output-sarif.test.ts ("says null, never 0, for a single count the gate did not report"),
+tests/output-sarif.test.ts ("reads an omitted vault-guard baseline count as 0 only beside an inline count"),
+tests/output-sarif.test.ts ("gives the numbers the text report prints for the same result"),
+tests/output-sarif.test.ts ("changes nothing else in the log: without the new key it is byte for byte the same")
+and, through a real run, tests/cli.test.ts ("carries each completed gate's suppression counts in the log, and none for one that could not run").
+
 Only the ROOT `osv-scanner.toml` is read from the base and passed with
 `--config`, which overrides any nested one for the run (measured on 2.6.0:
 a nested file ignoring lodash passes without `--config` and blocks with
@@ -7304,7 +7337,7 @@ written only after the --text-report is rendered. A gate section is such a
 list: a gate that could not run prints its stderr into it one line per
 line, and --verbose (which the Action always passes) prints every finding.
 renderText appends each gate section, and the pull-request-mode block (one
-line per proposal), with src/output-text.ts#appendAll, a loop. The step
+line per proposal), with src/append-all.ts#appendAll, a loop. The step
 summary appends its run-level lines one push at a time
 (scripts/lib/summary.mjs#summaryLines); that list is short today, since the
 summary counts proposals rather than listing them, so this is defence only. The spreads left in those files
@@ -7315,8 +7348,25 @@ tests/large-gate-section.test.ts ("text, --text-report beside SARIF: a 200,000-l
 tests/large-gate-section.test.ts ("SARIF, --verbose: a 200,000-line stderr gives one gate-failed result and exit 2")
 tests/large-gate-section.test.ts ("SARIF: 200,000 findings in one section give 200,000 results")
 and tests/large-gate-section.test.ts ("text: 200,000 proposals in pull-request mode are all printed"); the first three
-fail on the gate-section spread and the last on the pull-request-mode block's. NOT claimed: that the run's own pipeline (gate-runner,
-run, init) has no spread of a long list; those were not changed here.
+fail on the gate-section spread and the last on the pull-request-mode block's.
+
+The same rule holds in the pipeline. In src/gate-runner.ts#spawnAndRead the
+lists with one entry per file are appended with src/append-all.ts#appendAll:
+the nested osv-scanner.toml proposals, the requirements files the pin check
+names, the base lockfiles no longer tracked, and the base comparison's notes.
+A spread there did not lose the report: src/gate-runner.ts#runGate catches
+the throw, so the gate read as could-not-run (`unparseable-output`, detail
+"Maximum call stack size exceeded") on input it had no other trouble with.
+The base comparison's lines in the text report, the non-advisory verdicts in
+src/normalize.ts#normalizeOsvScanner and the longest shared token in
+src/intent-spec.ts#selectByBranch are loops too; no real run is known to
+make those three long enough, so no test drives them. Pinned by
+tests/large-pipeline-spreads.test.ts ("reports 150,000 requirements files the pin check left out"),
+tests/large-pipeline-spreads.test.ts ("notes 150,000 base lockfiles the pull request no longer tracks")
+and tests/large-pipeline-spreads.test.ts ("carries 150,000 proposals about nested osv-scanner.toml files").
+The call spreads left under src/ are of lists bounded by the number of gate
+roles, a fixed number of lines or files, the depth of the base config's
+[extend] chain, or the length a path can have on disk.
 
 INIT ENABLES AN EXTERNAL GATE ONLY WHEN ITS BINARY IS FOUND, AND SAYS CI MUST
 INSTALL IT (phase 3, item 3.4). `renderPolicy` writes `enabled: true` for a

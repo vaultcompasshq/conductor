@@ -15,6 +15,7 @@ import {
   normalizeVaultGuard,
 } from '../src/normalize.js';
 import { fingerprintKey, gateCheckRan, placeArtifact, renderSarif } from '../src/output-sarif.js';
+import { renderText } from '../src/output-text.js';
 import type { RunPreview, RunResult } from '../src/run.js';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -1408,7 +1409,14 @@ describe('the umbrella own findings', () => {
       stage: 'commit',
       // placeholderSkips is null here: the captured run is vault-guard
       // 1.4.2, older than the 1.13.4 that first reports the count.
-      details: { filesScanned: 2, patternsActive: 59, placeholderSkips: null, ignoredReported: false },
+      // The suppression counts are null for the same reason (issue 142).
+      details: {
+        filesScanned: 2,
+        patternsActive: 59,
+        placeholderSkips: null,
+        ignoredReported: false,
+        suppressions: { baseline: null, inline: null, ignoredFiles: null },
+      },
     });
   });
 
@@ -2572,5 +2580,183 @@ describe('per-gate execution status (issue 104)', () => {
         (entry: { descriptor: { id: string } }) => entry.descriptor.id
       )
     ).not.toContain('conductor/gate-did-not-complete');
+  });
+});
+
+/**
+ * Issue 142: a consumer that tracks findings over time has to tell a finding
+ * that was removed from one that was silenced in place, so each gate's run
+ * carries the suppression counts that gate reported, keyed by mechanism.
+ */
+describe("each gate's own suppression counts (issue 142)", () => {
+  type Bag = Record<string, any>;
+
+  const withRun = (name: string, extra: Bag, top: Bag = {}): Bag => {
+    const raw = fixture(name) as Bag;
+    return { ...raw, ...top, run: { ...raw.run, ...extra } };
+  };
+  const dep = normalizeDepGuard(
+    withRun('dep-guard-0.2.0-clean.json', {}, { suppressed: 2, ignored: 3, allowed: 4 }),
+    '0.23.1'
+  );
+  const vault = normalizeVaultGuard(
+    withRun('vault-guard-1.4.2-clean.json', {
+      baseline_suppressed: 5,
+      inline_suppressed: 6,
+      config_ignored_files: 7,
+    }),
+    '1.15.5'
+  );
+  const osv = normalizeOsvScanner(
+    fixture('osv-scanner-2.6.0-clean.json'),
+    '2.4.0',
+    false,
+    [],
+    ['a/package-lock.json', 'b/package-lock.json'],
+    readFileSync(path.join(FIXTURES, 'osv-scanner-2.4.0-filtered.stderr.txt'), 'utf8')
+  );
+  const leaks = normalizeGitleaks(fixture('gitleaks-8.30.1-history-clean.json'), '8.30.1', false);
+  const intent = normalizeIntentGuard(fixture('intent-guard-1.2.1-check-passing.json'), '1.13.1');
+
+  const gate = (role: string, product: string, normalized: { run: GateOutcome['run'] }) =>
+    outcome({ role, product, exitCode: 0, findings: [], run: normalized.run } as Partial<GateOutcome>);
+
+  const ALL_FIVE = result([
+    gate('dependencies', 'dep-guard', dep),
+    gate('secrets', 'vault-guard', vault),
+    gate('intent', 'intent-guard', intent),
+    gate('secrets-history', 'gitleaks', leaks),
+    gate('vulnerabilities', 'osv-scanner', osv),
+  ]);
+
+  const countsOf = (runResult: RunResult, product: string): unknown => {
+    const run = sarif(runResult).runs.find((entry) => (entry.tool as Bag).driver.name === product);
+    return (run?.properties as Bag).details.suppressions;
+  };
+
+  it('carries the counts dep-guard, vault-guard and osv-scanner report, each under its own mechanism', () => {
+    expect(countsOf(ALL_FIVE, 'dep-guard')).toEqual({ baseline: 2, ignorePaths: 3, allowedPackages: 4 });
+    expect(countsOf(ALL_FIVE, 'vault-guard')).toEqual({ baseline: 5, inline: 6, ignoredFiles: 7 });
+    expect(countsOf(ALL_FIVE, 'osv-scanner')).toEqual({ 'osv-scanner.toml': 4 });
+  });
+
+  it('says null, never 0, for a gate that reports no suppression count at all', () => {
+    expect(countsOf(ALL_FIVE, 'gitleaks')).toBeNull();
+    expect(countsOf(ALL_FIVE, 'intent-guard')).toBeNull();
+  });
+
+  it('says null, never 0, for a single count the gate did not report', () => {
+    const oldVault = normalizeVaultGuard(fixture('vault-guard-1.4.2-clean.json'), '1.4.2');
+    expect(oldVault.run.details.suppressions).toEqual({ baseline: null, inline: null, ignoredFiles: null });
+
+    const oldDep = normalizeDepGuard(fixture('dep-guard-0.2.0-clean.json'), '0.2.0');
+    expect(oldDep.run.details.suppressions).toEqual({ baseline: 0, ignorePaths: 0, allowedPackages: null });
+
+    // osv-scanner prints a count only when it filtered something, and a
+    // lowered verbosity hides that line, so silence is not a zero.
+    const quietOsv = normalizeOsvScanner(fixture('osv-scanner-2.6.0-clean.json'), '2.6.0', false);
+    expect(quietOsv.run.details.suppressions).toEqual({ 'osv-scanner.toml': null });
+  });
+
+  it('says null for a count that is not a whole number of zero or more', () => {
+    for (const bad of [-1, 1.5, '3', null, 1e400]) {
+      const odd = normalizeVaultGuard(
+        withRun('vault-guard-1.4.2-clean.json', {
+          baseline_suppressed: bad,
+          inline_suppressed: bad,
+          config_ignored_files: bad,
+        }),
+        '1.15.5'
+      );
+      expect(odd.run.details.suppressions).toEqual({ baseline: null, inline: null, ignoredFiles: null });
+    }
+  });
+
+  it('reads an omitted vault-guard baseline count as 0 only beside an inline count', () => {
+    // vault-guard omits run.baseline_suppressed at zero and, from 1.5.0,
+    // always writes run.inline_suppressed.
+    const none = normalizeVaultGuard(
+      withRun('vault-guard-1.4.2-clean.json', { inline_suppressed: 0, config_ignored_files: 0 }),
+      '1.15.5'
+    );
+    expect(none.run.details.suppressions).toEqual({ baseline: 0, inline: 0, ignoredFiles: 0 });
+  });
+
+  it('gives the numbers the text report prints for the same result', () => {
+    const text = renderText(ALL_FIVE, { verbose: true });
+    const line = (product: string): string => {
+      const lines = text.split('\n');
+      const header = lines.findIndex((entry) => new RegExp(`^[a-z-]+  ${product} .*exit 0`).test(entry));
+      return lines.slice(header).find((entry) => /^ {2}threshold /.test(entry)) as string;
+    };
+    const depCounts = countsOf(ALL_FIVE, 'dep-guard') as Bag;
+    const vaultCounts = countsOf(ALL_FIVE, 'vault-guard') as Bag;
+    const osvCounts = countsOf(ALL_FIVE, 'osv-scanner') as Bag;
+
+    expect(line('dep-guard')).toContain(`suppressed ${depCounts.baseline}   ignored ${depCounts.ignorePaths}`);
+    expect(line('vault-guard')).toContain(`suppressed ${vaultCounts.baseline}   ignored not reported`);
+    expect(line('osv-scanner')).toContain(`suppressed ${osvCounts['osv-scanner.toml']} `);
+    // An object is not a fact line, so the text report does not change.
+    expect(text).not.toContain('suppressions');
+  });
+
+  it('carries no counts for a gate that could not run, was deferred, excluded or skipped', () => {
+    const empty = { failOn: null, suppressed: 0, ignored: 0, diagnostics: [], details: {} };
+    const log = renderSarif(
+      result(
+        [
+          outcome({ exitCode: 2, couldNotRun: { reason: 'gate-error', detail: 'exited 2' }, run: empty }),
+          outcome({
+            role: 'secrets',
+            product: 'vault-guard',
+            exitCode: null,
+            couldNotRun: { reason: 'binary-missing', detail: 'no binary' },
+            run: empty,
+          }),
+        ],
+        [{ role: 'vulnerabilities', product: 'osv-scanner', stage: 'ci' }],
+        [{ role: 'intent', product: 'intent-guard', reason: 'no-contract', detail: 'none.' }],
+        [{ role: 'secrets-history', product: 'gitleaks' }]
+      ),
+      '0.1.0'
+    );
+    expect(log).toContain('conductor/gate-did-not-complete');
+    expect(log).toContain('conductor/gate-deferred');
+    expect(log).not.toContain('suppressions');
+  });
+
+  it('changes nothing else in the log: without the new key it is byte for byte the same', () => {
+    const without = result(
+      ALL_FIVE.gates.map((entry) => {
+        const { suppressions: _dropped, ...details } = entry.run.details;
+        return { ...entry, run: { ...entry.run, details } };
+      })
+    );
+    const log = JSON.parse(renderSarif(ALL_FIVE, '0.1.0')) as { runs: Bag[] };
+    let removed = 0;
+    for (const run of log.runs) {
+      if ('suppressions' in run.properties.details) {
+        removed += 1;
+        delete run.properties.details.suppressions;
+      }
+    }
+    expect(removed).toBe(5);
+    expect(JSON.stringify(log, null, 2)).toBe(renderSarif(without, '0.1.0'));
+    // The keys each gate's bag had before issue 142, in their order.
+    expect(log.runs.map((run) => Object.keys(run.properties.details))).toEqual([
+      ['mode', 'corpusBuiltAt', 'lockfileFormat', 'online-flag'],
+      ['filesScanned', 'patternsActive', 'placeholderSkips', 'ignoredReported'],
+      [
+        'contractFound',
+        'contractFrozen',
+        'driftOverall',
+        'driftAction',
+        'driftCategories',
+        'budgetAction',
+        'reasons',
+      ],
+      ['entries-raw', 'entries-distinct'],
+      ['lockfiles', 'sources-with-findings', 'suppressed-by-osv-scanner.toml'],
+    ]);
   });
 });

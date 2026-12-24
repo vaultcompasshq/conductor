@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { RunSummary } from '../src/envelope.js';
-import type { GateOutcome } from '../src/gate-runner.js';
+import { type GateOutcome, PREVIEW_WITHHELD } from '../src/gate-runner.js';
 import {
   normalizeDepGuard,
   normalizeGitleaks,
@@ -2251,6 +2251,72 @@ describe('the preview under the proposed rules', () => {
         '',
       ].join('\n')
     );
+  });
+
+  describe('the withheld trust base, per preview gate (issue 135)', () => {
+    const TRUST_BASE_LINE = '  trust base: withheld in the preview, the gate reads its head control files';
+    const decided = (more: Partial<NonNullable<GateOutcome['trustBase']>> = {}): Partial<GateOutcome> => ({
+      trustBase: { ref: 'origin/main', withheld: null, refused: null, proposals: [], ...more },
+    });
+    const clean = (role: GateOutcome['role'], product: GateOutcome['product'], more: Partial<GateOutcome>): GateOutcome =>
+      outcome({ role, product, exitCode: 0, findings: [], ...more });
+    const couldNotRun = (reason: string): Partial<GateOutcome> => ({
+      exitCode: null,
+      couldNotRun: { reason: reason as never, detail: 'it did not run' },
+    });
+    const preview = (gates: GateOutcome[]): RunPreview => ({ ...ONE_CLEAN_PREVIEW_GATE, gates, findings: [] });
+    /** The preview block's lines, and the index of each trust base line in it. */
+    const block = (gates: GateOutcome[], verbose: boolean): { lines: string[]; at: number[] } => {
+      const text = renderText({ ...prResult([]), preview: preview(gates) }, { verbose });
+      const lines = text.slice(text.indexOf(PREVIEW_HEADER)).split('\n');
+      return { lines, at: lines.flatMap((line, index) => (line.includes('trust base:') ? [index] : [])) };
+    };
+
+    it('prints one fixed line under the header of each preview gate the trust base was withheld from', () => {
+      const withheld = decided({ withheld: PREVIEW_WITHHELD });
+      const gates = [
+        clean('dependencies', 'dep-guard', withheld),
+        clean('secrets', 'vault-guard', { ...withheld, ...couldNotRun('timed-out') }),
+      ];
+      for (const verbose of [true, false]) {
+        const { lines, at } = block(gates, verbose);
+        expect(at.map((index) => lines[index])).toEqual([TRUST_BASE_LINE, TRUST_BASE_LINE]);
+        expect(at.map((index) => lines[index - 2])).toEqual(['', '']);
+        expect(lines[(at[0] ?? 0) - 1]).toMatch(/^dependencies {2}dep-guard /);
+        expect(lines[(at[1] ?? 0) - 1]).toMatch(/^secrets {2}vault-guard .*DID NOT RUN \(timed-out\)/);
+      }
+    });
+
+    it('prints no trust base line for a preview gate it was not withheld from', () => {
+      const gates = [
+        clean('secrets-history', 'gitleaks', decided()),
+        clean('vulnerabilities', 'osv-scanner', decided()),
+        // Refused below its version floor: never started, so it read nothing.
+        clean('dependencies', 'dep-guard', { ...decided({ refused: 'too old' }), ...couldNotRun('gate-version-unsupported') }),
+        // Stopped before the trust base was decided for it.
+        clean('secrets', 'vault-guard', couldNotRun('gate-program-refused')),
+      ];
+      for (const verbose of [true, false]) {
+        const { lines, at } = block(gates, verbose);
+        expect(lines).toContain('preview: 4 gate(s), 0 finding(s), 2 could-not-run');
+        expect(at).toEqual([]);
+      }
+    });
+
+    it('leaves the report above the preview, and a report without one, byte for byte the same', () => {
+      const primary: RunResult = {
+        ...result([clean('dependencies', 'dep-guard', decided()), clean('secrets', 'vault-guard', decided())], 0),
+        trustBase: { ref: 'origin/main', policyChanged: true, refusal: null },
+      };
+      const withheld = preview([clean('secrets', 'vault-guard', decided({ withheld: PREVIEW_WITHHELD }))]);
+      for (const verbose of [true, false]) {
+        const without = renderText(primary, { verbose });
+        const withPreview = renderText({ ...primary, preview: withheld }, { verbose });
+        expect(without).not.toContain('trust base:');
+        expect(withPreview.slice(0, without.length)).toBe(without);
+        expect(withPreview.slice(without.length).split('\n').filter((line) => line === TRUST_BASE_LINE)).toHaveLength(1);
+      }
+    });
   });
 
   it('prints nothing for a run without a preview', () => {
