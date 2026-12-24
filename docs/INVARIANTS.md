@@ -3478,7 +3478,13 @@ name the operating system the hook is to believe, through a `uname` first
 on its `PATH`, and the gid it recorded, so the Linux rule and Darwin's
 refusal run on every runner. Darwin's admission of wheel or admin needs an
 account in group 0 or 80 and is skipped by name where there is none, which
-includes the hosted Linux runner. Each printed prefix is mapped back to the chains
+includes the hosted Linux runner. The `hook-darwin-group` job in
+.github/workflows/ci.yml runs tests/init.test.ts on a hosted macOS runner,
+where that case and BSD find run, and sets
+`CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE=1` (issue 274), under which the case
+fails instead of being skipped when the platform is not darwin or the
+account is in neither group. A directory in group 0 on Linux needs an
+account in group 0, which neither job is relied on to have. Each printed prefix is mapped back to the chains
 under it, so one failing chain is dropped on its own: the command
 directory and the recorded install (`bin`) are then not put on `PATH`, the
 node's directory is not either, and a failed node or entry falls back to
@@ -3520,10 +3526,10 @@ not read; a path can still change between the check and its use, so this
 narrows the window to what changed hands, became a link, became
 world-writable or became group-writable by a group that admits others, and
 does not close it; and a hook written by 1.2.0 or
-earlier has none of the owner and mode re-check until `conductor init --hook` is re-run. Run
-locally under `/bin/sh` with BSD find (macOS); the CI job runs the same
-tests on ubuntu, whose find is GNU find and whose `/bin/sh` is dash;
-busybox find is untested. Pinned by tests/init.test.ts (describe block "the hook re-checks each recorded path at every commit (issue 242)"),
+earlier has none of the owner and mode re-check until `conductor init --hook` is re-run. The
+`ci` job runs these tests on ubuntu, whose find is GNU find and whose
+`/bin/sh` is dash; the `hook-darwin-group` job runs tests/init.test.ts on
+macOS, with BSD find under `/bin/sh`; busybox find is untested. Pinned by tests/init.test.ts (describe block "the hook re-checks each recorded path at every commit (issue 242)"),
 whose stand-ins for system tools are a fake `id` that reports another uid,
 since a test cannot make a path owned by another user without root, a
 fake `find` that fails, and a fake `find` that makes the gone paths and
@@ -3797,7 +3803,13 @@ value. No answer from git is an error that writes and removes nothing.
 it is reported as `not-a-git-repository`. In a linked worktree with no
 `core.hooksPath` the directory is the main checkout's; init refuses to
 write there from the worktree, and revert there does not count that hook as
-init's own. Checked against git 2.39.3 by commits that show which file git
+init's own; the main checkout's hook is matched by real path
+(src/init.ts#realFileOrResolved). Revert refuses an entry that is not a
+hook at any hook location, including the main checkout's hook, whatever the
+matching. A hooks directory that holds the whole
+repository (`/` for an empty value, `~` with HOME at or above the root) is
+not guarded by revert, as the root itself is not for `.`: guarding it
+refused every entry, the policy file included. Checked against git 2.39.3 by commits that show which file git
 runs. NOT CLOSED: for `missing/../dir`, where `missing` does not exist, git
 runs nothing, and init still writes to `dir`; since issue 203 it says that
 git does not run the hook (below). Pinned by
@@ -3810,7 +3822,10 @@ tests/init.test.ts ("resolves a relative core.hooksPath against the work tree wh
 tests/init.test.ts ("keeps a trailing space in the name of the repository itself"),
 tests/init.test.ts ("writes nothing when git does not say where its hooks directory is"),
 tests/init.test.ts ("--revert refuses a forged manifest naming %s, and the file in git's real hooks directory survives")
-and tests/init.test.ts ("--revert from a linked worktree with no core.hooksPath never counts the main checkout's live hook as its own").
+tests/init.test.ts ("--revert from a linked worktree with no core.hooksPath never counts the main checkout's live hook as its own"),
+tests/init.test.ts ("--revert from a linked worktree never counts the main checkout's live hook as its own when the manifest names %s")
+tests/init.test.ts ("init then init --revert removes what init wrote, with core.hooksPath %s")
+and tests/init.test.ts ("--revert from a linked worktree refuses a policy entry %s at the main checkout's hook").
 
 One rule of git's to know when reading that code: a RELATIVE `core.hooksPath`
 resolves against the WORKING-TREE ROOT, not against the `.git` directory. A sibling tool resolved it against the `.git`

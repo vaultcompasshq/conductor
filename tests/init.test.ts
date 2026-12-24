@@ -1793,6 +1793,111 @@ describe('the hooks directory is the one git uses (issue 237)', () => {
     expect(result.actions).toEqual([]);
   });
 
+  // A hooks directory that holds the whole repository is not one revert can
+  // guard: every entry, the policy file included, sits inside it.
+  it.each([
+    ['empty, which makes it the file system root', ''],
+    ['~ with HOME above the repository', '~'],
+  ])('init then init --revert removes what init wrote, with core.hooksPath %s', (_form, value) => {
+    const home = realpathSync(tempDir());
+    const root = path.join(home, 'repo');
+    renameSync(gitRepo(), root);
+    setHooksPath(root, value);
+
+    cli(root, [], { HOME: home });
+    expect(existsSync(path.join(root, POLICY_FILE_NAME))).toBe(true);
+    const { status, result } = cli(root, ['--revert'], { HOME: home });
+
+    expect(result.conflicts).toEqual([]);
+    expect(status).toBe(0);
+    expect(existsSync(path.join(root, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(root, MANIFEST_RELATIVE_PATH))).toBe(false);
+  });
+
+  // The main checkout's hook is matched by real path.
+  it.each([['.husky/pre-commit'], ['store/hooks/pre-commit']])(
+    "--revert from a linked worktree never counts the main checkout's live hook as its own when the manifest names %s",
+    (entry) => {
+      const parent = realpathSync(tempDir());
+      const main = path.join(parent, 'main');
+      const linked = path.join(parent, 'linked');
+      renameSync(gitRepo(), main);
+      execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'linked', linked], { cwd: main });
+      const store = path.join(linked, 'store');
+      renameSync(path.join(main, '.git'), store);
+      writeFileSync(path.join(main, '.git'), `gitdir: ${store}\n`);
+      writeFileSync(path.join(linked, '.git'), `gitdir: ${path.join(store, 'worktrees', 'linked')}\n`);
+      writeFileSync(path.join(linked, 'package.json'), JSON.stringify({ devDependencies: { husky: '^9.0.0' } }));
+      symlinkSync(path.join('store', 'hooks'), path.join(linked, '.husky'));
+      execFileSync('git', ['add', 'package.json', '.husky'], { cwd: linked });
+      execFileSync('git', ['commit', '--quiet', '-m', 'declare husky'], { cwd: linked });
+      const hookPath = path.join(store, 'hooks', 'pre-commit');
+      mkdirSync(path.dirname(hookPath), { recursive: true });
+      const hook = renderHook(null);
+      writeFileSync(hookPath, hook);
+      chmodSync(hookPath, 0o755);
+      mkdirSync(path.join(linked, '.guardrails'));
+      writeFileSync(
+        path.join(linked, MANIFEST_RELATIVE_PATH),
+        JSON.stringify({
+          version: 1,
+          files: [{ path: entry, sha256: createHash('sha256').update(hook).digest('hex'), kind: 'hook' }],
+          adopted: null,
+        })
+      );
+
+      const result = revertInit({ cwd: linked, pathValue: '', force: true });
+
+      expect(result.actions).toEqual([]);
+      expect(result.ok).toBe(false);
+      expect(readFileSync(hookPath, 'utf8')).toBe(hook);
+    }
+  );
+
+  // A non-hook entry is refused at every hook location, the main checkout's
+  // hook included, however the entry reaches it.
+  it.each([
+    ['.husky/pre-commit', 'manifest-entry-at-hook-path'],
+    ['../main/.git/hooks/pre-commit', 'manifest-path-outside-repository'],
+  ])(
+    "--revert from a linked worktree refuses a policy entry %s at the main checkout's hook",
+    (entry, reason) => {
+      const parent = realpathSync(tempDir());
+      const main = path.join(parent, 'main');
+      const linked = path.join(parent, 'linked');
+      renameSync(gitRepo(), main);
+      execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'linked', linked], { cwd: main });
+      writeFileSync(path.join(linked, 'package.json'), JSON.stringify({ devDependencies: { husky: '^9.0.0' } }));
+      const husky = path.join(linked, '.husky', 'pre-commit');
+      mkdirSync(path.dirname(husky));
+      const live = '#!/bin/sh\necho live\n';
+      writeFileSync(husky, live);
+      chmodSync(husky, 0o755);
+      execFileSync('git', ['add', 'package.json', '.husky'], { cwd: linked });
+      execFileSync('git', ['commit', '--quiet', '-m', 'declare husky'], { cwd: linked });
+      const mainHook = path.join(main, '.git', 'hooks', 'pre-commit');
+      mkdirSync(path.dirname(mainHook), { recursive: true });
+      symlinkSync(husky, mainHook);
+      mkdirSync(path.join(linked, '.guardrails'));
+      writeFileSync(
+        path.join(linked, MANIFEST_RELATIVE_PATH),
+        JSON.stringify({
+          version: 1,
+          files: [{ path: entry, sha256: createHash('sha256').update(live).digest('hex'), kind: 'policy' }],
+          adopted: null,
+        })
+      );
+
+      const result = revertInit({ cwd: linked, pathValue: '', force: true });
+
+      expect(result.actions).toEqual([]);
+      expect(result.ok).toBe(false);
+      expect(result.conflicts.map((conflict) => conflict.reason)).toEqual([reason]);
+      expect(readFileSync(husky, 'utf8')).toBe(live);
+      expect(lstatSync(mainHook).isSymbolicLink()).toBe(true);
+    }
+  );
+
   // git runs the common directory's hooks for a linked worktree, but init
   // never writes there from one, so revert there must not remove it either.
   it("--revert from a linked worktree with no core.hooksPath never counts the main checkout's live hook as its own", () => {
@@ -6520,6 +6625,17 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
   // on macOS is in 80. A hosted Linux runner is in neither.
   const WHEEL_OR_ADMIN = (process.getgroups?.() ?? []).find((gid) => gid === 0 || gid === 80);
   const IN_GROUP_ZERO = (process.getgroups?.() ?? []).includes(0);
+  // CI's macOS job sets this to 1 (issue 274). A skip there would mean the
+  // job proved nothing, so whatever keeps the Darwin admission case from
+  // running on a real Mac fails it instead. Unset, nothing changes: the case
+  // is skipped by name where this account is in neither group, and runs
+  // under the stub uname elsewhere.
+  const DARWIN_CASE_REQUIRED = process.env.CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE === '1';
+  const DARWIN_CASE_MISSING = [
+    ...(process.platform === 'darwin' ? [] : [`this platform is ${process.platform}, not darwin`]),
+    ...(WHEEL_OR_ADMIN === undefined ? ['this account is in neither group 0 nor group 80'] : []),
+  ];
+  const DARWIN_CASE_SKIPPED = WHEEL_OR_ADMIN === undefined && !DARWIN_CASE_REQUIRED;
 
   function runUnderSh(repo: string, hook: string, pathValue: string, extra: Record<string, string> = {}) {
     const env = { ...childEnv(pathValue), ...extra };
@@ -6631,7 +6747,13 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
   beforeAll(() => {
     process.stderr.write(
       `issue 269 hook check: Darwin admission of wheel or admin ` +
-        `${WHEEL_OR_ADMIN === undefined ? 'SKIPPED, this account is in neither group 0 nor group 80' : `runs, with gid ${WHEEL_OR_ADMIN}`}; ` +
+        `${
+          DARWIN_CASE_REQUIRED && DARWIN_CASE_MISSING.length > 0
+            ? `REQUIRED and cannot run, ${DARWIN_CASE_MISSING.join('; ')}`
+            : WHEEL_OR_ADMIN === undefined
+              ? 'SKIPPED, this account is in neither group 0 nor group 80'
+              : `runs, with gid ${WHEEL_OR_ADMIN}`
+        }; ` +
         `a gid 0 directory on Linux ${IN_GROUP_ZERO ? 'runs' : 'SKIPPED, this account is not in group 0'}\n`
     );
   });
@@ -6723,12 +6845,18 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
   // Darwin admits wheel (0) and admin (80) and records no gid. Making a
   // directory one of those needs an account that is in one, which an admin
   // account on macOS is and a hosted Linux runner is not: there this is
-  // skipped by name, and the refusal half above still runs.
-  (WHEEL_OR_ADMIN === undefined ? it.skip : it)(
+  // skipped by name, and the refusal half above still runs. CI's macOS job
+  // runs it and requires it (DARWIN_CASE_REQUIRED).
+  (DARWIN_CASE_SKIPPED ? it.skip : it)(
     `still puts a recorded PATH directory on PATH when it is group-writable by wheel or admin on Darwin (issue 269)${
-      WHEEL_OR_ADMIN === undefined ? ' (skipped: this account is in neither group 0 nor group 80)' : ''
+      DARWIN_CASE_SKIPPED ? ' (skipped: this account is in neither group 0 nor group 80)' : ''
     }`,
     () => {
+      if (DARWIN_CASE_REQUIRED && DARWIN_CASE_MISSING.length > 0) {
+        throw new Error(
+          `CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE=1, but the Darwin admission case cannot run here: ${DARWIN_CASE_MISSING.join('; ')}`
+        );
+      }
       const repo = gitRepo();
       const parent = cleanParent();
       const { node, entry, commandDir } = chainUnder(parent);
