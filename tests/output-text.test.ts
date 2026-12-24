@@ -2254,7 +2254,7 @@ describe('the preview under the proposed rules', () => {
   });
 
   describe('the withheld trust base, per preview gate (issue 135)', () => {
-    const TRUST_BASE_LINE = '  trust base: withheld in the preview, the gate reads its head control files';
+    const TRUST_BASE_LINE = '  trust base: withheld in the preview, so the control files of the head apply';
     const decided = (more: Partial<NonNullable<GateOutcome['trustBase']>> = {}): Partial<GateOutcome> => ({
       trustBase: { ref: 'origin/main', withheld: null, refused: null, proposals: [], ...more },
     });
@@ -2284,6 +2284,20 @@ describe('the preview under the proposed rules', () => {
         expect(at.map((index) => lines[index - 2])).toEqual(['', '']);
         expect(lines[(at[0] ?? 0) - 1]).toMatch(/^dependencies {2}dep-guard /);
         expect(lines[(at[1] ?? 0) - 1]).toMatch(/^secrets {2}vault-guard .*DID NOT RUN \(timed-out\)/);
+      }
+    });
+
+    it('prints the same line for a withheld preview gate that could not start', () => {
+      // A preparation failure ends the gate before any spawn, so it read no
+      // control file at all: the line says which files apply, not what was read.
+      const withheld = decided({ withheld: PREVIEW_WITHHELD });
+      const gates = [clean('dependencies', 'dep-guard', { ...withheld, ...couldNotRun('preparation-failed') })];
+      for (const verbose of [true, false]) {
+        const { lines, at } = block(gates, verbose);
+        expect(lines).toContain('preview: 1 gate(s), 0 finding(s), 1 could-not-run');
+        expect(at.map((index) => lines[index])).toEqual([TRUST_BASE_LINE]);
+        expect(lines[(at[0] ?? 0) - 1]).toMatch(/^dependencies {2}dep-guard .*DID NOT RUN \(preparation-failed\)/);
+        expect(lines[(at[0] ?? 0) - 2]).toBe('');
       }
     });
 

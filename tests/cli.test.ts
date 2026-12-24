@@ -2264,7 +2264,7 @@ describe('pull-request mode through the CLI', () => {
       const [primary, block] = stdout.split('\nPreview under the proposed rules (does not affect the verdict)\n');
       expect(primary).not.toContain('trust base: withheld');
       expect(block).toMatch(
-        /\n\nsecrets {2}vault-guard [^\n]*\n {2}trust base: withheld in the preview, the gate reads its head control files\n/
+        /\n\nsecrets {2}vault-guard [^\n]*\n {2}trust base: withheld in the preview, so the control files of the head apply\n/
       );
       expect(block.split('trust base: withheld')).toHaveLength(2);
       expect(run().stdout).not.toContain('trust base: withheld');
