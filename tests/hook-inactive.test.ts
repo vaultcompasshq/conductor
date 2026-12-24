@@ -49,8 +49,7 @@ function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'ignore' });
 }
 
-function gitRepo(): string {
-  const repo = tempDir();
+function gitRepo(repo = tempDir()): string {
   git(repo, 'init', '--quiet', '-b', 'main');
   git(repo, 'config', 'user.email', 'test@example.com');
   git(repo, 'config', 'user.name', 'Test');
@@ -89,8 +88,8 @@ function cli(cwd: string, args: string[], bin = binDir(), env: Record<string, st
 }
 
 /** A repository with the hook installed by init, under `hooksPath` when one is given. */
-function installed(hooksPath?: string): string {
-  const repo = gitRepo();
+function installed(hooksPath?: string, at?: string): string {
+  const repo = gitRepo(at);
   if (hooksPath !== undefined) {
     git(repo, 'config', 'core.hooksPath', hooksPath);
   }
@@ -119,12 +118,15 @@ function runSays(cwd: string, args: string[] = [], env: Record<string, string> =
  * marker, so call this last, and name every hook git could run: one init
  * wrote and left in place is conductor's real hook, which blocks the commit
  * on a machine with no conductor on PATH. The commit's PATH has none, so
- * that is the same everywhere.
+ * that is the same everywhere. `asIs` keeps the mode each file has, where the
+ * execute bit is what is being asked about.
  */
-function hooksRun(hooks: string[], cwd: string, env: Record<string, string> = {}): string[] {
+function hooksRun(hooks: string[], cwd: string, env: Record<string, string> = {}, asIs = false): string[] {
   const markers = hooks.map((hook) => {
     const marker = path.join(tempDir(), 'ran');
+    const mode = asIs ? statSync(hook).mode & 0o777 : 0o755;
     executable(hook, `#!/bin/sh\necho ran > '${marker}'\n`);
+    chmodSync(hook, mode);
     return { hook, marker };
   });
   const bin = tempDir();
@@ -145,11 +147,36 @@ function commitRuns(hook: string, cwd: string, env: Record<string, string> = {})
   return hooksRun([hook], cwd, env).length === 1;
 }
 
+/** The commands a notice prints, in order. */
+function commandsIn(notice: string | undefined): string[] {
+  return [...(notice ?? '').matchAll(/"((?:git config|chmod|conductor init) [^"]*)"/g)].map((match) => match[1] as string);
+}
+
+/** Runs one printed command as a person would, in a shell, exactly as printed. */
+function follow(command: string | undefined, cwd: string, env: Record<string, string> = {}): void {
+  if (command === 'conductor init --hook') {
+    expect(cli(cwd, ['init', '--hook'], binDir(), env).status).toBe(0);
+    return;
+  }
+  execFileSync('/bin/sh', ['-c', command as string], { cwd, stdio: 'ignore', env: { ...process.env, ...env } });
+}
+
+/** What a commit can bring: a manifest that names `file`, and a file there with conductor's marker. */
+function bringHook(repo: string, file: string): void {
+  executable(path.join(repo, file), '#!/bin/sh\n# guardrails-managed-hook: v1\n');
+  mkdirSync(path.join(repo, '.guardrails'), { recursive: true });
+  writeFileSync(
+    path.join(repo, '.guardrails', 'manifest.json'),
+    JSON.stringify({ version: 1, files: [{ path: file, sha256: '', kind: 'hook' }], adopted: null })
+  );
+}
+
 const says = (hook: string, where: string, fix: string): string =>
   `the pre-commit hook conductor init wrote, ${hook}, is installed but inactive: git looks for its ` +
   `pre-commit hook in ${where}, so a commit does not run it. ${fix}`;
 const LOCAL = 'Run "git config core.hooksPath .git/hooks" to make git run it in this repository';
 const REINSTALL = '"conductor init --hook" to write the hook where git looks now.';
+const MOVE = 'Run "git config core.hooksPath .git/hooks", then "conductor init --hook" to write the hook there.';
 
 const HUSKY_9_DISPATCHER = '#!/usr/bin/env sh\n. "$(dirname "$0")/h"';
 const HUSKY_9_SHIM =
@@ -221,16 +248,242 @@ describe('the hook init wrote is installed but git runs another directory (issue
       says(
         'dir/pre-commit',
         'missing/../dir (core.hooksPath), a path that does not lead there',
-        'Run "git config core.hooksPath dir" to make git run it in this repository.'
+        MOVE
       ),
     ];
 
     expect(notices(cli(repo, ['init', '--hook']).stdout)).toEqual(expected);
     expect(runSays(repo)).toEqual(expected);
 
-    expect(commitRuns(path.join(repo, 'dir', 'pre-commit'), repo)).toBe(false);
-    git(repo, 'config', 'core.hooksPath', 'dir');
-    expect(commitRuns(path.join(repo, 'dir', 'pre-commit'), repo)).toBe(true);
+    const [config, reinstall] = commandsIn(expected[0]);
+    follow(config, repo);
+    follow(reinstall, repo);
+    expect(runSays(repo)).toEqual([]);
+    const former = path.join(repo, 'dir', 'pre-commit');
+    const current = path.join(repo, '.git', 'hooks', 'pre-commit');
+    expect(hooksRun([former, current], repo)).toEqual([current]);
+  });
+
+  it('never advises pointing git at a working-tree directory a commit brought, with core.hooksPath nope/../tools', () => {
+    const repo = gitRepo();
+    bringHook(repo, 'tools/pre-commit');
+    git(repo, 'config', 'core.hooksPath', 'nope/../tools');
+
+    const said = runSays(repo);
+
+    expect(said).toEqual([
+      says('tools/pre-commit', 'nope/../tools (core.hooksPath), a path that does not lead there', MOVE),
+    ]);
+    expect(commandsIn(said[0]).filter((command) => command.includes('tools'))).toEqual([]);
+    expect(commitRuns(path.join(repo, 'tools', 'pre-commit'), repo)).toBe(false);
+  });
+
+  it('in a linked worktree, for a core.hooksPath git cannot follow, says to unset it and names no directory', () => {
+    const main = gitRepo();
+    const linked = path.join(tempDir(), 'linked');
+    git(main, 'worktree', 'add', '--quiet', '-b', 'linked', linked);
+    bringHook(linked, 'tools/pre-commit');
+    git(main, 'config', 'core.hooksPath', 'nope/../tools');
+
+    expect(runSays(linked)).toEqual([
+      says(
+        'tools/pre-commit',
+        'nope/../tools (core.hooksPath), a path that does not lead there',
+        'Unset core.hooksPath where it is set ("git config --show-origin --get-all core.hooksPath" says where), ' +
+          'then run "conductor init --hook".'
+      ),
+    ]);
+  });
+
+  it.each([
+    ['points outside the repository', (): string => tempDir()],
+    ['is a path git cannot follow', (): string => 'missing/../other'],
+  ])('does not offer a re-run of init alone when core.hooksPath %s, since that would not work', (_what, value) => {
+    const repo = installed('hooks-a');
+    const now = value();
+    git(repo, 'config', 'core.hooksPath', now);
+
+    const said = runSays(repo);
+    expect(said).toEqual([says('hooks-a/pre-commit', `${now} (core.hooksPath)`, MOVE)]);
+
+    for (const command of commandsIn(said[0])) {
+      follow(command, repo);
+    }
+    expect(runSays(repo)).toEqual([]);
+    const current = path.join(repo, '.git', 'hooks', 'pre-commit');
+    expect(hooksRun([path.join(repo, 'hooks-a', 'pre-commit'), current], repo)).toEqual([current]);
+  });
+
+  it('prints the --worktree form for a core.hooksPath set per worktree, and it works where the plain one does not', () => {
+    const repo = installed();
+    git(repo, 'config', 'extensions.worktreeConfig', 'true');
+    git(repo, 'config', '--worktree', 'core.hooksPath', 'h2');
+    const expected = [
+      says(
+        '.git/hooks/pre-commit',
+        'h2 (core.hooksPath)',
+        `Run "git config --worktree core.hooksPath .git/hooks" to make git run it in this worktree, or ${REINSTALL}`
+      ),
+    ];
+
+    expect(runSays(repo)).toEqual(expected);
+    git(repo, 'config', 'core.hooksPath', '.git/hooks');
+    expect(runSays(repo)).toEqual(expected);
+
+    follow(commandsIn(expected[0])[0], repo);
+    expect(runSays(repo)).toEqual([]);
+    expect(commitRuns(path.join(repo, '.git', 'hooks', 'pre-commit'), repo)).toBe(true);
+  });
+
+  it('prints the --worktree form in a linked worktree with a core.hooksPath of its own', () => {
+    const main = installed();
+    const linked = path.join(tempDir(), 'linked');
+    git(main, 'worktree', 'add', '--quiet', '-b', 'linked', linked);
+    git(main, 'config', 'extensions.worktreeConfig', 'true');
+    git(linked, 'config', '--worktree', 'core.hooksPath', 'h2');
+    const hooks = path.join(main, '.git', 'hooks');
+
+    expect(runSays(main)).toEqual([]);
+    const said = runSays(linked);
+    expect(said).toEqual([
+      says(
+        path.join(hooks, 'pre-commit'),
+        'h2 (core.hooksPath)',
+        `Run "git config --worktree core.hooksPath ${hooks}" to make git run it in this worktree.`
+      ),
+    ]);
+
+    follow(commandsIn(said[0])[0], linked);
+    expect(runSays(linked)).toEqual([]);
+    expect(commitRuns(path.join(hooks, 'pre-commit'), linked)).toBe(true);
+  });
+
+  it.each([['GIT_CONFIG_GLOBAL'], ['GIT_CONFIG_SYSTEM']])(
+    'prints the plain form for a core.hooksPath from the %s file or a file it includes, and it works',
+    (variable) => {
+      const repo = installed();
+      const outside = tempDir();
+      const files = tempDir();
+      writeFileSync(path.join(files, 'included'), `[core]\n\thooksPath = ${outside}\n`);
+      writeFileSync(path.join(files, 'config'), '[include]\n\tpath = included\n');
+      const env = { [variable]: path.join(files, 'config') };
+
+      const said = runSays(repo, [], env);
+      expect(said).toEqual([says('.git/hooks/pre-commit', `${outside} (core.hooksPath)`, `${LOCAL}.`)]);
+
+      follow(commandsIn(said[0])[0], repo, env);
+      expect(runSays(repo, [], env)).toEqual([]);
+      expect(commitRuns(path.join(repo, '.git', 'hooks', 'pre-commit'), repo, env)).toBe(true);
+    }
+  );
+
+  it('names the file and prints no git config command when the repository config includes the value from another file', () => {
+    const repo = installed();
+    const included = path.join(tempDir(), 'included');
+    writeFileSync(included, '[core]\n\thooksPath = elsewhere\n');
+    git(repo, 'config', 'include.path', included);
+    const expected = [
+      says(
+        '.git/hooks/pre-commit',
+        'elsewhere (core.hooksPath)',
+        `core.hooksPath is set in ${included}, where "git config" run here does not change it: set it to .git/hooks ` +
+          `there to make git run it, or run ${REINSTALL}`
+      ),
+    ];
+
+    expect(runSays(repo)).toEqual(expected);
+    git(repo, 'config', 'core.hooksPath', '.git/hooks');
+    expect(runSays(repo)).toEqual(expected);
+
+    writeFileSync(included, '[core]\n\thooksPath = .git/hooks\n');
+    expect(runSays(repo)).toEqual([]);
+    expect(commitRuns(path.join(repo, '.git', 'hooks', 'pre-commit'), repo)).toBe(true);
+  });
+
+  it('names the file and prints no git config command when the repository config sets the value twice, which git config refuses to change', () => {
+    const repo = installed();
+    git(repo, 'config', 'core.hooksPath', 'one');
+    git(repo, 'config', '--add', 'core.hooksPath', 'two');
+
+    expect(() => git(repo, 'config', 'core.hooksPath', '.git/hooks')).toThrow();
+    expect(runSays(repo)).toEqual([
+      says(
+        '.git/hooks/pre-commit',
+        'two (core.hooksPath)',
+        `core.hooksPath is set in ${path.join(repo, '.git', 'config')}, where "git config" run here does not change it: ` +
+          `set it to .git/hooks there to make git run it, or run ${REINSTALL}`
+      ),
+    ]);
+  });
+
+  it.each([
+    ['GIT_CONFIG_COUNT', { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: 'elsewhere' }],
+    ['GIT_CONFIG_PARAMETERS, as git -c sets it', { GIT_CONFIG_PARAMETERS: "'core.hooksPath=elsewhere'" }],
+  ])('says the value comes from the environment and prints no git config command, with %s', (_how, env) => {
+    const repo = installed();
+    const expected = [
+      says(
+        '.git/hooks/pre-commit',
+        'elsewhere (core.hooksPath)',
+        'core.hooksPath is set in the environment (GIT_CONFIG_COUNT or "git -c"), which outranks every git config ' +
+          `file: remove it there to make git run it, or run ${REINSTALL}`
+      ),
+    ];
+
+    expect(runSays(repo, [], env as Record<string, string>)).toEqual(expected);
+    git(repo, 'config', 'core.hooksPath', '.git/hooks');
+    expect(runSays(repo, [], env as Record<string, string>)).toEqual(expected);
+    expect(runSays(repo)).toEqual([]);
+  });
+
+  it('prints no git config command when git does not say where the value is set', () => {
+    const repo = installed();
+    git(repo, 'config', 'core.hooksPath', 'elsewhere');
+
+    const run = cli(repo, ['run'], binDir({ gitFailsOn: '--show-scope' }));
+
+    expect(notices(run.stderr)).toEqual([
+      says(
+        '.git/hooks/pre-commit',
+        'elsewhere (core.hooksPath)',
+        'Set core.hooksPath to .git/hooks for this repository ("git config --show-origin --get-all core.hooksPath" ' +
+          `says where it is set now) to make git run it, or run ${REINSTALL}`
+      ),
+    ]);
+  });
+
+  it('escapes and quotes a path a commit chose, so its name cannot reorder the line or read as part of it', () => {
+    const repo = gitRepo();
+    bringHook(repo, 'a \u001b[31m\u202eb. Run it/pre-commit');
+    git(repo, 'config', 'core.hooksPath', 'c\u202ed');
+
+    expect(runSays(repo)).toEqual([
+      says("'a  [31m\\u202eb. Run it/pre-commit'", "'c\\u202ed' (core.hooksPath)", `Run ${REINSTALL}`),
+    ]);
+  });
+
+  it('prints no command holding a path it had to escape, since that command would name another directory', () => {
+    const main = path.join(tempDir(), 'm\u00e4in');
+    mkdirSync(main);
+    installed(undefined, main);
+    const linked = path.join(tempDir(), 'linked');
+    git(main, 'worktree', 'add', '--quiet', '-b', 'linked', linked);
+    git(main, 'config', 'core.hooksPath', 'elsewhere');
+
+    const said = runSays(linked);
+
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/^[ -~]+$/);
+    expect(said[0]).toMatch(
+      / Set core\.hooksPath for this repository to the directory that hook is in \(its name is not printed as a command here\) to make git run it\.$/
+    );
+    expect(commandsIn(said[0])).toEqual([]);
+
+    git(main, 'config', '--unset', 'core.hooksPath');
+    chmodSync(path.join(main, '.git', 'hooks', 'pre-commit'), 0o644);
+    const skipped = runSays(linked);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).toMatch(/^[ -~]+ a commit does not run it\. Make that file executable to make git run it\.$/);
   });
 
   it("conductor run in a linked worktree says so about the main checkout's hook, and only when it is inactive", () => {
@@ -283,6 +536,77 @@ describe('the hook init wrote is installed but git runs another directory (issue
 
     expect([readFileSync(path.join(repo, '.git', 'config'), 'utf8'), readFileSync(hook, 'utf8')]).toEqual(before);
     expect(existsSync(path.join(repo, 'elsewhere'))).toBe(false);
+  });
+});
+
+describe('the hook is where git looks and git skips it, because it is not executable (issue 203)', () => {
+  const IN_TREE = 'A commit may have brought that file, so read it first, then run ';
+
+  it('conductor run and init say so for the hook init wrote, a commit does not run it, and the fix printed works', () => {
+    const repo = installed();
+    const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
+    chmodSync(hook, 0o644);
+    const expected = [
+      'the pre-commit hook conductor init wrote, .git/hooks/pre-commit, is installed but inactive: it is not ' +
+        `executable, so git skips it and a commit does not run it. Run "chmod +x ${hook}" to make git run it.`,
+    ];
+
+    expect(runSays(repo)).toEqual(expected);
+    expect(notices(cli(repo, ['init', '--hook']).stdout)).toEqual(expected);
+    expect(statSync(hook).mode & 0o111).toBe(0);
+    expect(hooksRun([hook], repo, {}, true)).toEqual([]);
+
+    follow(commandsIn(expected[0])[0], repo);
+    expect(hooksRun([hook], repo, {}, true)).toEqual([hook]);
+  });
+
+  it('conductor run says so for a copy of the hook in the directory core.hooksPath names, and to read it first', () => {
+    const repo = installed();
+    const copy = path.join(repo, 'hooks-b', 'pre-commit');
+    mkdirSync(path.dirname(copy));
+    copyFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), copy);
+    chmodSync(copy, 0o644);
+    git(repo, 'config', 'core.hooksPath', 'hooks-b');
+
+    expect(runSays(repo)).toEqual([
+      'the pre-commit hook conductor init wrote, hooks-b/pre-commit, is installed but inactive: it is not ' +
+        `executable, so git skips it and a commit does not run it. ${IN_TREE}"chmod +x ${copy}" to make git run it.`,
+    ]);
+    expect(hooksRun([copy], repo, {}, true)).toEqual([]);
+    chmodSync(copy, 0o755);
+    expect(hooksRun([copy], repo, {}, true)).toEqual([copy]);
+  });
+
+  it("under husky 9 it is the dispatcher git needs executable, and the tracked hook's own mode does not matter", () => {
+    const repo = gitRepo();
+    installHusky9(repo);
+    expect(cli(repo, ['init', '--hook']).status).toBe(0);
+    const hook = path.join(repo, '.husky', 'pre-commit');
+    const dispatcher = path.join(repo, '.husky', '_', 'pre-commit');
+
+    chmodSync(hook, 0o644);
+    expect(runSays(repo)).toEqual([]);
+
+    chmodSync(dispatcher, 0o644);
+    expect(runSays(repo)).toEqual([
+      'the pre-commit hook conductor init wrote, .husky/pre-commit, is installed but inactive: husky runs it from ' +
+        '.husky/_/pre-commit, which is not executable, so git skips that file and a commit does not run the hook. ' +
+        `${IN_TREE}"chmod +x ${dispatcher}" to make git run it.`,
+    ]);
+    expect(hooksRun([hook], repo, {}, true)).toEqual([]);
+    chmodSync(dispatcher, 0o755);
+    expect(hooksRun([hook], repo, {}, true)).toEqual([hook]);
+  });
+
+  it('a hook merged by hand that runs conductor and is not executable does not count as running it', () => {
+    const repo = installed();
+    const merged = path.join(repo, 'hooks-b', 'pre-commit');
+    executable(merged, '#!/bin/sh\nconductor run --staged\n');
+    git(repo, 'config', 'core.hooksPath', 'hooks-b');
+
+    expect(runSays(repo)).toEqual([]);
+    chmodSync(merged, 0o644);
+    expect(runSays(repo)).toEqual([says('.git/hooks/pre-commit', 'hooks-b (core.hooksPath)', `${LOCAL}, or ${REINSTALL}`)]);
   });
 });
 
