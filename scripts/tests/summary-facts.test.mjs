@@ -31,6 +31,7 @@ const NOT_PRINTED = {
   skipReason: 'filtered by gateSection',
   driftCategories: 'an object',
   reasons: 'an array',
+  suppressions: 'an object, or null',
 };
 const PRODUCT_OF_NORMALIZER = {
   normalizeDepGuard: 'dep-guard',

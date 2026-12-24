@@ -67,6 +67,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  accessSync,
   chmodSync,
   closeSync,
   constants as fsConstants,
@@ -87,6 +88,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 
+import { escapeNonAscii, oneLine } from './escape.js';
 import type { Product } from './policy.js';
 
 import {
@@ -162,6 +164,20 @@ function shellWord(value: string): string {
 /** A path to show in a command line: as it is when plain, else as shellWord. */
 function displayWord(value: string): string {
   return /^[A-Za-z0-9_./@%+=,-]+$/.test(value) ? value : shellWord(value);
+}
+
+/** A path as printable ASCII on one line (oneLine, then escapeNonAscii: src/escape.ts). */
+function escapedPath(value: string): string {
+  return escapeNonAscii(oneLine(value));
+}
+
+/**
+ * A path a commit may have chosen, to show in a sentence: escaped, and in
+ * quotes unless it is plain, so words in a name do not read as the
+ * sentence's own. Never for a command: an escaped path names another file.
+ */
+function printedPath(value: string): string {
+  return displayWord(escapedPath(value));
 }
 
 /**
@@ -1236,6 +1252,224 @@ function hookLocationFor(cwd: string, root: string, env: NodeJS.ProcessEnv = pro
   }
   const hookPath = huskyDir === null ? executedHookPath : path.join(huskyDir, 'pre-commit');
   return { hooks, executedHookPath, huskyByShape, huskyDeclaredIn, huskyDir, hookPath };
+}
+
+/** A hook the manifest at `root` says init wrote, still there and still carrying conductor's marker. */
+function recordedHooks(root: string): string[] {
+  return (readManifest(root)?.files ?? [])
+    .filter((file) => file.kind === 'hook' && typeof file.path === 'string')
+    .map((file) => path.resolve(root, file.path))
+    .filter(
+      (hook) =>
+        path.basename(hook) === 'pre-commit' &&
+        manifestPathInsideRepo(root, hook) &&
+        readIfExists(hook)?.includes(MANAGED_HOOK_MARKER) === true
+    );
+}
+
+/** `conductor run` on a line of a hook that is not a comment: merged in by hand, as init's own guidance says to. */
+const RUNS_CONDUCTOR = /^(?!\s*#).*\bconductor run\b/m;
+
+/** Whether git would run this hook file: the question git asks, access(2) with X_OK. Always true on Windows, which has no such bit. */
+function gitCanExecute(file: string): boolean {
+  try {
+    accessSync(file, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How to make git look for its hooks in `dir`, from the place the
+ * core.hooksPath in use is set, with no full stop. A command is printed only
+ * where running it changes the value git uses: the repository's own config
+ * outranks the system and global files, and is outranked by a worktree's
+ * config, by a file it includes after its own value and by the environment;
+ * and git config refuses to change a key one file sets twice. Everywhere
+ * else the place is named. `move` when the hook is not in `dir` yet, so
+ * init has to run after it.
+ */
+function pointGitAt(root: string, commonDir: string, dir: string, move: boolean, env: NodeJS.ProcessEnv): string {
+  const printable = dir === escapedPath(dir);
+  const target = printable ? displayWord(dir) : 'the directory that hook is in';
+  const next = move ? ', then run "conductor init --hook"' : ' to make git run it';
+  const command = (flag: string, place: string): string => {
+    if (!printable) {
+      return `Set core.hooksPath for this ${place} to ${target} (its name is not printed as a command here)${next}`;
+    }
+    const after = move ? ', then "conductor init --hook" to write the hook there' : ` to make git run it in this ${place}`;
+    return `Run "git config ${flag}core.hooksPath ${target}"${after}`;
+  };
+
+  const entries = hooksPathEntries(root, env);
+  const used = entries[entries.length - 1];
+  if (used?.scope === 'command') {
+    return (
+      'core.hooksPath is set in the environment (GIT_CONFIG_COUNT or "git -c"), which outranks every git config ' +
+      `file: remove it there${next}`
+    );
+  }
+  if (used?.scope === 'system' || used?.scope === 'global') {
+    return command('', 'repository');
+  }
+  if (used === undefined || !used.origin.startsWith('file:')) {
+    return (
+      `Set core.hooksPath to ${target} for this repository ("git config --show-origin --get-all core.hooksPath" ` +
+      `says where it is set now)${next}`
+    );
+  }
+  const file = originFile(root, used.origin);
+  if (entries.filter((entry) => entry.origin === used.origin).length === 1) {
+    if (used.scope === 'local' && file === realOrResolved(path.join(commonDir, 'config'))) {
+      return command('', 'repository');
+    }
+    const ofWorktree = gitPath(root, ['rev-parse', '--git-path', 'config.worktree'], env);
+    if (used.scope === 'worktree' && ofWorktree !== null && file === realOrResolved(path.resolve(root, ofWorktree))) {
+      return command('--worktree ', 'worktree');
+    }
+  }
+  return (
+    `core.hooksPath is set in ${printedPath(file)}, where "git config" run here does not change it: ` +
+    `set it to ${target} there${next}`
+  );
+}
+
+/**
+ * One sentence saying that the hook init wrote is on disk but git does not
+ * run it (issue 203), with what to do, or null. Either git runs its
+ * pre-commit hook from somewhere else, which core.hooksPath set after init,
+ * often globally by another tool, does; or the hook is where git looks and
+ * is not executable, so git skips it. Neither fails a commit. Words only: it
+ * never edits git config or a file.
+ *
+ * Null whenever the claim is not certain: no manifest records a hook, git
+ * does not answer, anything throws, or the file git runs is a recorded hook
+ * or itself runs conductor. Compared as real paths of the FILE git named, so
+ * `missing/../dir`, which init resolves to `dir`, is inactive as it is for
+ * git. Under husky 9 git's file is a dispatcher, and the tracked hook it
+ * runs is what is compared.
+ *
+ * On the commit path, so one git call, and none at all when there is no
+ * recorded hook. A linked worktree has no manifest of its own for the hook
+ * every worktree runs, so there the main checkout's is read, for a hook in
+ * the common hooks directory only.
+ *
+ * The fix never tells anybody to point git at a directory in the working
+ * tree, not even the one `nope/../tools` resolves to: the manifest can come
+ * from a commit, and so can a file in that directory. For the same reason a
+ * file outside the git directory is to be read before it is made
+ * executable, and every path in a sentence goes through printedPath.
+ */
+export function inactiveHookNotice(root: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  try {
+    const own = recordedHooks(root);
+    const linked = lstatSync(path.join(root, '.git')).isFile();
+    if (own.length === 0 && !linked) {
+      return null;
+    }
+    const answer = gitRaw(root, ['rev-parse', '--git-common-dir', '--git-path', 'hooks/pre-commit'], env)?.split('\n');
+    if (answer?.length !== 3) {
+      return null;
+    }
+    const [common, gitFile] = answer as [string, string, string];
+    const commonDir = path.resolve(root, common);
+    const defaultDir = path.join(commonDir, 'hooks');
+    const shared =
+      linked && path.basename(commonDir) === '.git'
+        ? recordedHooks(path.dirname(commonDir)).filter((hook) => samePath(path.dirname(hook), defaultDir))
+        : [];
+    const recorded = [...own, ...shared];
+    const hook = recorded[0];
+    if (hook === undefined || path.basename(gitFile) !== 'pre-commit') {
+      return null;
+    }
+
+    // Not path.join, which would drop `missing/..` as text.
+    const executed = path.isAbsolute(gitFile) ? gitFile : `${root}/${gitFile}`;
+    const fromRoot = (file: string): string =>
+      printedPath(isWithin(root, file) ? path.relative(root, file).split(path.sep).join('/') : file);
+    const opening = (file: string): string =>
+      `the pre-commit hook conductor init wrote, ${fromRoot(file)}, is installed but inactive: `;
+    if (existsSync(executed)) {
+      const real = realpathSync.native(executed);
+      const huskyDir = huskyDirectoryFor(path.dirname(real));
+      const runs = huskyDir === null ? real : path.join(huskyDir, 'pre-commit');
+      const text = readIfExists(runs) ?? '';
+      const ours = recorded.some((file) => samePath(file, runs)) || text.includes(MANAGED_HOOK_MARKER);
+      if (ours || RUNS_CONDUCTOR.test(text)) {
+        // The mode of the file git itself starts: husky 9 runs the tracked
+        // hook with sh, whatever that one's mode is.
+        if (gitCanExecute(executed)) {
+          return null;
+        }
+        if (ours) {
+          const why =
+            huskyDir === null
+              ? 'it is not executable, so git skips it and a commit does not run it. '
+              : `husky runs it from ${fromRoot(real)}, which is not executable, so git skips that file and a commit ` +
+                'does not run the hook. ';
+          const chmod = real === escapedPath(real) ? `run "chmod +x ${displayWord(real)}"` : 'make that file executable';
+          const fix =
+            isWithin(realOrResolved(commonDir), real)
+              ? `${chmod.charAt(0).toUpperCase()}${chmod.slice(1)}`
+              : `A commit may have brought that file, so read it first, then ${chmod}`;
+          return `${opening(runs)}${why}${fix} to make git run it.`;
+        }
+      }
+    }
+
+    // Inactive. What follows only words it, so it may ask git more.
+    const location = hookLocationFor(root, root, env);
+    const inDefaultDir = samePath(path.dirname(hook), defaultDir);
+    const isWhereInitWrites = samePath(location.hookPath, hook);
+    // `missing/../dir`: init would write to `dir`, and git would not look there.
+    const climb = executed.lastIndexOf('/../');
+    const leadsNowhere = climb !== -1 && !existsSync(executed.slice(0, climb + '/..'.length));
+    const reinstall = '"conductor init --hook" to write the hook where git looks now.';
+    let where = printedPath(gitFile.slice(0, -'/pre-commit'.length) || '/');
+    if (location.hooks.configured) {
+      where += ' (core.hooksPath)';
+    }
+    if (isWhereInitWrites && location.huskyDir === null) {
+      where += ', a path that does not lead there';
+    }
+    let fix: string;
+    if (isWhereInitWrites && location.huskyDir !== null) {
+      fix = "Run your install (husky's prepare script), which makes husky run it.";
+    } else if (shared.includes(hook)) {
+      fix = `${pointGitAt(root, commonDir, path.dirname(hook), false, env)}.`;
+    } else if (inDefaultDir && location.huskyDir === null) {
+      fix = pointGitAt(root, commonDir, '.git/hooks', false, env);
+      // Re-running init is refused outside the repository, and writes where
+      // git does not look for a path that leads nowhere.
+      fix += location.hooks.outside || leadsNowhere ? '.' : `, or ${fix.startsWith('Run ') ? '' : 'run '}${reinstall}`;
+    } else if (!isWhereInitWrites && !location.hooks.outside && !leadsNowhere) {
+      fix = `Run ${reinstall}`;
+    } else if (linked) {
+      // .git is a file here, so there is no .git/hooks to name.
+      fix =
+        'Unset core.hooksPath where it is set ("git config --show-origin --get-all core.hooksPath" says where), ' +
+        'then run "conductor init --hook".';
+    } else {
+      fix = `${pointGitAt(root, commonDir, '.git/hooks', true, env)}.`;
+    }
+    return `${opening(hook)}git looks for its pre-commit hook in ${where}, so a commit does not run it. ${fix}`;
+  } catch {
+    return null;
+  }
+}
+
+/** `result` with the notice above among its notes, unless this run's own hook write already answers it. */
+function withInactiveHookNote(result: InitResult): InitResult {
+  // A dry run has not written the hook it plans, and under husky the write's
+  // own line already says when the install still has to run.
+  const plansHook = result.writes.some((write) => write.kind === 'hook');
+  if (plansHook && (result.dryRun || result.hookManager === 'husky')) {
+    return result;
+  }
+  const notice = inactiveHookNotice(result.repoRoot);
+  return notice === null ? result : { ...result, notes: [...(result.notes ?? []), `Note: ${notice}`] };
 }
 
 /**
@@ -2718,8 +2952,11 @@ function writeManifestFile(target: string, body: string): void {
 export function applyInit(plan: InitResult, options: InitOptions): InitResult {
   // A refused hook is the one not-ok plan that still has something to write:
   // the policy file and the manifest (issue 206). It stays not ok throughout.
-  if ((!plan.ok && plan.hookRefused !== true) || plan.dryRun || plan.alreadyInstalled) {
+  if (!plan.ok && plan.hookRefused !== true) {
     return plan;
+  }
+  if (plan.dryRun || plan.alreadyInstalled) {
+    return withInactiveHookNote(plan);
   }
 
   // What a previous init recorded. An upgrade rewrites the hook and nothing
@@ -2838,7 +3075,7 @@ export function applyInit(plan: InitResult, options: InitOptions): InitResult {
   }
 
   void options;
-  return plan;
+  return withInactiveHookNote(plan);
 }
 
 export interface RevertResult {
@@ -2887,28 +3124,48 @@ function gitConfigUnset(cwd: string, key: string, env: NodeJS.ProcessEnv): boole
   return probe.error === undefined && probe.status === 1 && probe.stdout === '';
 }
 
+/** One place core.hooksPath is set, with git's words for its scope and origin. */
+interface ConfigEntry {
+  scope: string;
+  origin: string;
+}
+
+/** Every core.hooksPath git reads, in its order, so the last is the one it uses. Empty when git does not say. */
+function hooksPathEntries(cwd: string, env: NodeJS.ProcessEnv): ConfigEntry[] {
+  const fields = (
+    gitOutput(cwd, ['config', '-z', '--show-scope', '--show-origin', '--get-all', 'core.hooksPath'], env) ?? ''
+  ).split('\0');
+  // scope, origin and value for each entry, then the empty field after the last NUL.
+  if (fields.length < 4 || (fields.length - 1) % 3 !== 0) {
+    return [];
+  }
+  const entries: ConfigEntry[] = [];
+  for (let index = 0; index + 3 < fields.length; index += 3) {
+    entries.push({ scope: fields[index] ?? '', origin: fields[index + 1] ?? '' });
+  }
+  return entries;
+}
+
+/** The file a `file:` origin names. A relative one is git's, relative to the top of the working tree. */
+function originFile(root: string, origin: string): string {
+  return realOrResolved(path.resolve(root, origin.slice('file:'.length)));
+}
+
 /**
  * Whether the core.hooksPath value git uses (the last one it reads) comes
  * from the repository's own config file, or from a global config file
  * itself (issue 236): not from a file either of them includes, a worktree
  * config file, the system file, the command line or the environment, any of
  * which can make the value differ from one checkout or one run to another.
- * A relative origin is git's, relative to the top of the working tree.
  */
 function hooksPathFromOwnConfig(cwd: string, root: string, commonDir: string, env: NodeJS.ProcessEnv): boolean {
-  const fields = (
-    gitOutput(cwd, ['config', '-z', '--show-scope', '--show-origin', '--get-all', 'core.hooksPath'], env) ?? ''
-  ).split('\0');
-  // scope, origin and value for each entry, then the empty field after the last NUL.
-  if (fields.length < 4 || (fields.length - 1) % 3 !== 0) {
+  const entries = hooksPathEntries(cwd, env);
+  const used = entries[entries.length - 1];
+  if (used === undefined || !used.origin.startsWith('file:')) {
     return false;
   }
-  const scope = fields[fields.length - 4];
-  const origin = fields[fields.length - 3] ?? '';
-  if (!origin.startsWith('file:')) {
-    return false;
-  }
-  const file = realOrResolved(path.resolve(root, origin.slice('file:'.length)));
+  const { scope } = used;
+  const file = originFile(root, used.origin);
   if (scope === 'local') {
     return file === realOrResolved(path.join(commonDir, 'config'));
   }

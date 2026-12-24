@@ -24,6 +24,7 @@
 
 import path from 'node:path';
 
+import { appendAll } from './append-all.js';
 import { type Finding, compareFindings } from './envelope.js';
 import { EXIT_BLOCKED, EXIT_COULD_NOT_RUN, gateExitBlocks } from './exit-codes.js';
 import { existingFindingsLines } from './existing-findings.js';
@@ -284,21 +285,6 @@ function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean)
  * SARIF log, --verbose prints them, and the exit code never reads this.
  */
 export const FINDINGS_SHOWN_PER_GATE = 20;
-
-/**
- * Appends every item, one push at a time (issue 297). Never
- * `target.push(...items)` for a list whose length the input decides: a
- * spread passes each item as its own argument, a call can take only so many
- * (about 125,000 on Node 22), and past that it throws "Maximum call stack
- * size exceeded". A gate section is such a list: a gate that could not run
- * prints its stderr into it one line per line, and --verbose prints every
- * finding.
- */
-export function appendAll<T>(target: T[], items: readonly T[]): void {
-  for (const item of items) {
-    target.push(item);
-  }
-}
 
 /**
  * The base comparison under the vulnerabilities gate's threshold line: the
@@ -570,7 +556,7 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
         ? 'ignored not reported'
         : `ignored ${gate.run.ignored}`;
     lines.push(`  ${threshold}   suppressed ${gate.run.suppressed}   ${ignored}`);
-    lines.push(...baseComparisonLines(gate));
+    appendAll(lines, baseComparisonLines(gate));
 
     // The gate's own run facts: what it scanned, with what, against what.
     // These were being collected and then dropped.

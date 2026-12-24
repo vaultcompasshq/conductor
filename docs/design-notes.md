@@ -549,6 +549,50 @@ never ran gets none (see "Why a deferred gate gets no SARIF run" above). The
 `conductor` run's own `executionSuccessful` is `false` whenever any gate
 could not run, ran or not.
 
+**Each gate's run carries the suppression counts that gate reported.** A
+consumer that compares two logs sees a finding disappear both when it was
+fixed and when it was silenced in place. The counts tell it which may have
+happened. They are in the gate's own run, at
+`runs[].properties.details.suppressions`, keyed by the mechanism that did the
+suppressing:
+
+| Gate | Key | What the gate counted |
+| --- | --- | --- |
+| dep-guard | `baseline` | findings its baseline file removed |
+| dep-guard | `ignorePaths` | findings its `ignorePaths` setting removed |
+| dep-guard | `allowedPackages` | package names an `allow` entry cleared (packages, not findings) |
+| vault-guard | `baseline` | findings its baseline file removed |
+| vault-guard | `inline` | findings an inline `vault-guard: ignore-line` or `ignore-next-line` comment removed |
+| vault-guard | `ignoredFiles` | files its config's `ignore` list kept out of the scan (files, not findings) |
+| osv-scanner | `osv-scanner.toml` | advisories osv-scanner.toml filtered, once per advisory per lockfile |
+| gitleaks, intent-guard | none: `suppressions` is `null` | the gate reports no suppression count |
+
+- A number, 0 included, is what the gate said. `null` means it was not
+  reported, and is never written as 0: the gate is older than the count, or
+  has no such count. osv-scanner prints its count only when it filtered
+  something, so its count is `null` rather than 0 on a run that filtered
+  nothing.
+- gitleaks does honour an inline allow comment, an ignore file and a baseline.
+  It says nothing about how many findings they removed, so its `null` is not a
+  statement that nothing was silenced.
+- vault-guard leaves its baseline count out of its output at zero. conductor
+  writes 0 for it only when the inline count is there, which vault-guard has
+  written on every run since the release that documented both.
+- A run with no `suppressions` key has no counts to give: the gate ran and did
+  not complete (`executionSuccessful` is `false`), or osv-scanner read no
+  packages. A gate that was deferred, skipped or never ran has no run at all.
+- The numbers are the ones the text report prints for the same run where it
+  prints them: `suppressed` is `baseline` (or `osv-scanner.toml`), and
+  dep-guard's `ignored` is `ignorePaths`. vault-guard's `ignored not reported`
+  is about findings, which it does not count; `ignoredFiles` counts files. The
+  text report also prints 0 where the log says `null`. vault-guard's inline
+  comments appear there as one `suppression.inline` note per file.
+
+These are counts and not SARIF `result.suppressions`, because that field
+belongs to a result, and no gate hands conductor the findings it suppressed.
+Writing one would mean inventing a result. The counts change no verdict,
+finding or exit code.
+
 **A statement about coverage or configuration is a notification, not a
 finding.** Three of the umbrella's own statements are about how much of the
 policy a run represents rather than about anybody's code: a gate deferred to

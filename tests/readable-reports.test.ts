@@ -212,7 +212,7 @@ describe('gitleaks findings readability (3.2)', () => {
   });
 
   it('labels the raw record count and the distinct count apart', () => {
-    expect(doubled.run.details).toEqual({ 'entries-raw': 2, 'entries-distinct': 2 });
+    expect(doubled.run.details).toEqual({ 'entries-raw': 2, 'entries-distinct': 2, suppressions: null });
     const collapsed = normalizeGitleaks(
       [
         { RuleID: 'r', File: 'f', StartLine: 1, StartColumn: 2, Commit: 'aaaaaaa1', Date: '2026-01-02T00:00:00Z' },
@@ -221,7 +221,7 @@ describe('gitleaks findings readability (3.2)', () => {
       '8.30.1',
       true
     );
-    expect(collapsed.run.details).toEqual({ 'entries-raw': 2, 'entries-distinct': 1 });
+    expect(collapsed.run.details).toEqual({ 'entries-raw': 2, 'entries-distinct': 1, suppressions: null });
   });
 
   it('keeps the merge copy on a moved line as its own finding, and names the likely pair', () => {
