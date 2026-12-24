@@ -87,7 +87,7 @@ function subjectLabel(finding: Finding): string {
  * other gate keeps one entry per finding. Presentation only: the findings
  * themselves, their count, SARIF and the exit decision are all untouched.
  */
-function findingEntries(gate: GateOutcome): Finding[][] {
+function findingEntries(gate: Pick<GateOutcome, 'product' | 'findings'>): Finding[][] {
   const sorted = [...gate.findings].sort(compareFindings);
   if (gate.product !== 'osv-scanner') {
     return sorted.map((finding) => [finding]);
@@ -106,6 +106,57 @@ function findingEntries(gate: GateOutcome): Finding[][] {
     groups.set(key, [...(groups.get(key) ?? []), finding]);
   }
   return [...groups.values()];
+}
+
+/**
+ * Entries with a repeated NAME made one: the same rule, package name,
+ * severity, blocking mark and message in several manifests. Presentation only,
+ * and for the partial results only (partialReportLines): a gate that ran keeps
+ * one line per finding, which the summary's reader (scripts/lib/summary.mjs)
+ * adds up to the report's count line. A finding with no package name is left
+ * alone, and so are osv-scanner's entries, which are grouped above.
+ */
+function groupRepeatedNames(entries: Finding[][]): Finding[][] {
+  const groups = new Map<string, Finding[]>();
+  const out: Finding[][] = [];
+  for (const entry of entries) {
+    const first = entry[0] as Finding;
+    if (first.product === 'osv-scanner' || first.subject.kind !== 'package') {
+      out.push(entry);
+      continue;
+    }
+    const key = JSON.stringify([first.ruleId, first.subject.name, first.severity, first.blocking, first.message]);
+    const group = groups.get(key);
+    if (group === undefined) {
+      const started = [...entry];
+      groups.set(key, started);
+      out.push(started);
+    } else {
+      appendAll(group, entry);
+    }
+  }
+  return out;
+}
+
+/** How many manifests a grouped entry names on its head line; --verbose lists them all under it. */
+const MANIFESTS_NAMED = 3;
+
+function manifestsOf(entry: Finding[]): string[] {
+  return [
+    ...new Set(entry.map((each) => (each.subject.kind === 'package' ? escapeNonAscii(each.subject.manifest) : ''))),
+  ];
+}
+
+/** The head-line subject of a grouped entry: the name, the count, the first few manifests. */
+function repeatedSubject(entry: Finding[]): string {
+  const subject = (entry[0] as Finding).subject;
+  const name = subject.kind === 'package' ? escapeNonAscii(subject.name) : '';
+  const manifests = manifestsOf(entry);
+  const more = manifests.length - MANIFESTS_NAMED;
+  return (
+    `${name}  ${entry.length} findings in ${manifests.length} manifest${manifests.length === 1 ? '' : 's'} ` +
+    `(${manifests.slice(0, MANIFESTS_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''})`
+  );
 }
 
 function isDev(finding: Finding): boolean {
@@ -246,7 +297,8 @@ function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean)
   const finding = entry[0] as Finding;
   const marker = finding.blocking ? 'BLOCKING' : '  report';
   const severity = finding.severityIsDerived ? `${finding.severity}*` : finding.severity;
-  const subject = finding.product === 'osv-scanner' && finding.subject.kind === 'package' ? osvSubject(entry) : subjectLabel(finding);
+  const osv = finding.product === 'osv-scanner' && finding.subject.kind === 'package';
+  const subject = osv ? osvSubject(entry) : entry.length > 1 ? repeatedSubject(entry) : subjectLabel(finding);
   // The vulnerabilities gate's base-comparison label, on a compared
   // pull-request run only: the label is set nowhere else.
   const baseline = finding.details.baseline;
@@ -270,10 +322,64 @@ function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean)
     lines.push(...gitleaksLines(finding));
   }
   if (verbose && entry.length > 1) {
-    const manifests = entry.map((each) => (each.subject.kind === 'package' ? escapeNonAscii(each.subject.manifest) : ''));
-    lines.push(`      lockfiles: ${manifests.join(', ')}`);
+    if (osv) {
+      const lockfiles = entry.map((each) => (each.subject.kind === 'package' ? escapeNonAscii(each.subject.manifest) : ''));
+      lines.push(`      lockfiles: ${lockfiles.join(', ')}`);
+    } else {
+      lines.push(`      manifests: ${manifestsOf(entry).join(', ')}`);
+    }
   }
   return lines;
+}
+
+/**
+ * THE PARTIAL RESULTS of a gate that could not finish and printed what it had
+ * found (GateOutcome.partialReport), under that gate's gate-failed finding: a
+ * lead line in fixed words, the manifest counts when the gate gave them, then
+ * the findings through the renderer every section uses, four columns deeper,
+ * with the same cap.
+ *
+ * THE INDENT IS PART OF THE SHAPE. The lead is indented deeper than the
+ * gate-failed finding and everything else deeper than the lead, so a reader of
+ * the section that does not know this block (the summary of an older Action)
+ * reads it as detail of that finding and counts nothing from it.
+ * scripts/lib/summary.mjs reads the lead line whole, then the lines under it.
+ *
+ * Every line goes through cleanPreviewLine, stricter than a section of a gate
+ * that ran: one line, no workflow command, printable ASCII.
+ */
+function partialReportLines(gate: GateOutcome, verbose: boolean): string[] {
+  const partial = gate.partialReport;
+  if (partial === undefined || gate.couldNotRun === null) {
+    return [];
+  }
+  const blocking = partial.findings.filter((finding) => finding.blocking).length;
+  const lines = [
+    `    partial results, because this gate could not finish: ${partial.findings.length} finding(s) ` +
+      `(${blocking} blocking) it reported before it stopped. They are not a complete result, and they ` +
+      'change neither the verdict nor the exit code.',
+  ];
+  const { found, judged, notJudged } = partial.manifests ?? {};
+  const counts = [
+    ...(found === undefined ? [] : [`${found} found`]),
+    ...(judged === undefined ? [] : [`${judged} judged`]),
+    ...(notJudged === undefined ? [] : [`${notJudged} not judged`]),
+  ];
+  if (counts.length > 0) {
+    lines.push(`      manifests, as the gate counted them: ${counts.join(', ')}`);
+  }
+  const entries = groupRepeatedNames(findingEntries({ product: gate.product, findings: partial.findings }));
+  const shown = verbose ? entries : entries.slice(0, FINDINGS_SHOWN_PER_GATE);
+  for (const entry of shown) {
+    for (const line of findingLines(entry, verbose, false)) {
+      lines.push(`    ${line}`);
+    }
+  }
+  const hidden = entries.slice(shown.length).reduce((total, entry) => total + entry.length, 0);
+  if (hidden > 0) {
+    lines.push(`      ${hidden} more finding(s) in the partial results, not shown here: re-run with --verbose.`);
+  }
+  return lines.map(cleanPreviewLine);
 }
 
 /**
@@ -350,7 +456,10 @@ function enforcementNote(gate: GateOutcome): string | null {
   if (gate.couldNotRun !== null) {
     return (
       `  not enforced: this gate could not run, and enforce is false for it in .guardrails.yaml, ` +
-      'so it is a note here rather than a failed run. Nothing was checked by it.'
+      'so it is a note here rather than a failed run. ' +
+      (gate.partialReport === undefined
+        ? 'Nothing was checked by it.'
+        : 'What it reported above is partial, and does not fail the run.')
     );
   }
   const blocking = gate.findings.filter((finding) => finding.blocking).length;
@@ -538,6 +647,7 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
         'SARIF report (--format sarif). They count toward everything on this report.'
     );
   }
+  appendAll(lines, partialReportLines(gate, verbose));
   // Under the findings it is about and above the gate's own run facts. Read
   // from every finding, not only the ones shown: the cap hides lines, never
   // what the section is about.

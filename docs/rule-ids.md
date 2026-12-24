@@ -87,7 +87,10 @@ in [docs/commands.md](commands.md).
 
 - **Means:** the gate could not be run, or ran and did not complete, for
   any reason other than the two above. The message says nothing was
-  verified by the gate and carries its stderr when there was any.
+  verified by the gate and carries its stderr when there was any. Findings
+  the gate printed before it stopped are listed under this one in the text
+  report as partial results; they are not in the SARIF log and count toward
+  nothing.
 - **Raised when:** the gate is could-not-run with one of these reasons
   (`CouldNotRunReason` in `src/gate-runner.ts`): `spawn-failed`,
   `preparation-failed` (for example the intent gate's contract could not

@@ -671,6 +671,17 @@ describe('a pull request that changes the rules it is judged by', () => {
     expect([summary.built, summary.reason]).toEqual([false, 'the pointer and the count line disagree on the control changes']);
   });
 
+  it.each([0, 2])('a gate whose proposals are not known, %s proposed by the others: the report\'s own words, once', (changes) => {
+    const words = `${changes} control change(s) proposed by the gates that ran; secrets (vault-guard) could not run, so the proposals of that gate are not known.`;
+    const report = prReport({ token: 'pass', head: [DEP(CLEAN), SEC(CLEAN)], changes }).replace(
+      `${changes} control change(s) proposed in this pull request.`,
+      words
+    );
+    const summary = buildSummary(report, { commit: COMMIT });
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines.filter((line) => line.includes(words))).toHaveLength(1);
+  });
+
   it('a trust base that is not a full commit id: named as the trust base the workflow named', () => {
     const summary = buildSummary(prReport({ token: 'pass', head: [DEP(CLEAN), SEC(CLEAN)], ref: 'main' }), { commit: COMMIT });
     expect([summary.built, summary.reason]).toEqual([true, undefined]);

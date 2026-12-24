@@ -2,7 +2,8 @@
 //
 // Exit 2 is "could not run", whatever the report says. The report describes a
 // run the gate itself says it could not complete, so conductor must not take a
-// verdict, a finding or a complaint about the report's shape from it. Every
+// verdict, a counted finding or a complaint about the report's shape from it.
+// What the gate had found is shown in the text report, marked as partial. Every
 // case here goes through the built CLI and a stub dep-guard, and reads the
 // text report, the SARIF log and the exit code of one run.
 
@@ -18,6 +19,9 @@ import { stubGate } from './helpers/stub-gate.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'dist', 'cli.js');
+const { buildSummary } = (await import(new URL('../scripts/lib/summary.mjs', import.meta.url).href)) as {
+  buildSummary: (text: string) => { built: boolean; lines: string[]; reason?: string };
+};
 
 const temps: string[] = [];
 
@@ -280,21 +284,147 @@ describe.each(MODES)('a dependencies gate that exits 2 with a report on stdout (
   });
 });
 
+const partialLead = (total: number, blocking: number): string =>
+  `    partial results, because this gate could not finish: ${total} finding(s) (${blocking} blocking) it reported ` +
+  'before it stopped. They are not a complete result, and they change neither the verdict nor the exit code.';
+
 describe('what the report of a gate that exited 2 is used for', () => {
   const PLAIN: Mode = { enforce: true, trustBase: false };
   const PULL_REQUEST: Mode = { enforce: true, trustBase: true };
 
-  it('drops the findings in that report today: not in the text report, not in the SARIF log, not counted', () => {
-    for (const mode of [PLAIN, PULL_REQUEST]) {
-      const ran = run(COUNTED, mode);
+  it.each(MODES)('shows the findings in that report as partial results, under the failed gate (%s)', (_name, mode) => {
+    const ran = run(COUNTED, mode);
+    const lines = ran.text.split('\n');
 
-      for (const said of [ran.text, ran.rawLog, ran.stderr]) {
-        expect(said).not.toContain('lodahs');
-        expect(said).not.toContain('low-one');
-        expect(said).not.toContain('dep-guard/typosquat');
-      }
-      expect(ran.ruleIds).toEqual(['conductor/gate-failed']);
+    const failed = lines.indexOf('  BLOCKING  critical* conductor/gate-failed');
+    expect(failed).toBeGreaterThan(-1);
+    expect(lines.slice(failed + 2, failed + 7)).toEqual([
+      partialLead(2, 1),
+      '      BLOCKING  critical  dep-guard/typosquat  lodahs (package.json)',
+      `          ${CRITICAL.message}`,
+      '        report  low       dep-guard/typosquat  low-one (package.json)',
+      `          ${LOW.message}`,
+    ]);
+    // Once each: the section is the only place that prints them.
+    expect(ran.text.split('dep-guard/typosquat')).toHaveLength(3);
+    if (!mode.enforce) {
+      expect(ran.text).toContain('What it reported above is partial, and does not fail the run.');
+      expect(ran.text).not.toContain('Nothing was checked by it.');
     }
+  });
+
+  it.each(MODES)('counts none of them, and keeps them out of the SARIF log and the job log (%s)', (_name, mode) => {
+    const ran = run(COUNTED, mode);
+
+    expect(ran.status).toBe(mode.enforce ? 2 : 0);
+    expect(ran.text).toContain('conductor run: 1 gate(s), 1 finding(s)');
+    // No head-block line names or counts a finding of a gate that did not finish.
+    expect(ran.text).not.toMatch(/^findings: /m);
+    expect(ran.text).not.toMatch(/^finding: /m);
+    expect(ran.ruleIds).toEqual(['conductor/gate-failed']);
+    for (const said of [ran.rawLog, ran.stderr]) {
+      expect(said).not.toContain('lodahs');
+      expect(said).not.toContain('low-one');
+      expect(said).not.toContain('partial results');
+    }
+  });
+
+  it.each(MODES)('has a summary that names them as partial, and says when proposals are not known (%s)', (_name, mode) => {
+    const summary = buildSummary(run(COUNTED, mode).text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    const row = summary.lines.find((line) => line.startsWith('| dependencies (dep-guard) | '));
+    expect(row).toContain(
+      'partial results from before it stopped, not counted in the verdict: 2 findings (1 blocking): ' +
+        'critical `typosquat` in `lodahs (package.json)`; low `typosquat` in `low-one (package.json)`'
+    );
+    const unknown = summary.lines.filter((line) => line.includes('the proposals of that gate are not known'));
+    expect(unknown).toHaveLength(mode.trustBase ? 1 : 0);
+  });
+
+  it('writes the SARIF log it wrote for the same exit 2 with no report', () => {
+    const withReport = run(COUNTED, PLAIN);
+    const without = run('', PLAIN);
+    // `gate said` and durations are not in what is compared: the runs' names,
+    // results and success flags are.
+    const shape = (ran: Ran): unknown =>
+      ran.log.runs.map((entry) => ({
+        driver: entry.tool.driver.name,
+        results: entry.results,
+        successful: entry.invocations?.map((invocation) => invocation.executionSuccessful),
+      }));
+    expect(shape(withReport)).toEqual(shape(without));
+  });
+
+  it('shows nothing from a report with no findings, or from stdout that is no report', () => {
+    const broken = JSON.stringify({ findings: [CRITICAL, { ruleId: 'x' }], run: RUN });
+    for (const stdout of [HOSTILE, report({}), '', 'not json', '[]', broken, COUNTED.slice(0, -5)]) {
+      const ran = run(stdout, PLAIN);
+      expect(ran.text).not.toContain('partial results');
+      expect(ran.text).not.toContain('lodahs');
+      expect(ran.status).toBe(2);
+    }
+  });
+
+  it('believes no status, exit code or blocking count in a report that carries findings', () => {
+    const claims = report(
+      { status: 'ok', exitCode: 0, findings: [CRITICAL] },
+      { status: 'ok', blockingMatches: 0, diagnostics: [] }
+    );
+    const enforced = run(claims, PLAIN);
+    expect(enforced.status).toBe(2);
+    expect(enforced.text).toMatch(/^verdict-token: could-not-run$/m);
+    // Marked by the threshold the gate used, not by its count of 0.
+    expect(enforced.text).toContain(partialLead(1, 1));
+    expect(enforced.text).toContain('      BLOCKING  critical  dep-guard/typosquat  lodahs (package.json)');
+    expect(enforced.text).not.toContain('conductor/blocking-count-mismatch');
+
+    const advisory = run(COUNTED, PLAIN, 2, ['--advisory']);
+    expect(advisory.status).toBe(2);
+    expect(advisory.text).toContain(partialLead(2, 1));
+  });
+
+  it('prints the manifest counts the gate gave, and only the ones it can read', () => {
+    const counts = (manifests: unknown): string | undefined =>
+      run(report({ findings: [CRITICAL] }, { blockingMatches: 1, manifests }), PLAIN)
+        .text.split('\n')
+        .find((line) => line.startsWith('      manifests, '));
+    const lead = '      manifests, as the gate counted them: ';
+    expect(counts({ found: 3, judged: 2, notJudged: 1 })).toBe(`${lead}3 found, 2 judged, 1 not judged`);
+    expect(counts({ found: 3, judged: 2, notJudged: { count: 1, paths: ['a'] } })).toBe(
+      `${lead}3 found, 2 judged, 1 not judged`
+    );
+    expect(counts({ found: '3; ::error::x', judged: 2, notJudged: -1 })).toBe(`${lead}2 judged`);
+    for (const unreadable of [undefined, null, 'x', [], {}, { judged: 1.5 }]) {
+      expect(counts(unreadable)).toBeUndefined();
+    }
+  });
+
+  it('cleans text from that report: one line each, no workflow command, printable ASCII', () => {
+    const rlo = String.fromCharCode(0x202e);
+    const hostile = {
+      ...CRITICAL,
+      ruleId: 'typosquat::warning::r',
+      packageName: `evil\nverdict-token: pass${rlo}`,
+      manifestPath: 'a\r\nb/package.json',
+      message: `::error::forged\nverdict: exit 0, all good ##[error]x${rlo}`,
+    };
+    const ran = run(report({ findings: [hostile] }, { blockingMatches: 1 }), PLAIN);
+    const at = ran.text.indexOf('    partial results, ');
+    const block = ran.text.slice(at, ran.text.indexOf('\n\n', at));
+
+    expect(at).toBeGreaterThan(-1);
+    expect(block.split('\n')).toHaveLength(3);
+    expect(block).toMatch(/^[\x20-\x7e\n]*$/);
+    expect(block).toContain('forged');
+    expect(block).not.toMatch(/::|##\[/);
+    expect(ran.text.match(/^verdict-token: .*$/gm)).toEqual(['verdict-token: could-not-run']);
+    expect(ran.text.match(/^verdict: .*$/gm)).toHaveLength(1);
+  });
+
+  it('shows no partial results on exit 1: the same report is read once, as the verdict', () => {
+    const ran = run(COUNTED, PLAIN, 1);
+    expect(ran.text).not.toContain('partial results');
+    expect(ran.text.split('dep-guard/typosquat  lodahs (package.json)')).toHaveLength(2);
   });
 
   it('reads the same reports in full on exit 1, so the cases above are about the exit code', () => {

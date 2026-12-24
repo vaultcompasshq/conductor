@@ -508,18 +508,46 @@ a lockfile. The exit code is judged before the verdict parse is reached
 (src/gate-runner.ts#spawnAndRead), so the run raises `conductor/gate-failed`
 and never `conductor/gate-output-unparseable`,
 `conductor/blocking-count-mismatch` or `conductor/blocking-threshold-unknown`
-from that report. Its findings are dropped: they are in neither the text
-report nor the SARIF log, and nothing counts them. Its control-change
-proposals are reported as not known. The one thing quoted from it is a stated
-reason (next paragraph). Pinned through the CLI for the dependencies gate,
-enforced and not, with and without `--trust-base`, by
+from that report. Its control-change proposals are reported as not known. Its
+stated reason is quoted (next paragraph), and its findings are shown as
+partial results (the paragraph after that). Pinned through the CLI for the
+dependencies gate, enforced and not, with and without `--trust-base`, by
 tests/gate-exit-2-with-report.test.ts ("is gate-failed and could-not-run, never a verdict: %s"),
-tests/gate-exit-2-with-report.test.ts ("drops the findings in that report today: not in the text report, not in the SARIF log, not counted"),
+tests/gate-exit-2-with-report.test.ts ("believes no status, exit code or blocking count in a report that carries findings"),
 tests/gate-exit-2-with-report.test.ts ("quotes the could-not-run field of that report as the reason, and nothing else from it"),
 tests/gate-exit-2-with-report.test.ts ("says the proposals of that gate are not known on a pull request, rather than counting the report") and
 tests/gate-exit-2-with-report.test.ts ("stays exit 2 under --advisory for a report that says everything is fine").
-Reading such a report as a completed run turned 32 of that file's 33 tests
-red; the one left is the exit 1 control.
+When the file had 33 tests, reading such a report as a completed run turned
+32 of them red; the one left was the exit 1 control.
+
+PARTIAL RESULTS ARE SHOWN AND NEVER COUNTED. The findings in such a report
+are carried in a field of their own, `partialReport` on the gate's outcome
+(src/gate-runner.ts#readPartialReport), never in `findings`, which is what the
+exit code, the verdict token, the report's counts and the SARIF log read. The
+text report prints them under the `conductor/gate-failed` finding, after one
+fixed line that says the gate could not finish
+(src/output-text.ts#partialReportLines); the summary puts them in the gate's
+row in the same terms (scripts/lib/summary.mjs#partialWords), and the pull
+request comment carries both. They are not in the SARIF log because an
+incomplete list there reads as a complete one: an alert missing from it can be
+closed as fixed. A report with no finding, or one the gate's normalizer cannot
+read whole, prints nothing and raises nothing. It holds for any gate that
+answers on stdout; gitleaks answers in a file and is not read. Pinned by
+tests/gate-exit-2-with-report.test.ts ("shows the findings in that report as partial results, under the failed gate (%s)"),
+tests/gate-exit-2-with-report.test.ts ("counts none of them, and keeps them out of the SARIF log and the job log (%s)"),
+tests/gate-exit-2-with-report.test.ts ("shows nothing from a report with no findings, or from stdout that is no report"),
+tests/partial-report.test.ts ("the rest of the report, the token and the SARIF log are the same run without them (enforce %s)") and
+tests/partial-report.test.ts ("names them in the gate row as partial and not counted (enforce %s)").
+Their text is cleaned line by line, more strictly than a gate that ran:
+tests/gate-exit-2-with-report.test.ts ("cleans text from that report: one line each, no workflow command, printable ASCII").
+
+In the partial results only, one package name in several manifests is one
+entry with a count and the first three manifests
+(src/output-text.ts#groupRepeatedNames), when the rule, the severity, the
+blocking mark and the message are the same too:
+tests/partial-report.test.ts ("never merges a different %s"). A gate that ran
+keeps one line per finding, because the summary adds those lines up to the
+report's count line.
 
 What the gate itself said rides along on the could-not-run result as
 `couldNotRun.gateSaid`. A gate that wrote JSON is quoted from its `couldNotRun`
@@ -7979,7 +8007,10 @@ own words; a line outside the list means no summary. The policy-removed
 line, and the count of control changes the count line gives (reached
 through the pointer line, whose own count has to agree with it), are shown
 under "This pull request changes the rules it is judged by:" and named in
-the heading, and a pass is then "passed under the base rules". A gate the
+the heading, and a pass is then "passed under the base rules". When a gate
+could not run, that line says its proposals are not known, and the summary
+says so in the same words, with a count of 0 too (scripts/tests/summary.test.mjs
+("a gate whose proposals are not known, %s proposed by the others: the report's own words, once")). A gate the
 report says was NOT in pull-request mode has that line shown above the
 table, and the rules sentence names it. Pinned by
 scripts/tests/summary.test.mjs ("the policy removed: shown under the same title, named in the heading, never a plain pass",
