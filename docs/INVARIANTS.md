@@ -3937,10 +3937,11 @@ those includes, one set twice in a file, one from the environment, or one git
 does not place, the line says where the value is set and prints no command
 that sets it.
 
-Every path in the line goes through `oneLine` and `escapeNonAscii`, and is in
-single quotes unless it is plain (src/init.ts#printedPath): a commit chooses
-the manifest and the names in it. A path that had to be escaped is never put
-in a command. Words made of plain characters only (`run-this/pre-commit`)
+Every path in the line goes through `oneLine`, `escapeNonAscii` and
+`breakHashMarker` (src/escape.ts#breakHashMarker, which puts a space inside
+"##["), and is in single quotes unless it is plain
+(src/init.ts#printedPath): a commit chooses the manifest and the names in it.
+A path that had to be changed by any of these is never put in a command. Words made of plain characters only (`run-this/pre-commit`)
 are printed as they are.
 
 NOT COVERED, because whether the file git runs runs conductor is a match on
@@ -3971,6 +3972,8 @@ tests/hook-inactive.test.ts ("prints no git config command when git does not say
 tests/hook-inactive.test.ts ("in a linked worktree, for a core.hooksPath git cannot follow, says to unset it and names no directory"),
 tests/hook-inactive.test.ts ("escapes and quotes a path a commit chose, so its name cannot reorder the line or read as part of it"),
 tests/hook-inactive.test.ts ("prints no command holding a path it had to escape, since that command would name another directory"),
+tests/hook-inactive.test.ts ("breaks the workflow marker form in a path a commit chose, so a job log reads it as text"),
+tests/hook-inactive.test.ts ("prints no command holding a path with the workflow marker form in it"),
 tests/hook-inactive.test.ts ("conductor init says so on a re-run, with and without --hook, on a dry run and in the JSON notes"),
 tests/hook-inactive.test.ts ("changes no git config and moves no file"),
 tests/hook-inactive.test.ts (describe block "when nothing is said about an inactive hook (issue 203)")

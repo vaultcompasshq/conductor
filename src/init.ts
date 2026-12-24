@@ -88,7 +88,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 
-import { escapeNonAscii, oneLine } from './escape.js';
+import { breakHashMarker, escapeNonAscii, oneLine } from './escape.js';
 import type { Product } from './policy.js';
 
 import {
@@ -166,9 +166,12 @@ function displayWord(value: string): string {
   return /^[A-Za-z0-9_./@%+=,-]+$/.test(value) ? value : shellWord(value);
 }
 
-/** A path as printable ASCII on one line (oneLine, then escapeNonAscii: src/escape.ts). */
+/**
+ * A path as printable ASCII on one line, with no "##[" in it (oneLine,
+ * escapeNonAscii, then breakHashMarker: src/escape.ts).
+ */
 function escapedPath(value: string): string {
-  return escapeNonAscii(oneLine(value));
+  return breakHashMarker(escapeNonAscii(oneLine(value)));
 }
 
 /**
