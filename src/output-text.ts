@@ -293,9 +293,15 @@ function isRepeatedProblem(finding: Finding): boolean {
   );
 }
 
-function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean): string[] {
+/** What the partial results change in a finding's lines: a marker that claims nothing, and gate-failed's sentence. */
+interface PartialWording {
+  thresholdUnknown?: boolean;
+  listFollows?: boolean;
+}
+
+function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean, partial: PartialWording = {}): string[] {
   const finding = entry[0] as Finding;
-  const marker = finding.blocking ? 'BLOCKING' : '  report';
+  const marker = partial.thresholdUnknown === true ? ' finding' : finding.blocking ? 'BLOCKING' : '  report';
   const severity = finding.severityIsDerived ? `${finding.severity}*` : finding.severity;
   const osv = finding.product === 'osv-scanner' && finding.subject.kind === 'package';
   const subject = osv ? osvSubject(entry) : entry.length > 1 ? repeatedSubject(entry) : subjectLabel(finding);
@@ -316,7 +322,9 @@ function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean)
     ? finding.message
     : finding.ruleId === 'conductor/gate-output-unparseable'
       ? 'Nothing was verified by this gate; the reason is above. This is the umbrella being out of date with that gate, not a problem in your code.'
-      : 'Nothing was verified by this gate; the reason is above.';
+      : partial.listFollows === true
+        ? 'This gate did not complete; the reason is above. What it printed before it stopped follows, and none of it is counted.'
+        : 'Nothing was verified by this gate; the reason is above.';
   const lines = [head, `      ${message}`];
   if (finding.product === 'gitleaks') {
     lines.push(...gitleaksLines(finding));
@@ -353,10 +361,14 @@ function partialReportLines(gate: GateOutcome, verbose: boolean): string[] {
   if (partial === undefined || gate.couldNotRun === null) {
     return [];
   }
-  const blocking = partial.findings.filter((finding) => finding.blocking).length;
+  // The threshold itself is never printed: it is the gate's text.
+  const thresholdUnknown = partial.thresholdUnknown === true;
+  const blocking = thresholdUnknown
+    ? 'blocking threshold not known'
+    : `${partial.findings.filter((finding) => finding.blocking).length} blocking`;
   const lines = [
     `    partial results, because this gate could not finish: ${partial.findings.length} finding(s) ` +
-      `(${blocking} blocking) it reported before it stopped. They are not a complete result, and they ` +
+      `(${blocking}) it reported before it stopped. They are not a complete result, and they ` +
       'change neither the verdict nor the exit code.',
   ];
   const { found, judged, notJudged } = partial.manifests ?? {};
@@ -371,7 +383,7 @@ function partialReportLines(gate: GateOutcome, verbose: boolean): string[] {
   const entries = groupRepeatedNames(findingEntries({ product: gate.product, findings: partial.findings }));
   const shown = verbose ? entries : entries.slice(0, FINDINGS_SHOWN_PER_GATE);
   for (const entry of shown) {
-    for (const line of findingLines(entry, verbose, false)) {
+    for (const line of findingLines(entry, verbose, false, { thresholdUnknown })) {
       lines.push(`    ${line}`);
     }
   }
@@ -637,8 +649,10 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
   // order, so what it rolls up is always the least severe.
   const entries = findingEntries(gate);
   const shown = verbose ? entries : entries.slice(0, FINDINGS_SHOWN_PER_GATE);
+  const listFollows = gate.partialReport !== undefined;
   for (const entry of shown) {
-    lines.push(...findingLines(entry, verbose, gate.couldNotRun !== null && isRepeatedProblem(entry[0] as Finding)));
+    const shortProblem = gate.couldNotRun !== null && isRepeatedProblem(entry[0] as Finding);
+    lines.push(...findingLines(entry, verbose, shortProblem, { listFollows }));
   }
   const hidden = entries.slice(shown.length).reduce((total, entry) => total + entry.length, 0);
   if (hidden > 0) {

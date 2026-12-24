@@ -26,7 +26,7 @@ import path from 'node:path';
 import { appendAll } from './append-all.js';
 import type { Diagnostic, Finding, RunSummary } from './envelope.js';
 import { gateChildEnv, realPathInside, runGit } from './git.js';
-import { NormalizeError, atOrAboveThreshold } from './envelope.js';
+import { NormalizeError, atOrAboveThreshold, isKnownThreshold } from './envelope.js';
 import {
   type ManifestCounts,
   describeLockfiles,
@@ -1344,11 +1344,11 @@ export interface GateOutcome {
    */
   notCovered?: UncoveredEcosystem[];
   /**
-   * PARTIAL RESULTS: what a gate that exited with its could-not-run code had
-   * found, when it printed a well-formed report all the same (dep-guard with
-   * a lockfile its deny list cannot read, vault-guard with a staged file it
-   * cannot read). Present only beside a `gate-error` could-not-run, and only
-   * with at least one finding.
+   * PARTIAL RESULTS: what a dep-guard that exited 2 had found, when it
+   * printed a well-formed report all the same (0.23.1 does with a lockfile
+   * its deny list cannot read). dep-guard and exit 2 only
+   * (readPartialReport). Present only beside a `gate-error` could-not-run,
+   * and only with at least one finding.
    *
    * SHOWN, NEVER COUNTED. A field of its own and not part of `findings`, so
    * that everything that counts, decides or publishes findings (the exit
@@ -1362,6 +1362,12 @@ export interface GateOutcome {
 /** A gate's own findings from a run it could not finish, and its manifest counts when it gave them. */
 export interface PartialReport {
   findings: Finding[];
+  /**
+   * The report's threshold is missing or not one the umbrella knows, so which
+   * findings block is not known: `blocking` is then false on every one and
+   * says nothing.
+   */
+  thresholdUnknown?: true;
   manifests?: ManifestCounts;
 }
 
@@ -2157,9 +2163,14 @@ function normalizeFor(
 }
 
 /**
- * The findings in the report of a gate that exited with its could-not-run
- * code, for display as partial results, or null. The caller has already
- * settled the outcome from the exit code, and nothing here can change it.
+ * The findings in the report of a dep-guard that exited 2, for display as
+ * partial results, or null. The caller has already settled the outcome from
+ * the exit code, and nothing here can change it.
+ *
+ * dep-guard ONLY, AND EXIT 2 ONLY: the one case with a report captured from
+ * the real CLI (0.23.1). What a gate prints on any other could-not-run exit
+ * need not be a scan at all: intent-guard's blocked JSON is a block reason,
+ * not a partial result.
  *
  * TOTAL, AND SILENT. Stdout that is not a report the gate's own normalizer
  * reads whole gives null and no diagnostic, and so does a report with no
@@ -2168,17 +2179,22 @@ function normalizeFor(
  * count or a threshold that does not fit is no news about a partial report.
  * Its status, its exit code and its proposals are not read.
  *
- * `blocking` is display only here. For a gate that reports a threshold it is
- * that threshold on the finding's severity, not reconciled with the count
- * the report gives: a wrong count would otherwise take the mark off a
- * critical finding with nothing said.
+ * `blocking` is display only here. It is the reported threshold on the
+ * finding's severity, not reconciled with the count the report gives: a wrong
+ * count would otherwise take the mark off a critical finding with nothing
+ * said. With no threshold the umbrella knows, `thresholdUnknown` says so and
+ * no finding is marked either way.
  */
 function readPartialReport(
   product: Product,
+  exitCode: number | null,
   stdout: string | null | undefined,
   version: string | null,
   context: Parameters<typeof normalizeFor>[3]
 ): PartialReport | null {
+  if (product !== 'dep-guard' || exitCode !== 2) {
+    return null;
+  }
   const parsed = jsonStdout(stdout, profileFor(product).output.kind === 'stdout');
   if (parsed === null) {
     return null;
@@ -2191,10 +2207,9 @@ function readPartialReport(
     const threshold = run.failOn;
     const manifests = readManifestCounts(parsed);
     return {
-      findings:
-        threshold === null
-          ? findings
-          : findings.map((finding) => ({ ...finding, blocking: atOrAboveThreshold(finding.severity, threshold) })),
+      ...(isKnownThreshold(threshold)
+        ? { findings: findings.map((each) => ({ ...each, blocking: atOrAboveThreshold(each.severity, threshold) })) }
+        : { findings, thresholdUnknown: true as const }),
       ...(manifests === null ? {} : { manifests }),
     };
   } catch {
@@ -3375,17 +3390,13 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
       exitCode === null
         ? null
         : database?.gateSaid ?? gateStatedReason(withRun.stderr, child.stdout, profile.output.kind === 'stdout');
-    // Not for a gate a signal killed: that is no exit code of the gate's own.
-    const partialReport =
-      exitCode === null
-        ? null
-        : readPartialReport(gate.product, child.stdout, version, {
-            blocked: false,
-            roots: rootSpellings(options.repoRoot),
-            online: argv.includes('--online'),
-            lockfiles: external.lockfiles ?? [],
-            stderr: withRun.stderr,
-          });
+    const partialReport = readPartialReport(gate.product, exitCode, child.stdout, version, {
+      blocked: false,
+      roots: rootSpellings(options.repoRoot),
+      online: argv.includes('--online'),
+      lockfiles: external.lockfiles ?? [],
+      stderr: withRun.stderr,
+    });
     return {
       ...withRun,
       exitCode,

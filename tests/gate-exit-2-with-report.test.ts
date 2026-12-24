@@ -298,7 +298,8 @@ describe('what the report of a gate that exited 2 is used for', () => {
 
     const failed = lines.indexOf('  BLOCKING  critical* conductor/gate-failed');
     expect(failed).toBeGreaterThan(-1);
-    expect(lines.slice(failed + 2, failed + 7)).toEqual([
+    expect(lines.slice(failed + 1, failed + 7)).toEqual([
+      '      This gate did not complete; the reason is above. What it printed before it stopped follows, and none of it is counted.',
       partialLead(2, 1),
       '      BLOCKING  critical  dep-guard/typosquat  lodahs (package.json)',
       `          ${CRITICAL.message}`,
@@ -307,6 +308,8 @@ describe('what the report of a gate that exited 2 is used for', () => {
     ]);
     // Once each: the section is the only place that prints them.
     expect(ran.text.split('dep-guard/typosquat')).toHaveLength(3);
+    // Not beside a list of what the gate found.
+    expect(ran.text).not.toContain('Nothing was verified by this gate');
     if (!mode.enforce) {
       expect(ran.text).toContain('What it reported above is partial, and does not fail the run.');
       expect(ran.text).not.toContain('Nothing was checked by it.');
@@ -325,6 +328,7 @@ describe('what the report of a gate that exited 2 is used for', () => {
     for (const said of [ran.rawLog, ran.stderr]) {
       expect(said).not.toContain('lodahs');
       expect(said).not.toContain('low-one');
+      expect(said).not.toContain('dep-guard/typosquat');
       expect(said).not.toContain('partial results');
     }
   });
@@ -361,8 +365,47 @@ describe('what the report of a gate that exited 2 is used for', () => {
       const ran = run(stdout, PLAIN);
       expect(ran.text).not.toContain('partial results');
       expect(ran.text).not.toContain('lodahs');
+      expect(ran.text).toContain('      Nothing was verified by this gate; the reason is above.');
       expect(ran.status).toBe(2);
     }
+  });
+
+  it.each([
+    ['is not one the umbrella knows', '::error::x'],
+    ['is missing', undefined],
+  ])('says the threshold is not known, and marks no finding either way, when it %s', (_what, failOn) => {
+    const ran = run(report({ findings: [CRITICAL, LOW] }, { blockingMatches: 1, failOn }), PLAIN);
+    const lines = ran.text.split('\n');
+    const at = lines.findIndex((line) => line.startsWith('    partial results, '));
+
+    expect(lines.slice(at, at + 5)).toEqual([
+      '    partial results, because this gate could not finish: 2 finding(s) (blocking threshold not known) it reported ' +
+        'before it stopped. They are not a complete result, and they change neither the verdict nor the exit code.',
+      '       finding  critical  dep-guard/typosquat  lodahs (package.json)',
+      `          ${CRITICAL.message}`,
+      '       finding  low       dep-guard/typosquat  low-one (package.json)',
+      `          ${LOW.message}`,
+    ]);
+    expect(ran.text).not.toContain('(0 blocking)');
+    expect(ran.text).not.toMatch(/^ +report {2}/m);
+    for (const said of [ran.text, ran.rawLog, ran.stderr]) {
+      expect(said).not.toContain('::error::x');
+    }
+    expect(ran.status).toBe(2);
+    expect(ran.ruleIds).toEqual(['conductor/gate-failed']);
+
+    const summary = buildSummary(ran.text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines.find((line) => line.startsWith('| dependencies (dep-guard) | '))).toContain(
+      'not counted in the verdict: 2 findings (blocking threshold not known): ' +
+        'critical `typosquat` in `lodahs (package.json)`; low `typosquat` in `low-one (package.json)`'
+    );
+  });
+
+  it('marks against a threshold of none as known: nothing blocks', () => {
+    const ran = run(report({ findings: [CRITICAL] }, { failOn: 'none' }), PLAIN);
+    expect(ran.text).toContain(partialLead(1, 0));
+    expect(ran.text).toContain('        report  critical  dep-guard/typosquat  lodahs (package.json)');
   });
 
   it('believes no status, exit code or blocking count in a report that carries findings', () => {

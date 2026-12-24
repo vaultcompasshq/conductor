@@ -549,13 +549,13 @@ const SECTION_SHAPES = [
 ];
 const HIDDEN_LINE =
   /^  ([0-9]{1,9}) more finding\(s\) in this gate, not shown here: re-run with --verbose, or read the SARIF report \(--format sarif\)\. They count toward everything on this report\.$/;
-/** The lead line of the partial results (src/output-text.ts#partialReportLines), whole. */
+/** The lead line of the partial results (src/output-text.ts#partialReportLines), whole: its count, and its words on blocking. */
 const PARTIAL_LEAD =
-  /^ {4}partial results, because this gate could not finish: ([0-9]{1,9}) finding\(s\) \(([0-9]{1,9}) blocking\) it reported before it stopped\. They are not a complete result, and they change neither the verdict nor the exit code\.$/;
+  /^ {4}partial results, because this gate could not finish: ([0-9]{1,9}) finding\(s\) \(([0-9]{1,9} blocking|blocking threshold not known)\) it reported before it stopped\. They are not a complete result, and they change neither the verdict nor the exit code\.$/;
 const PARTIAL_MANIFESTS =
   /^ {6}manifests, as the gate counted them: ((?:[0-9]{1,16} (?:found|judged|not judged)(?:, |$)){1,3})$/;
 /** A finding's head line in the partial results, by its exact indent: marker, severity, rule, subject. */
-const PARTIAL_FINDING = /^(?: {6}BLOCKING| {8}report) {2}([a-z]{1,20})\*? +([^ ]+)(?: {2}(.+))?$/;
+const PARTIAL_FINDING = /^(?: {6}BLOCKING| {8}report| {7}finding) {2}([a-z]{1,20})\*? +([^ ]+)(?: {2}(.+))?$/;
 /** A reported finding line: severity (padded), rule, and the subject when there is one. */
 const REPORTED_PARTS = /^    report  ([a-z]+\*?) +([^ ]+)(?:  (.+))?$/;
 /** A secrets gate's subject, file:line:column, and nothing else. */
@@ -857,7 +857,7 @@ function readSection(block, row, limits) {
       case 'partial': {
         need(row.partial === null, 'a gate section line of no known shape');
         const lead = PARTIAL_LEAD.exec(line);
-        row.partial = { total: Number(lead[1]), blocking: Number(lead[2]), manifests: null, entries: [] };
+        row.partial = { total: Number(lead[1]), blocking: lead[2], manifests: null, entries: [] };
         break;
       }
       case 'lifted':
@@ -1019,7 +1019,7 @@ function partialWords({ total, blocking, manifests, entries }) {
       : shown.join('; ') + (entries.length > shown.length ? '; and more in the full report' : '');
   return (
     'partial results from before it stopped, not counted in the verdict: ' +
-    plural(total, 'finding', 'findings') + ' (' + blocking + ' blocking): ' + named +
+    plural(total, 'finding', 'findings') + ' (' + blocking + '): ' + named +
     (manifests === null ? '' : '; manifests as the gate counted them: ' + manifests)
   );
 }

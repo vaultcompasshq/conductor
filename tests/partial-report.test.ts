@@ -1,8 +1,8 @@
-// Partial results: the findings in the report of a gate that exited with its
-// could-not-run code. tests/gate-exit-2-with-report.test.ts drives the
-// dependencies gate through the built CLI; here are the rendering rules (the
-// cap, the grouping of a repeated name), the summary and the pull request
-// comment, the preview, and which other gates the reading applies to.
+// Partial results: the findings in the report of a dep-guard that exited 2.
+// tests/gate-exit-2-with-report.test.ts drives the gate through the built CLI;
+// here are the rendering rules (the cap, the grouping of a repeated name), the
+// summary and the pull request comment, the preview, and which gate and exit
+// code the reading is for.
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -217,7 +217,9 @@ describe('partial results decide nothing', () => {
     const without = failed(undefined, { enforce });
     const strip = (text: string): string[] => {
       const cut = new Set(block(text));
-      return text.split('\n').filter((line) => !cut.has(line) && !line.startsWith('  not enforced: '));
+      // The two sentences worded for a list that follows, or does not.
+      const worded = ['  not enforced: ', '      This gate did not complete; ', '      Nothing was verified by this gate; '];
+      return text.split('\n').filter((line) => !cut.has(line) && !worded.some((start) => line.startsWith(start)));
     };
     expect(strip(render(withThem, true, exitCode))).toEqual(strip(render(without, true, exitCode)));
     expect(verdictToken(result([withThem], exitCode), false)).toBe(enforce ? 'could-not-run' : 'unenforced-findings (1)');
@@ -310,30 +312,48 @@ describe('which gates it applies to', () => {
   }
   const fixture = (name: string): string => readFileSync(path.join(FIXTURES, name), 'utf8');
 
-  it('the secrets gate, which prints its whole report on exit 2 when a staged file cannot be read', () => {
-    const outcome = ran('secrets', 'vault-guard', { stdout: fixture('vault-guard-1.4.2-blocking.json'), exit: 2 });
+  /** Could-not-run with the umbrella's own finding, and nothing of the gate's report anywhere. */
+  function showsNothing(outcome: GateOutcome): void {
     expect(outcome.couldNotRun?.reason).toBe('gate-error');
     expect(outcome.findings.map((finding) => finding.ruleId)).toEqual(['conductor/gate-failed']);
     expect(outcome.diagnostics).toEqual([]);
+    expect(outcome.partialReport).toBeUndefined();
+    const text = render(outcome);
+    expect(text).not.toContain('partial results');
+    expect(text).not.toContain(`${outcome.product}/`);
+    expect(text).toContain('      Nothing was verified by this gate; the reason is above.');
+  }
+
+  it('dep-guard on exit 2: shown', () => {
+    const outcome = ran('dependencies', 'dep-guard', { stdout: fixture('dep-guard-0.2.0-blocking.json'), exit: 2 });
+    expect(outcome.couldNotRun?.reason).toBe('gate-error');
+    expect(outcome.findings.map((finding) => finding.ruleId)).toEqual(['conductor/gate-failed']);
     const shown = outcome.partialReport?.findings ?? [];
     expect(shown.length).toBeGreaterThan(0);
-    expect(shown.every((finding) => finding.product === 'vault-guard')).toBe(true);
-    const summary = buildSummary(render(outcome));
-    expect(summary.built).toBe(true);
-    expect(summary.lines.find((line) => line.startsWith('| secrets ('))).toMatch(/partial results .* line [0-9]+/);
+    expect(shown.every((finding) => finding.product === 'dep-guard')).toBe(true);
+    expect(render(outcome)).toContain('    partial results, because this gate could not finish: ');
   });
 
-  it('any gate that answers with its own report: intent-guard has no such exit, and would be read the same way', () => {
-    const outcome = ran('intent', 'intent-guard', {
-      stdout: JSON.stringify({ status: 'blocked', reasons: ['Intent contract exists but is not frozen'] }),
-      exit: 2,
-    });
-    expect(outcome.partialReport?.findings.map((finding) => finding.ruleId)).toEqual(['intent-guard/gate-blocked']);
+  it('dep-guard on exit 3, with the same report: nothing shown', () => {
+    showsNothing(ran('dependencies', 'dep-guard', { stdout: fixture('dep-guard-0.2.0-blocking.json'), exit: 3 }));
   });
 
-  it('never another gate\'s report shape', () => {
-    const outcome = ran('secrets', 'vault-guard', { stdout: fixture('dep-guard-0.2.0-blocking.json'), exit: 2 });
-    expect(outcome.couldNotRun?.reason).toBe('gate-error');
-    expect(outcome.partialReport).toBeUndefined();
+  it('vault-guard on exit 2, with a report on stdout: nothing shown', () => {
+    // Constructed: a report captured on exit 1, printed on exit 2. No report
+    // the real CLI prints on exit 2 has been captured.
+    showsNothing(ran('secrets', 'vault-guard', { stdout: fixture('vault-guard-1.4.2-blocking.json'), exit: 2 }));
+  });
+
+  it('intent-guard on exit 2, with its blocked JSON: nothing shown, a block reason is not a partial scan', () => {
+    showsNothing(
+      ran('intent', 'intent-guard', {
+        stdout: JSON.stringify({ status: 'blocked', reasons: ['Intent contract exists but is not frozen'] }),
+        exit: 2,
+      })
+    );
+  });
+
+  it('dep-guard on exit 2 with another gate\'s report shape: nothing shown', () => {
+    showsNothing(ran('dependencies', 'dep-guard', { stdout: fixture('vault-guard-1.4.2-blocking.json'), exit: 2 }));
   });
 });

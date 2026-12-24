@@ -166,6 +166,11 @@ export class NormalizeError extends Error {
   }
 }
 
+/** Whether a gate's reported threshold is one atOrAboveThreshold can judge by: a ladder level, or `none`. */
+export function isKnownThreshold(threshold: string | null): threshold is string {
+  return threshold !== null && (threshold === 'none' || SHARED_LADDER.includes(threshold));
+}
+
 /** True when `severity` is at or above `threshold` on the shared four-level ladder. */
 export function atOrAboveThreshold(severity: string, threshold: string): boolean {
   if (threshold === 'none') {

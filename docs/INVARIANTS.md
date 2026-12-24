@@ -509,8 +509,8 @@ a lockfile. The exit code is judged before the verdict parse is reached
 and never `conductor/gate-output-unparseable`,
 `conductor/blocking-count-mismatch` or `conductor/blocking-threshold-unknown`
 from that report. Its control-change proposals are reported as not known. Its
-stated reason is quoted (next paragraph), and its findings are shown as
-partial results (the paragraph after that). Pinned through the CLI for the
+stated reason is quoted, and dep-guard's findings are shown as partial
+results (next paragraph). Pinned through the CLI for the
 dependencies gate, enforced and not, with and without `--trust-base`, by
 tests/gate-exit-2-with-report.test.ts ("is gate-failed and could-not-run, never a verdict: %s"),
 tests/gate-exit-2-with-report.test.ts ("believes no status, exit code or blocking count in a report that carries findings"),
@@ -520,8 +520,9 @@ tests/gate-exit-2-with-report.test.ts ("stays exit 2 under --advisory for a repo
 When the file had 33 tests, reading such a report as a completed run turned
 32 of them red; the one left was the exit 1 control.
 
-PARTIAL RESULTS ARE SHOWN AND NEVER COUNTED. The findings in such a report
-are carried in a field of their own, `partialReport` on the gate's outcome
+PARTIAL RESULTS ARE SHOWN AND NEVER COUNTED, FOR dep-guard ON EXIT 2 ONLY.
+The findings in such a report are carried in a field of their own,
+`partialReport` on the gate's outcome
 (src/gate-runner.ts#readPartialReport), never in `findings`, which is what the
 exit code, the verdict token, the report's counts and the SARIF log read. The
 text report prints them under the `conductor/gate-failed` finding, after one
@@ -531,8 +532,22 @@ row in the same terms (scripts/lib/summary.mjs#partialWords), and the pull
 request comment carries both. They are not in the SARIF log because an
 incomplete list there reads as a complete one: an alert missing from it can be
 closed as fixed. A report with no finding, or one the gate's normalizer cannot
-read whole, prints nothing and raises nothing. It holds for any gate that
-answers on stdout; gitleaks answers in a file and is not read. Pinned by
+read whole, prints nothing and raises nothing. The condition is the first line
+of src/gate-runner.ts#readPartialReport: the product is dep-guard and the exit
+code is 2. No other gate's output, and no other could-not-run exit of
+dep-guard, is read for findings: a gate's stdout on such an exit need not be a
+partial scan. vault-guard may join when there is an exit 2 report captured
+from its real CLI. Pinned, one test each, by
+tests/partial-report.test.ts ("dep-guard on exit 2: shown"),
+tests/partial-report.test.ts ("dep-guard on exit 3, with the same report: nothing shown"),
+tests/partial-report.test.ts ("vault-guard on exit 2, with a report on stdout: nothing shown") and
+tests/partial-report.test.ts ("intent-guard on exit 2, with its blocked JSON: nothing shown, a block reason is not a partial scan").
+When the report's threshold is missing or not one the umbrella knows, the lead
+line says `blocking threshold not known` in place of a count, every row is
+marked `finding`, neither `BLOCKING` nor `report`, and the threshold's text is
+not printed:
+tests/gate-exit-2-with-report.test.ts ("says the threshold is not known, and marks no finding either way, when it %s").
+The rest is pinned by
 tests/gate-exit-2-with-report.test.ts ("shows the findings in that report as partial results, under the failed gate (%s)"),
 tests/gate-exit-2-with-report.test.ts ("counts none of them, and keeps them out of the SARIF log and the job log (%s)"),
 tests/gate-exit-2-with-report.test.ts ("shows nothing from a report with no findings, or from stdout that is no report"),

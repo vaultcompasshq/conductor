@@ -887,11 +887,14 @@ output that could not be read) has its own run with `executionSuccessful:
 false` and the reason as a tool execution notification; a gate that never
 ran (not installed, refused, the wrong version) has no run, and the
 `conductor` run's `conductor/gate-missing` or `conductor/gate-failed` result
-is the alert for both. Findings a gate printed before it stopped are not in
-the log, since an incomplete list can be read as alerts that were fixed: they
-are in the text report and the pull request comment, marked as partial
-results. Every id the log can carry from conductor is in
-[docs/rule-ids.md](docs/rule-ids.md).
+is the alert for both. When dep-guard exits 2 and has still printed findings,
+they are not in the log, since an incomplete list can be read as alerts that
+were fixed: they are in the text report and the pull request comment, marked
+as partial results. That is for dep-guard and exit 2 only: what any other
+gate printed before it stopped, or dep-guard on any other could-not-run exit,
+is not shown as findings. vault-guard may be added once there is a report
+captured from its real CLI on exit 2. Every id the log can carry from
+conductor is in [docs/rule-ids.md](docs/rule-ids.md).
 
 The examples leave the trigger unnarrowed on purpose, so the job runs for a
 pull request into any branch. If you narrow it with a `branches:` filter,
