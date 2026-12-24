@@ -1272,6 +1272,22 @@ function realOrResolved(candidate: string): string {
 }
 
 /**
+ * A file's real path; when the file is missing, its parent's real path and
+ * its name; when that is missing too, the resolved path.
+ */
+function realFileOrResolved(candidate: string): string {
+  try {
+    return realpathSync.native(candidate);
+  } catch {
+    try {
+      return path.join(realpathSync.native(path.dirname(candidate)), path.basename(candidate));
+    } catch {
+      return path.resolve(candidate);
+    }
+  }
+}
+
+/**
  * Whether `candidate` is `parent` or under it. A real parent segment, not a
  * string prefix: an entry whose name merely starts with two dots
  * (`..cache`) is inside, not outside.
@@ -3230,11 +3246,13 @@ export function revertInit(options: InitOptions): RevertResult {
   // main checkout's, which init refuses to write from there, so it is not
   // init's own here and revert does not remove it.
   const location = hookLocationFor(options.cwd, root, env);
+  // By real path: a hook path can reach that file through a link (husky's
+  // directory, say), and a string compare let it through.
   const mainCheckoutHook =
-    location.hooks.linked && !location.hooks.configured ? location.executedHookPath : null;
+    location.hooks.linked && !location.hooks.configured ? realFileOrResolved(location.executedHookPath) : null;
   const ownHooks = [...new Set([location.hookPath, location.executedHookPath])].flatMap(
     (hookPath) => {
-      const real = hookPath === mainCheckoutHook ? null : resolveThroughLinks(hookPath);
+      const real = realFileOrResolved(hookPath) === mainCheckoutHook ? null : resolveThroughLinks(hookPath);
       return real === null ? [] : [{ hookPath, real, at: located(hookPath) }];
     }
   );
@@ -3254,9 +3272,11 @@ export function revertInit(options: InitOptions): RevertResult {
   // FILE pointing at the git directory, not the git directory.
   const guardedDirs = [...gitDirs, path.join(root, '.git')];
   // A core.hooksPath of "." makes the hooks directory the root itself, and
-  // guarding it would refuse every path in the repository. The git
-  // directories stay guarded either way.
-  if (realOrResolved(location.hooks.dir) !== realRoot) {
+  // an empty one ("/") or "~" with HOME above the repository makes it a
+  // directory that holds the root: guarding either would refuse every path
+  // in the repository. init never writes a hook there, since it is outside
+  // the repository. The git directories stay guarded either way.
+  if (!isWithin(realOrResolved(location.hooks.dir), realRoot)) {
     guardedDirs.push(location.hooks.dir);
   }
   const guarded = guardedDirs.flatMap((dir) => {

@@ -3797,7 +3797,11 @@ value. No answer from git is an error that writes and removes nothing.
 it is reported as `not-a-git-repository`. In a linked worktree with no
 `core.hooksPath` the directory is the main checkout's; init refuses to
 write there from the worktree, and revert there does not count that hook as
-init's own. Checked against git 2.39.3 by commits that show which file git
+init's own; the main checkout's hook is matched by real path
+(src/init.ts#realFileOrResolved). A hooks directory that holds the whole
+repository (`/` for an empty value, `~` with HOME at or above the root) is
+not guarded by revert, as the root itself is not for `.`: guarding it
+refused every entry, the policy file included. Checked against git 2.39.3 by commits that show which file git
 runs. NOT CLOSED: for `missing/../dir`, where `missing` does not exist, git
 runs nothing, and init still writes to `dir`. Pinned by
 tests/init.test.ts ("init --hook writes where git runs the hook, with core.hooksPath %s"),
@@ -3809,7 +3813,9 @@ tests/init.test.ts ("resolves a relative core.hooksPath against the work tree wh
 tests/init.test.ts ("keeps a trailing space in the name of the repository itself"),
 tests/init.test.ts ("writes nothing when git does not say where its hooks directory is"),
 tests/init.test.ts ("--revert refuses a forged manifest naming %s, and the file in git's real hooks directory survives")
-and tests/init.test.ts ("--revert from a linked worktree with no core.hooksPath never counts the main checkout's live hook as its own").
+tests/init.test.ts ("--revert from a linked worktree with no core.hooksPath never counts the main checkout's live hook as its own"),
+tests/init.test.ts ("--revert from a linked worktree never counts the main checkout's live hook as its own when the manifest names %s")
+and tests/init.test.ts ("init then init --revert removes what init wrote, with core.hooksPath %s").
 
 One rule of git's to know when reading that code: a RELATIVE `core.hooksPath`
 resolves against the WORKING-TREE ROOT, not against the `.git` directory. A sibling tool resolved it against the `.git`

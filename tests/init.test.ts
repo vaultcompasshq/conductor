@@ -1634,8 +1634,7 @@ describe('the hooks directory is the one git uses (issue 237)', () => {
     ['a trailing space, from a subdirectory', 'hooks ', 'hooks ', 'sub'],
     ['a leading space', ' hooks', ' hooks', '.'],
     ['a single space', ' ', ' ', '.'],
-    ['a trailing newline', 'hooks\n', 'hooks\n', '.'],
-  ];
+    ['a trailing newline', 'hooks\n', 'hooks\n', '.'],  ];
 
   it.each(FORMS)('init --hook writes where git runs the hook, with core.hooksPath %s', (_form, value, expected, from) => {
     const root = layout(gitRepo());
@@ -1792,6 +1791,67 @@ describe('the hooks directory is the one git uses (issue 237)', () => {
     expect(result.conflicts.map((c: { reason: string }) => c.reason)).toEqual([reason]);
     expect(result.actions).toEqual([]);
   });
+
+  // A hooks directory that holds the whole repository is not one revert can
+  // guard: every entry, the policy file included, sits inside it.
+  it.each([
+    ['empty, which makes it the file system root', ''],
+    ['~ with HOME above the repository', '~'],
+  ])('init then init --revert removes what init wrote, with core.hooksPath %s', (_form, value) => {
+    const home = realpathSync(tempDir());
+    const root = path.join(home, 'repo');
+    renameSync(gitRepo(), root);
+    setHooksPath(root, value);
+
+    cli(root, [], { HOME: home });
+    expect(existsSync(path.join(root, POLICY_FILE_NAME))).toBe(true);
+    const { status, result } = cli(root, ['--revert'], { HOME: home });
+
+    expect(result.conflicts).toEqual([]);
+    expect(status).toBe(0);
+    expect(existsSync(path.join(root, POLICY_FILE_NAME))).toBe(false);
+    expect(existsSync(path.join(root, MANIFEST_RELATIVE_PATH))).toBe(false);
+  });
+
+  // The main checkout's hook is matched by real path.
+  it.each([['.husky/pre-commit'], ['store/hooks/pre-commit']])(
+    "--revert from a linked worktree never counts the main checkout's live hook as its own when the manifest names %s",
+    (entry) => {
+      const parent = realpathSync(tempDir());
+      const main = path.join(parent, 'main');
+      const linked = path.join(parent, 'linked');
+      renameSync(gitRepo(), main);
+      execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'linked', linked], { cwd: main });
+      const store = path.join(linked, 'store');
+      renameSync(path.join(main, '.git'), store);
+      writeFileSync(path.join(main, '.git'), `gitdir: ${store}\n`);
+      writeFileSync(path.join(linked, '.git'), `gitdir: ${path.join(store, 'worktrees', 'linked')}\n`);
+      writeFileSync(path.join(linked, 'package.json'), JSON.stringify({ devDependencies: { husky: '^9.0.0' } }));
+      symlinkSync(path.join('store', 'hooks'), path.join(linked, '.husky'));
+      execFileSync('git', ['add', 'package.json', '.husky'], { cwd: linked });
+      execFileSync('git', ['commit', '--quiet', '-m', 'declare husky'], { cwd: linked });
+      const hookPath = path.join(store, 'hooks', 'pre-commit');
+      mkdirSync(path.dirname(hookPath), { recursive: true });
+      const hook = renderHook(null);
+      writeFileSync(hookPath, hook);
+      chmodSync(hookPath, 0o755);
+      mkdirSync(path.join(linked, '.guardrails'));
+      writeFileSync(
+        path.join(linked, MANIFEST_RELATIVE_PATH),
+        JSON.stringify({
+          version: 1,
+          files: [{ path: entry, sha256: createHash('sha256').update(hook).digest('hex'), kind: 'hook' }],
+          adopted: null,
+        })
+      );
+
+      const result = revertInit({ cwd: linked, pathValue: '', force: true });
+
+      expect(result.actions).toEqual([]);
+      expect(result.ok).toBe(false);
+      expect(readFileSync(hookPath, 'utf8')).toBe(hook);
+    }
+  );
 
   // git runs the common directory's hooks for a linked worktree, but init
   // never writes there from one, so revert there must not remove it either.
