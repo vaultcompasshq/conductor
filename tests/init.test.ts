@@ -6625,6 +6625,17 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
   // on macOS is in 80. A hosted Linux runner is in neither.
   const WHEEL_OR_ADMIN = (process.getgroups?.() ?? []).find((gid) => gid === 0 || gid === 80);
   const IN_GROUP_ZERO = (process.getgroups?.() ?? []).includes(0);
+  // CI's macOS job sets this to 1 (issue 274). A skip there would mean the
+  // job proved nothing, so whatever keeps the Darwin admission case from
+  // running on a real Mac fails it instead. Unset, nothing changes: the case
+  // is skipped by name where this account is in neither group, and runs
+  // under the stub uname elsewhere.
+  const DARWIN_CASE_REQUIRED = process.env.CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE === '1';
+  const DARWIN_CASE_MISSING = [
+    ...(process.platform === 'darwin' ? [] : [`this platform is ${process.platform}, not darwin`]),
+    ...(WHEEL_OR_ADMIN === undefined ? ['this account is in neither group 0 nor group 80'] : []),
+  ];
+  const DARWIN_CASE_SKIPPED = WHEEL_OR_ADMIN === undefined && !DARWIN_CASE_REQUIRED;
 
   function runUnderSh(repo: string, hook: string, pathValue: string, extra: Record<string, string> = {}) {
     const env = { ...childEnv(pathValue), ...extra };
@@ -6736,7 +6747,13 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
   beforeAll(() => {
     process.stderr.write(
       `issue 269 hook check: Darwin admission of wheel or admin ` +
-        `${WHEEL_OR_ADMIN === undefined ? 'SKIPPED, this account is in neither group 0 nor group 80' : `runs, with gid ${WHEEL_OR_ADMIN}`}; ` +
+        `${
+          DARWIN_CASE_REQUIRED && DARWIN_CASE_MISSING.length > 0
+            ? `REQUIRED and cannot run, ${DARWIN_CASE_MISSING.join('; ')}`
+            : WHEEL_OR_ADMIN === undefined
+              ? 'SKIPPED, this account is in neither group 0 nor group 80'
+              : `runs, with gid ${WHEEL_OR_ADMIN}`
+        }; ` +
         `a gid 0 directory on Linux ${IN_GROUP_ZERO ? 'runs' : 'SKIPPED, this account is not in group 0'}\n`
     );
   });
@@ -6828,12 +6845,18 @@ describe('the hook re-checks each recorded path at every commit (issue 242)', ()
   // Darwin admits wheel (0) and admin (80) and records no gid. Making a
   // directory one of those needs an account that is in one, which an admin
   // account on macOS is and a hosted Linux runner is not: there this is
-  // skipped by name, and the refusal half above still runs.
-  (WHEEL_OR_ADMIN === undefined ? it.skip : it)(
+  // skipped by name, and the refusal half above still runs. CI's macOS job
+  // runs it and requires it (DARWIN_CASE_REQUIRED).
+  (DARWIN_CASE_SKIPPED ? it.skip : it)(
     `still puts a recorded PATH directory on PATH when it is group-writable by wheel or admin on Darwin (issue 269)${
-      WHEEL_OR_ADMIN === undefined ? ' (skipped: this account is in neither group 0 nor group 80)' : ''
+      DARWIN_CASE_SKIPPED ? ' (skipped: this account is in neither group 0 nor group 80)' : ''
     }`,
     () => {
+      if (DARWIN_CASE_REQUIRED && DARWIN_CASE_MISSING.length > 0) {
+        throw new Error(
+          `CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE=1, but the Darwin admission case cannot run here: ${DARWIN_CASE_MISSING.join('; ')}`
+        );
+      }
       const repo = gitRepo();
       const parent = cleanParent();
       const { node, entry, commandDir } = chainUnder(parent);
