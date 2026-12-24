@@ -1820,8 +1820,11 @@ gets none of those three, because preview outcomes are never in
 `result.gates`, which is what they read. dep-guard and vault-guard are not
 handed `--trust-base` in the preview (src/gate-runner.ts#PREVIEW_WITHHELD),
 and the preview block says so once per gate, in fixed text under that gate's
-header: `trust base: withheld in the preview, the gate reads its head control
-files` (src/output-text.ts#previewGateSection). A preview gate that was not
+header: `trust base: withheld in the preview, so the control files of the
+head apply` (src/output-text.ts#previewGateSection). The text says which
+control files apply and not what the gate read, so the one line is true of a
+withheld gate whether or not it started: a withheld gate that failed before
+it started read nothing, and gets the same line. A preview gate that was not
 withheld from gets no such line: gitleaks and osv-scanner, a gate refused for
 its version, and a gate stopped before its trust base was decided. The line
 is in the text report's preview block only. The `conductor: preview` log
@@ -1829,6 +1832,8 @@ lines and the `conductor/preview-under-proposed-rules` SARIF note do not
 carry it, and nothing above the block changes. Pinned by
 tests/output-text.test.ts ("prints one fixed line under the header of each
 preview gate the trust base was withheld from"), tests/output-text.test.ts
+("prints the same line for a withheld preview gate that could not start"),
+tests/output-text.test.ts
 ("prints no trust base line for a preview gate it was not withheld from"),
 tests/output-text.test.ts ("leaves the report above the preview, and a report
 without one, byte for byte the same") and, through a real run,

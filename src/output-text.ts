@@ -1189,7 +1189,9 @@ export const PREVIEW_HEADER = 'Preview under the proposed rules (does not affect
  * One preview gate's section, with a line of fixed text under its header when
  * the preview withheld --trust-base from it (PREVIEW_WITHHELD: dep-guard and
  * vault-guard). Added here and not in gateSection, which the primary report
- * uses too, so no line outside the preview block can change.
+ * uses too, so no line outside the preview block can change. The text says
+ * which control files apply and not what the gate read, so it is as true of
+ * a withheld gate that failed before it started as of one that ran.
  */
 function previewGateSection(gate: GateOutcome, verbose: boolean): string[] {
   const section = gateSection(gate, verbose);
@@ -1199,7 +1201,7 @@ function previewGateSection(gate: GateOutcome, verbose: boolean): string[] {
   // gateSection starts with a blank line and the header.
   return [
     ...section.slice(0, 2),
-    '  trust base: withheld in the preview, the gate reads its head control files',
+    '  trust base: withheld in the preview, so the control files of the head apply',
     ...section.slice(2),
   ];
 }
