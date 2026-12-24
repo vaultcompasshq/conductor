@@ -23,6 +23,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { appendAll } from './append-all.js';
 import type { Diagnostic, Finding, RunSummary } from './envelope.js';
 import { gateChildEnv, realPathInside, runGit } from './git.js';
 import { NormalizeError } from './envelope.js';
@@ -2929,9 +2930,7 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
     const tracked = listing.stdout.split('\0').filter((file) => file !== '');
     if (decidedRef !== undefined && profile.configFile !== null) {
       try {
-        nestedProposals.push(
-          ...nestedConfigProposals(options.repoRoot, decidedRef, tracked, profile.configFile)
-        );
+        appendAll(nestedProposals, nestedConfigProposals(options.repoRoot, decidedRef, tracked, profile.configFile));
       } catch (err) {
         if (!(err instanceof ExternalConfigError)) {
           throw err;
@@ -2957,9 +2956,9 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
       ...(decidedRef === undefined ? {} : { decidedRef }),
     });
     external.lockfiles = selection.handed;
-    selectionDiagnostics.push(...selection.diagnostics);
+    appendAll(selectionDiagnostics, selection.diagnostics);
     if (decidedRef !== undefined) {
-      selectionDiagnostics.push(...noLongerScanned(options.repoRoot, decidedRef, new Set(tracked)));
+      appendAll(selectionDiagnostics, noLongerScanned(options.repoRoot, decidedRef, new Set(tracked)));
       removedLockfiles = noLongerScannedFiles(options.repoRoot, decidedRef, new Set(tracked));
     }
     if (external.lockfiles.length > 0) {
@@ -3502,7 +3501,7 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
       }
       findings = compared.findings;
       baseComparison = compared.comparison;
-      comparisonDiagnostics.push(...compared.diagnostics);
+      appendAll(comparisonDiagnostics, compared.diagnostics);
     }
     const emptyDiagnostics: Diagnostic[] =
       emptied.length === 0

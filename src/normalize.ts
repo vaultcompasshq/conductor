@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto';
 
+import { appendAll } from './append-all.js';
 import {
   type Diagnostic,
   type Finding,
@@ -1331,7 +1332,7 @@ export function normalizeOsvScanner(
       const installed = optionalString(pkg.version, product, `${packageWhere}.package.version`) ?? '';
       const ecosystem = optionalString(pkg.ecosystem, product, `${packageWhere}.package.ecosystem`);
       const dependencyGroups = osvDependencyGroups(entry);
-      otherVerdicts.push(...osvOtherVerdicts(entry, pkg, `${name}@${installed}`));
+      appendAll(otherVerdicts, osvOtherVerdicts(entry, pkg, `${name}@${installed}`));
       const groups = (
         entry.groups === undefined ? [] : needArray(entry.groups, product, `${packageWhere}.groups`)
       ).filter(isRecord);

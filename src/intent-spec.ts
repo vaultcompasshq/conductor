@@ -319,7 +319,9 @@ export function selectByBranch(names: string[], branch: string): BranchSelection
       member: name,
       exact: run.exact,
       shared: run.shared,
-      longest: Math.max(...run.shared.map((token) => token.length)),
+      // A loop, not Math.max over a spread: the branch and file names decide
+      // how many tokens there are (issue 297). `shared` is never empty.
+      longest: run.shared.reduce((longest, token) => Math.max(longest, token.length), 0),
     });
   }
 
