@@ -3811,7 +3811,8 @@ repository (`/` for an empty value, `~` with HOME at or above the root) is
 not guarded by revert, as the root itself is not for `.`: guarding it
 refused every entry, the policy file included. Checked against git 2.39.3 by commits that show which file git
 runs. NOT CLOSED: for `missing/../dir`, where `missing` does not exist, git
-runs nothing, and init still writes to `dir`. Pinned by
+runs nothing, and init still writes to `dir`; since issue 203 it says that
+git does not run the hook (below). Pinned by
 tests/init.test.ts ("init --hook writes where git runs the hook, with core.hooksPath %s"),
 tests/init.test.ts ("init --hook in a linked worktree writes where git runs the hook, with core.hooksPath %s"),
 tests/init.test.ts ("init --hook with core.hooksPath ~/dir makes nothing named ~ in the repository, and --revert removes the hook it wrote"),
@@ -3832,6 +3833,89 @@ directory and the test covering the case asserted the same wrong location,
 so the two agreed with each other and neither was ever checked against
 git. The test here drives a real commit instead
 (tests/init.test.ts ("resolves a relative hooksPath against the worktree root, proven by a real commit")).
+
+AN INSTALLED HOOK GIT DOES NOT RUN IS SAID, AND ONLY SAID (issue 203).
+`core.hooksPath` set after init, often globally by another tool, leaves
+init's hook on disk and unrun, and git says nothing.
+`inactiveHookNotice` (src/init.ts#inactiveHookNotice) words it once:
+`conductor run` prints it as the last job log line on stderr
+(src/cli.ts#buildProgram), and init adds it to its notes
+(src/init.ts#withInactiveHookNote). It is about the clone's setup and not
+about a gate, so it is not a finding, a note code or a line of the report:
+the exit code, the verdict token, stdout, the SARIF log and the text report
+are what they were. It never edits git config and never moves a file.
+
+It is said only when it is certain. A manifest must record the hook, and
+the file must be there, named `pre-commit`, inside the repository and
+carrying conductor's marker. The file git names
+(`git rev-parse --git-path hooks/pre-commit`) must not be that hook, by real
+path, and must not run conductor itself (the marker, or `conductor run` on a
+line that is not a comment, which is what init's guidance tells people to
+merge). Under husky 9 the file compared is the tracked hook its dispatcher
+runs. A file that passes that and is not executable is no exception: git
+skips it and the commit goes through, so it is reported in words of its own
+(src/init.ts#gitCanExecute, the question git asks of the file it starts,
+which under husky 9 is the dispatcher; on Windows, which has no execute bit,
+the answer is always yes). Any error, and no answer from git, is silence. It is not asked at the
+`ci` stage or with `--trust-base`. With no recorded hook git is not asked at
+all, except in a linked worktree, where the hook every worktree runs is
+recorded by the main checkout's manifest and that is read.
+
+The fix it prints points git at the repository's own hooks directory, never
+at a directory in the working tree, not even the one `nope/../tools`
+resolves to: a commit can carry both a manifest and such a directory. For a
+hook in the working tree it says to re-run `conductor init --hook`, after
+moving `core.hooksPath` when the re-run alone would be refused or would write
+where git does not look. A hook outside the git directory that is not
+executable is to be read before it is made so, for the same reason.
+
+A command is printed only where running it changes the value git uses
+(src/init.ts#pointGitAt, from the scope and the file git reports). The plain
+`git config` form is for a value from the system or a global config, or set
+once in the repository's own config file; the `--worktree` form is for one
+set once in the worktree's config file. For a value from a file either of
+those includes, one set twice in a file, one from the environment, or one git
+does not place, the line says where the value is set and prints no command
+that sets it.
+
+Every path in the line goes through `oneLine` and `escapeNonAscii`, and is in
+single quotes unless it is plain (src/init.ts#printedPath): a commit chooses
+the manifest and the names in it. A path that had to be escaped is never put
+in a command. Words made of plain characters only (`run-this/pre-commit`)
+are printed as they are.
+
+NOT COVERED, because whether the file git runs runs conductor is a match on
+its text and nothing executes or parses it: the marker in a comment of a hook
+that does something else; an `exit 0` ahead of `conductor run`, or a
+`conductor run` that is never reached for any other reason; and under husky 9
+a `.husky/_/pre-commit` that does not run the tracked hook, a plain `exit 0`
+for example, since its place is what identifies a dispatcher and its text is
+not read. Each of these is silence, never a false notice.
+
+Checked against what real commits run, in tests/hook-inactive.test.ts ("conductor run says so when core.hooksPath is set in the repository after init, and a commit does not run the hook"),
+tests/hook-inactive.test.ts ("conductor run says so when core.hooksPath is set globally after init, and the fix it prints works"),
+tests/hook-inactive.test.ts ("conductor run says so when the core.hooksPath the hook was written under is %s, and re-running init fixes it"),
+tests/hook-inactive.test.ts ("init and conductor run say so for a core.hooksPath git cannot follow, missing/../dir"),
+tests/hook-inactive.test.ts ("conductor run in a linked worktree says so about the main checkout's hook, and only when it is inactive"),
+tests/hook-inactive.test.ts ("never advises pointing git at a working-tree directory a commit brought, with core.hooksPath nope/../tools"),
+tests/hook-inactive.test.ts ("does not offer a re-run of init alone when core.hooksPath %s, since that would not work"),
+tests/hook-inactive.test.ts ("prints the --worktree form for a core.hooksPath set per worktree, and it works where the plain one does not"),
+tests/hook-inactive.test.ts ("prints the --worktree form in a linked worktree with a core.hooksPath of its own"),
+tests/hook-inactive.test.ts ("prints the plain form for a core.hooksPath from the %s file or a file it includes, and it works"),
+tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config includes the value from another file"),
+tests/hook-inactive.test.ts (describe block "the hook is where git looks and git skips it, because it is not executable (issue 203)")
+and tests/hook-inactive.test.ts ("but a husky whose generated directory is gone is not working, and the fix is its install").
+Also pinned by
+tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config sets the value twice, which git config refuses to change"),
+tests/hook-inactive.test.ts ("says the value comes from the environment and prints no git config command, with %s"),
+tests/hook-inactive.test.ts ("prints no git config command when git does not say where the value is set"),
+tests/hook-inactive.test.ts ("in a linked worktree, for a core.hooksPath git cannot follow, says to unset it and names no directory"),
+tests/hook-inactive.test.ts ("escapes and quotes a path a commit chose, so its name cannot reorder the line or read as part of it"),
+tests/hook-inactive.test.ts ("prints no command holding a path it had to escape, since that command would name another directory"),
+tests/hook-inactive.test.ts ("conductor init says so on a re-run, with and without --hook, on a dry run and in the JSON notes"),
+tests/hook-inactive.test.ts ("changes no git config and moves no file"),
+tests/hook-inactive.test.ts (describe block "when nothing is said about an inactive hook (issue 203)")
+and tests/hook-inactive.test.ts ("%s: exit code, stdout, files and every other stderr line are byte for byte the same").
 
 ## The husky rule is structural, and content is never a signal
 
