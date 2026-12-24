@@ -522,6 +522,40 @@ describe('the hook init wrote is installed but git runs another directory (issue
     expect(skipped[0]).toMatch(/ a commit does not run it\. Make that file executable to make git run it\.$/);
   });
 
+  it('for a hooks directory named exactly ##[error]x, prints the form broken and no command that holds the path', () => {
+    const repo = installed('##[error]x');
+    git(repo, 'config', 'core.hooksPath', 'elsewhere');
+
+    const moved = runSays(repo);
+
+    expect(moved).toEqual([says("'# #[error]x/pre-commit'", 'elsewhere (core.hooksPath)', `Run ${REINSTALL}`)]);
+    expect(commandsIn(moved[0])).toEqual(['conductor init --hook']);
+
+    // Git looks in that directory again, and the chmod command would hold the path.
+    git(repo, 'config', 'core.hooksPath', '##[error]x');
+    chmodSync(path.join(repo, '##[error]x', 'pre-commit'), 0o644);
+    const skipped = runSays(repo);
+
+    expect(skipped).toEqual([
+      "the pre-commit hook conductor init wrote, '# #[error]x/pre-commit', is installed but inactive: it is not " +
+        'executable, so git skips it and a commit does not run it. A commit may have brought that file, so read it ' +
+        'first, then make that file executable to make git run it.',
+    ]);
+    expect(commandsIn(skipped[0])).toEqual([]);
+  });
+
+  it('quotes a path with two colons in it, on a stderr line that starts with "conductor: "', () => {
+    const repo = installed('a::b');
+    git(repo, 'config', 'core.hooksPath', 'c::d');
+
+    const run = cli(repo, ['run']);
+
+    expect(run.status).toBe(0);
+    expect(run.stderr.split('\n').filter((line) => line.includes('is installed but inactive'))).toEqual([
+      `conductor: ${says("'a::b/pre-commit'", "'c::d' (core.hooksPath)", `Run ${REINSTALL}`)}`,
+    ]);
+  });
+
   it("conductor run in a linked worktree says so about the main checkout's hook, and only when it is inactive", () => {
     const main = installed();
     const linked = path.join(tempDir(), 'linked');
