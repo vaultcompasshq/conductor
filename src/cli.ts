@@ -37,6 +37,7 @@ import {
 } from './git.js';
 import {
   applyInit,
+  inactiveHookNotice,
   planInit,
   renderInitHuman,
   renderRevertHuman,
@@ -1211,6 +1212,14 @@ export function buildProgram(): Command {
         // Written after the report file, so a failure above still takes the
         // catch below and these lines never describe a run that then exits 2
         // for an unwritable file.
+        //
+        // The last line is about this clone's setup and not about a gate
+        // (issue 203): the hook init wrote is there and git does not run it.
+        // Here only, never in the report, the verdict or the exit code. Not
+        // asked at the ci stage or on a pull-request run, where a commit
+        // hook is nobody's concern and the manifest may be the pull request's.
+        const inactiveHook =
+          stage === 'ci' || options.trustBase !== undefined ? null : inactiveHookNotice(root);
         const logLines = [
           ...gateLogLines(result, process.stderr.isTTY === true ? { terminal: true } : {}),
           // The findings by name, only when the report went to a file: then
@@ -1221,6 +1230,7 @@ export function buildProgram(): Command {
           ...previewLogLines(result),
           ...versionSkewWarnings(result),
           ...pathFallbackLogLines(result),
+          ...(inactiveHook === null ? [] : [`conductor: ${inactiveHook}`]),
         ];
         if (logLines.length > 0) {
           process.stderr.write(`${logLines.join('\n')}\n`);
