@@ -1752,14 +1752,25 @@ WITHHOLDING IS NEVER SILENT. A gate that was not handed the base ref gets a
 line in the full report, a clause on the clean one-line summary, and a
 `conductor/trust-base-not-passed` notification (`withheldTrustBase` and
 `trustBaseLines` in src/output-text.ts, and
-`trustBaseWithheldNotifications` in src/output-sarif.ts). The one exception
-is a preview gate: dep-guard and vault-guard are not handed `--trust-base`
-in the preview (`PREVIEW_WITHHELD`), and that withholding is not stated per
-gate, because preview outcomes are never in `result.gates`, which is what
-both renderers read. What the reader sees instead is the preview header,
-which says the block runs under the proposed rules and does not affect the
-verdict. That dep-guard and vault-guard read their head control files in
-that block is the preview's definition, not a per-gate statement.
+`trustBaseWithheldNotifications` in src/output-sarif.ts). A preview gate
+gets none of those three, because preview outcomes are never in
+`result.gates`, which is what they read. dep-guard and vault-guard are not
+handed `--trust-base` in the preview (src/gate-runner.ts#PREVIEW_WITHHELD),
+and the preview block says so once per gate, in fixed text under that gate's
+header: `trust base: withheld in the preview, the gate reads its head control
+files` (src/output-text.ts#previewGateSection). A preview gate that was not
+withheld from gets no such line: gitleaks and osv-scanner, a gate refused for
+its version, and a gate stopped before its trust base was decided. The line
+is in the text report's preview block only. The `conductor: preview` log
+lines and the `conductor/preview-under-proposed-rules` SARIF note do not
+carry it, and nothing above the block changes. Pinned by
+tests/output-text.test.ts ("prints one fixed line under the header of each
+preview gate the trust base was withheld from"), tests/output-text.test.ts
+("prints no trust base line for a preview gate it was not withheld from"),
+tests/output-text.test.ts ("leaves the report above the preview, and a report
+without one, byte for byte the same") and, through a real run,
+tests/cli.test.ts ("the preview block says its vault-guard was not handed the
+trust base, and nothing else in the run says so").
 
 Both new SARIF statements are NOTIFICATIONS by the discriminator further
 down this file, and neither is a close call once that rule is applied. A
