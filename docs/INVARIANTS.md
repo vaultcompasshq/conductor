@@ -3750,7 +3750,7 @@ husky or any other configured hooks directory the file they rewrite is not
 the file git runs: the umbrella's hook is in no danger from them, and
 refusing would name a file the manager never touches while blocking an
 install that is safe. The test compares the RESOLVED directory against the
-git directory's own `hooks/` through `realpath` (`samePath`,
+common git directory's `hooks/` through `realpath` (`samePath`,
 src/init.ts#samePath) rather than asking whether `core.hooksPath` is set,
 because a repository may set it to exactly where git already looks, and a
 rule phrased as "nothing is configured" would answer differently for two
@@ -3796,9 +3796,49 @@ on every repository on the machine. Pinned by tests/init.test.ts ("leaves an abs
 An existing policy file is never rewritten (src/init.ts#finishPlan). It is
 the one artifact a user edits by hand. Pinned by tests/init.test.ts ("leaves a policy file the user has edited completely alone").
 
-One resolution rule underneath all of these: a RELATIVE `core.hooksPath`
-resolves against the WORKING-TREE ROOT, not against the `.git` directory
-(src/init.ts#effectiveHooksDir). A sibling tool resolved it against the `.git`
+THE HOOKS DIRECTORY IS ASKED OF GIT, never worked out from the value of
+`core.hooksPath` (issue 237): `git rev-parse --git-path hooks/pre-commit`,
+read by src/init.ts#effectiveHooksDir, the one place that answers it for
+both `--hook` and `--revert`. The value was once read and resolved here, and
+that differed from git for `~/dir` and `~user/dir` (git expands them), for
+white space at either end (git keeps it, so src/init.ts#gitPath takes off
+only the newline git adds), for an empty value (set, not unset: git then
+looks for `/pre-commit` and runs nothing from `.git/hooks`) and for
+`link/../dir` through a symbolic link (src/init.ts#directoryThroughLinks).
+`--hook` then wrote where git does not look, and `--revert` guarded the
+wrong directory, so an untracked forged manifest got a file in git's real
+hooks directory removed by its digest. The pre-commit file is asked for,
+not the directory, because `--git-path hooks` answers `./` for an empty
+value. No answer from git is an error that writes and removes nothing.
+`~user/dir` where git cannot find the user makes every git command fail, so
+it is reported as `not-a-git-repository`. In a linked worktree with no
+`core.hooksPath` the directory is the main checkout's; init refuses to
+write there from the worktree, and revert there does not count that hook as
+init's own; the main checkout's hook is matched by real path
+(src/init.ts#realFileOrResolved). Revert refuses an entry that is not a
+hook at any hook location, including the main checkout's hook, whatever the
+matching. A hooks directory that holds the whole
+repository (`/` for an empty value, `~` with HOME at or above the root) is
+not guarded by revert, as the root itself is not for `.`: guarding it
+refused every entry, the policy file included. Checked against git 2.39.3 by commits that show which file git
+runs. NOT CLOSED: for `missing/../dir`, where `missing` does not exist, git
+runs nothing, and init still writes to `dir`. Pinned by
+tests/init.test.ts ("init --hook writes where git runs the hook, with core.hooksPath %s"),
+tests/init.test.ts ("init --hook in a linked worktree writes where git runs the hook, with core.hooksPath %s"),
+tests/init.test.ts ("init --hook with core.hooksPath ~/dir makes nothing named ~ in the repository, and --revert removes the hook it wrote"),
+tests/init.test.ts ("refuses core.hooksPath ~/dir when the home directory is outside the repository, and writes no hook"),
+tests/init.test.ts ("does not read an empty core.hooksPath as unset: git runs nothing from .git/hooks then"),
+tests/init.test.ts ("resolves a relative core.hooksPath against the work tree when run from outside it through GIT_DIR and GIT_WORK_TREE"),
+tests/init.test.ts ("keeps a trailing space in the name of the repository itself"),
+tests/init.test.ts ("writes nothing when git does not say where its hooks directory is"),
+tests/init.test.ts ("--revert refuses a forged manifest naming %s, and the file in git's real hooks directory survives")
+tests/init.test.ts ("--revert from a linked worktree with no core.hooksPath never counts the main checkout's live hook as its own"),
+tests/init.test.ts ("--revert from a linked worktree never counts the main checkout's live hook as its own when the manifest names %s")
+tests/init.test.ts ("init then init --revert removes what init wrote, with core.hooksPath %s")
+and tests/init.test.ts ("--revert from a linked worktree refuses a policy entry %s at the main checkout's hook").
+
+One rule of git's to know when reading that code: a RELATIVE `core.hooksPath`
+resolves against the WORKING-TREE ROOT, not against the `.git` directory. A sibling tool resolved it against the `.git`
 directory and the test covering the case asserted the same wrong location,
 so the two agreed with each other and neither was ever checked against
 git. The test here drives a real commit instead
