@@ -255,6 +255,15 @@ write that directory and neither reads `core.hooksPath`, so a repository that
 has pointed git somewhere else has taken their file out of play, and init
 proceeds normally without mentioning them.
 
+When a hook an earlier init wrote is still there but git runs its pre-commit
+hook from another directory, usually because `core.hooksPath` was set since,
+init (with or without `--hook`) and `conductor run` say so in one line that
+starts `the pre-commit hook conductor init wrote, <path>, is installed but
+inactive` and ends with what to do. Neither changes git config or moves the
+hook. `conductor run` prints it on stderr, after the per-gate lines, and not
+at `--stage ci` or with `--trust-base`; the report and the exit code are the
+same with it as without it. `conductor init --json` carries it in `notes`.
+
 `conductor run` runs every enabled gate and prints one report.
 
 - `--staged` gates the git index against HEAD, which is what the hook does.

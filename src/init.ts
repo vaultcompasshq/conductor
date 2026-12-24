@@ -87,6 +87,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 
+import { oneLine } from './escape.js';
 import type { Product } from './policy.js';
 
 import {
@@ -1236,6 +1237,128 @@ function hookLocationFor(cwd: string, root: string, env: NodeJS.ProcessEnv = pro
   }
   const hookPath = huskyDir === null ? executedHookPath : path.join(huskyDir, 'pre-commit');
   return { hooks, executedHookPath, huskyByShape, huskyDeclaredIn, huskyDir, hookPath };
+}
+
+/** A hook the manifest at `root` says init wrote, still there and still carrying conductor's marker. */
+function recordedHooks(root: string): string[] {
+  return (readManifest(root)?.files ?? [])
+    .filter((file) => file.kind === 'hook' && typeof file.path === 'string')
+    .map((file) => path.resolve(root, file.path))
+    .filter(
+      (hook) =>
+        path.basename(hook) === 'pre-commit' &&
+        manifestPathInsideRepo(root, hook) &&
+        readIfExists(hook)?.includes(MANAGED_HOOK_MARKER) === true
+    );
+}
+
+/** `conductor run` on a line of a hook that is not a comment: merged in by hand, as init's own guidance says to. */
+const RUNS_CONDUCTOR = /^(?!\s*#).*\bconductor run\b/m;
+
+/**
+ * One sentence saying that the hook init wrote is on disk but git runs its
+ * pre-commit hook from somewhere else (issue 203), with what to do, or null.
+ * core.hooksPath set after init, often globally by another tool, does that
+ * and git says nothing. Words only: it never edits git config or a file.
+ *
+ * Null whenever the claim is not certain: no manifest records a hook, git
+ * does not answer, anything throws, or the file git runs is a recorded hook
+ * or itself runs conductor. Compared as real paths of the FILE git named, so
+ * `missing/../dir`, which init resolves to `dir`, is inactive as it is for
+ * git. Under husky 9 git's file is a dispatcher, and the tracked hook it
+ * runs is what is compared.
+ *
+ * On the commit path, so one git call, and none at all when there is no
+ * recorded hook. A linked worktree has no manifest of its own for the hook
+ * every worktree runs, so there the main checkout's is read, for a hook in
+ * the common hooks directory only.
+ *
+ * The fix never tells anybody to point git at a directory in the working
+ * tree unless core.hooksPath already names it: the manifest can come from a
+ * commit, and so can a file in that directory.
+ */
+export function inactiveHookNotice(root: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  try {
+    const own = recordedHooks(root);
+    const linked = lstatSync(path.join(root, '.git')).isFile();
+    if (own.length === 0 && !linked) {
+      return null;
+    }
+    const answer = gitRaw(root, ['rev-parse', '--git-common-dir', '--git-path', 'hooks/pre-commit'], env)?.split('\n');
+    if (answer?.length !== 3) {
+      return null;
+    }
+    const [common, gitFile] = answer as [string, string, string];
+    const commonDir = path.resolve(root, common);
+    const defaultDir = path.join(commonDir, 'hooks');
+    const shared =
+      linked && path.basename(commonDir) === '.git'
+        ? recordedHooks(path.dirname(commonDir)).filter((hook) => samePath(path.dirname(hook), defaultDir))
+        : [];
+    const recorded = [...own, ...shared];
+    const hook = recorded[0];
+    if (hook === undefined || path.basename(gitFile) !== 'pre-commit') {
+      return null;
+    }
+
+    // Not path.join, which would drop `missing/..` as text.
+    const executed = path.isAbsolute(gitFile) ? gitFile : `${root}/${gitFile}`;
+    if (existsSync(executed)) {
+      const real = realpathSync.native(executed);
+      const huskyDir = huskyDirectoryFor(path.dirname(real));
+      const runs = huskyDir === null ? real : path.join(huskyDir, 'pre-commit');
+      const text = readIfExists(runs) ?? '';
+      if (recorded.some((file) => samePath(file, runs)) || text.includes(MANAGED_HOOK_MARKER) || RUNS_CONDUCTOR.test(text)) {
+        return null;
+      }
+    }
+
+    // Inactive. What follows only words it, so it may ask git more.
+    const location = hookLocationFor(root, root, env);
+    const hookDir = path.dirname(hook);
+    const shown = shared.includes(hook) ? hook : path.relative(root, hook).split(path.sep).join('/');
+    const config = (value: string): string =>
+      `Run "git config core.hooksPath ${displayWord(value)}" to make git run it in this repository`;
+    const reinstall = '"conductor init --hook" to write the hook where git looks now.';
+    let where = gitFile.slice(0, -'/pre-commit'.length) || '/';
+    if (location.hooks.configured) {
+      where += ' (core.hooksPath)';
+    }
+    let fix: string;
+    if (samePath(location.hookPath, hook)) {
+      // init would write the same file again, so re-running it fixes nothing.
+      if (location.huskyDir !== null) {
+        fix = "Run your install (husky's prepare script), which makes husky run it.";
+      } else {
+        where += ', a path that does not lead there';
+        fix = `${config(path.dirname(shown))}.`;
+      }
+    } else if (shared.includes(hook)) {
+      fix = `${config(hookDir)}.`;
+    } else if (!samePath(hookDir, defaultDir) || location.huskyDir !== null) {
+      fix = `Run ${reinstall}`;
+    } else {
+      fix = location.hooks.outside ? `${config('.git/hooks')}.` : `${config('.git/hooks')}, or ${reinstall}`;
+    }
+    return oneLine(
+      `the pre-commit hook conductor init wrote, ${shown}, is installed but inactive: git looks for its ` +
+        `pre-commit hook in ${where}, so a commit does not run it. ${fix}`
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** `result` with the notice above among its notes, unless this run's own hook write already answers it. */
+function withInactiveHookNote(result: InitResult): InitResult {
+  // A dry run has not written the hook it plans, and under husky the write's
+  // own line already says when the install still has to run.
+  const plansHook = result.writes.some((write) => write.kind === 'hook');
+  if (plansHook && (result.dryRun || result.hookManager === 'husky')) {
+    return result;
+  }
+  const notice = inactiveHookNotice(result.repoRoot);
+  return notice === null ? result : { ...result, notes: [...(result.notes ?? []), `Note: ${notice}`] };
 }
 
 /**
@@ -2702,8 +2825,11 @@ function writeManifestFile(target: string, body: string): void {
 export function applyInit(plan: InitResult, options: InitOptions): InitResult {
   // A refused hook is the one not-ok plan that still has something to write:
   // the policy file and the manifest (issue 206). It stays not ok throughout.
-  if ((!plan.ok && plan.hookRefused !== true) || plan.dryRun || plan.alreadyInstalled) {
+  if (!plan.ok && plan.hookRefused !== true) {
     return plan;
+  }
+  if (plan.dryRun || plan.alreadyInstalled) {
+    return withInactiveHookNote(plan);
   }
 
   // What a previous init recorded. An upgrade rewrites the hook and nothing
@@ -2822,7 +2948,7 @@ export function applyInit(plan: InitResult, options: InitOptions): InitResult {
   }
 
   void options;
-  return plan;
+  return withInactiveHookNote(plan);
 }
 
 export interface RevertResult {

@@ -3799,7 +3799,8 @@ it is reported as `not-a-git-repository`. In a linked worktree with no
 write there from the worktree, and revert there does not count that hook as
 init's own. Checked against git 2.39.3 by commits that show which file git
 runs. NOT CLOSED: for `missing/../dir`, where `missing` does not exist, git
-runs nothing, and init still writes to `dir`. Pinned by
+runs nothing, and init still writes to `dir`; since issue 203 it says that
+git does not run the hook (below). Pinned by
 tests/init.test.ts ("init --hook writes where git runs the hook, with core.hooksPath %s"),
 tests/init.test.ts ("init --hook in a linked worktree writes where git runs the hook, with core.hooksPath %s"),
 tests/init.test.ts ("init --hook with core.hooksPath ~/dir makes nothing named ~ in the repository, and --revert removes the hook it wrote"),
@@ -3817,6 +3818,49 @@ directory and the test covering the case asserted the same wrong location,
 so the two agreed with each other and neither was ever checked against
 git. The test here drives a real commit instead
 (tests/init.test.ts ("resolves a relative hooksPath against the worktree root, proven by a real commit")).
+
+AN INSTALLED HOOK GIT DOES NOT RUN IS SAID, AND ONLY SAID (issue 203).
+`core.hooksPath` set after init, often globally by another tool, leaves
+init's hook on disk and unrun, and git says nothing.
+`inactiveHookNotice` (src/init.ts#inactiveHookNotice) words it once:
+`conductor run` prints it as the last job log line on stderr
+(src/cli.ts#buildProgram), and init adds it to its notes
+(src/init.ts#withInactiveHookNote). It is about the clone's setup and not
+about a gate, so it is not a finding, a note code or a line of the report:
+the exit code, the verdict token, stdout, the SARIF log and the text report
+are what they were. It never edits git config and never moves a file.
+
+It is said only when it is certain. A manifest must record the hook, and
+the file must be there, named `pre-commit`, inside the repository and
+carrying conductor's marker. The file git names
+(`git rev-parse --git-path hooks/pre-commit`) must not be that hook, by real
+path, and must not run conductor itself (the marker, or `conductor run` on a
+line that is not a comment, which is what init's guidance tells people to
+merge). Under husky 9 the file compared is the tracked hook its dispatcher
+runs. Any error, and no answer from git, is silence. It is not asked at the
+`ci` stage or with `--trust-base`. With no recorded hook git is not asked at
+all, except in a linked worktree, where the hook every worktree runs is
+recorded by the main checkout's manifest and that is read.
+
+The fix it prints points git at `.git/hooks`, or at a directory
+`core.hooksPath` already names. For a hook in any other directory of the
+working tree it says to re-run `conductor init --hook`, never to point git
+there: a commit can carry both a manifest and such a directory.
+
+NOT COVERED: a hook in the right directory without the executable bit, which
+git skips and nothing here reports.
+
+Checked against what real commits run, in tests/hook-inactive.test.ts ("conductor run says so when core.hooksPath is set in the repository after init, and a commit does not run the hook"),
+tests/hook-inactive.test.ts ("conductor run says so when core.hooksPath is set globally after init, and the fix it prints works"),
+tests/hook-inactive.test.ts ("conductor run says so when the core.hooksPath the hook was written under is %s, and re-running init fixes it"),
+tests/hook-inactive.test.ts ("init and conductor run say so for a core.hooksPath git cannot follow, missing/../dir"),
+tests/hook-inactive.test.ts ("conductor run in a linked worktree says so about the main checkout's hook, and only when it is inactive")
+and tests/hook-inactive.test.ts ("but a husky whose generated directory is gone is not working, and the fix is its install").
+Also pinned by
+tests/hook-inactive.test.ts ("conductor init says so on a re-run, with and without --hook, on a dry run and in the JSON notes"),
+tests/hook-inactive.test.ts ("changes no git config and moves no file"),
+tests/hook-inactive.test.ts (describe block "when nothing is said about an inactive hook (issue 203)")
+and tests/hook-inactive.test.ts ("%s: exit code, stdout, files and every other stderr line are byte for byte the same").
 
 ## The husky rule is structural, and content is never a signal
 
