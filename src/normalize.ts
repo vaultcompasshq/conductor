@@ -228,6 +228,38 @@ function reportedCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+/** How many manifests a gate that could not finish says it judged, each only when it is a count. */
+export interface ManifestCounts {
+  found?: number;
+  judged?: number;
+  notJudged?: number;
+}
+
+/**
+ * `run.manifests` of a gate's own report, for display beside partial results
+ * (src/gate-runner.ts#readPartialReport), or null when none of it can be read.
+ * Read leniently, like `online` above: reporting, never judgment. A field that
+ * is not a count is left out. `notJudged` is a count, or an object with one.
+ */
+export function readManifestCounts(raw: unknown): ManifestCounts | null {
+  const run = isRecord(raw) ? raw.run : undefined;
+  const manifests = isRecord(run) ? run.manifests : undefined;
+  if (!isRecord(manifests)) {
+    return null;
+  }
+  const found = reportedCount(manifests.found);
+  const judged = reportedCount(manifests.judged);
+  const notJudged = reportedCount(isRecord(manifests.notJudged) ? manifests.notJudged.count : manifests.notJudged);
+  if (found === null && judged === null && notJudged === null) {
+    return null;
+  }
+  return {
+    ...(found === null ? {} : { found }),
+    ...(judged === null ? {} : { judged }),
+    ...(notJudged === null ? {} : { notJudged }),
+  };
+}
+
 export function normalizeDepGuard(
   raw: unknown,
   version: string | null,

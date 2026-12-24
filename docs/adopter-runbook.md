@@ -367,6 +367,12 @@ then `gate said: "..."` when the gate itself gave a reason. The job log
 carries the same on one line per gate, as `could-not-run (<reason>)` or
 `missing (<reason>)`.
 
+dep-guard can exit 2 and still have printed findings. Its section then lists
+them after a line that starts `partial results, because this gate could
+not finish`. They are real findings and worth reading now, but the list is not
+complete and does not count toward the verdict: fix the reason the gate
+stopped, and the next run gives the full list. They are not in the SARIF log.
+
 | Reason | What happened | What to do |
 | --- | --- | --- |
 | `binary-missing` | The gate is enabled and its binary is not on `PATH`. On a pull request `node_modules/.bin` is not searched. | For gitleaks or osv-scanner, add the install step from step 2, or set `enabled: false` on that gate. |

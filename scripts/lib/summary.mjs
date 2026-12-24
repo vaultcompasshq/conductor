@@ -278,6 +278,8 @@ export function gateRow(line, token) {
     reportedShown: 0,
     reportedEntries: [],
     hidden: 0,
+    // The partial results of a gate that could not finish (readPartial).
+    partial: null,
     threshold: null,
     offline: false,
     osvToml: false,
@@ -433,7 +435,9 @@ const FINDINGS_COUNT = /^(?:findings|would block once the policy is on the base)
 const MORE = /^and ([0-9]+) more blocking$/;
 const TRUST_BASE_REFUSED = /^trust-base: (?:refused|not given on a pull-request job), no rules were read and no gate ran$/;
 const POINTER_PROPOSED = /; (?:0 proposed|([1-9][0-9]{0,6}) proposed, at report lines [0-9]+ to [0-9]+); verdict at report line [0-9]+$/;
-const CHANGES_SENTENCE = /\. (([0-9]{1,7}) control change\(s\) proposed in this pull request\.)(?: |$)/;
+/** Both sentences of src/output-text.ts#proposalCount: every gate's proposals are known, or a gate that could not run is named. */
+const CHANGES_SENTENCE =
+  /\. (([0-9]{1,7}) control change\(s\) proposed (?:in this pull request|(by the gates that ran; [a-z0-9 (),-]+ could not run, so the proposals of (?:that gate|those gates) are not known))\.)(?: |$)/;
 const PLAIN_PASS = 'verdict: exit 0, every enabled gate ran and none blocked.';
 const BLOCKED_VERDICT = /^verdict: exit [01], ([0-9]+) blocking finding\(s\) in ([0-9]+) of ([0-9]+) enforced gate\(s\)\./;
 const COULD_NOT_RUN_VERDICT = /^verdict: exit 2, a gate could not run \(([a-z, -]*)\), so nothing here is a clean result\./;
@@ -504,9 +508,18 @@ const LIFTED_FACTS = new Set(['skipped-by-deadline', 'placeholderSkips']);
  *   named in the row, and the rows add up to the count line.
  * - hidden: the findings the section does not show, by count.
  * - threshold, facts, contract: read for the row.
- * The output of a gate that did not run is its own shape, and only there.
+ * The output of a gate that did not run is its own shape, and only there. So
+ * are the partial results of a gate that could not finish: their lead line,
+ * whole, under the umbrella's own finding, where no line of the gate's output
+ * can be; every line under it is a detail line (readPartial).
  */
 const SECTION_SHAPES = [
+  {
+    shape: 'partial results',
+    test: (line, at) => at.didNotRun && at.findingSeen && PARTIAL_LEAD.test(line),
+    read: 'partial',
+    details: true,
+  },
   { shape: 'not covered', test: (line) => line.startsWith('  not covered: '), read: 'kept' },
   { shape: 'note', test: (line) => !line.startsWith('  note: ') && NOTE_LINE.test(line), read: 'note' },
   { shape: 'contract', test: (line) => line.startsWith('  contract: '), read: 'contract' },
@@ -536,6 +549,13 @@ const SECTION_SHAPES = [
 ];
 const HIDDEN_LINE =
   /^  ([0-9]{1,9}) more finding\(s\) in this gate, not shown here: re-run with --verbose, or read the SARIF report \(--format sarif\)\. They count toward everything on this report\.$/;
+/** The lead line of the partial results (src/output-text.ts#partialReportLines), whole: its count, and its words on blocking. */
+const PARTIAL_LEAD =
+  /^ {4}partial results, because this gate could not finish: ([0-9]{1,9}) finding\(s\) \(([0-9]{1,9} blocking|blocking threshold not known)\) it reported before it stopped\. They are not a complete result, and they change neither the verdict nor the exit code\.$/;
+const PARTIAL_MANIFESTS =
+  /^ {6}manifests, as the gate counted them: ((?:[0-9]{1,16} (?:found|judged|not judged)(?:, |$)){1,3})$/;
+/** A finding's head line in the partial results, by its exact indent: marker, severity, rule, subject. */
+const PARTIAL_FINDING = /^(?: {6}BLOCKING| {8}report| {7}finding) {2}([a-z]{1,20})\*? +([^ ]+)(?: {2}(.+))?$/;
 /** A reported finding line: severity (padded), rule, and the subject when there is one. */
 const REPORTED_PARTS = /^    report  ([a-z]+\*?) +([^ ]+)(?:  (.+))?$/;
 /** A secrets gate's subject, file:line:column, and nothing else. */
@@ -825,12 +845,21 @@ function readSection(block, row, limits) {
     if (shape === undefined) {
       // A detail line: under a shape that has details, deeper than it.
       need(parent !== null && parent.details && indentOf(line) > parent.indent, 'a gate section line of no known shape');
+      if (parent.partial) {
+        readPartial(line, row);
+      }
       continue;
     }
-    parent = { indent: indentOf(line), details: shape.details === true };
+    parent = { indent: indentOf(line), details: shape.details === true, partial: shape.read === 'partial' };
     switch (shape.read) {
       case 'kept':
         break;
+      case 'partial': {
+        need(row.partial === null, 'a gate section line of no known shape');
+        const lead = PARTIAL_LEAD.exec(line);
+        row.partial = { total: Number(lead[1]), blocking: lead[2], manifests: null, entries: [] };
+        break;
+      }
       case 'lifted':
         limits.push({ group: label, text: '- ' + label + ': ' + inert(line, NOTE_MAX) });
         break;
@@ -928,15 +957,23 @@ function readReported(line, row) {
     return;
   }
   const [, , ruleId, subject = ''] = parts;
-  const rule = ruleId.startsWith(row.product + '/') ? ruleId.slice(row.product.length + 1) : ruleId;
-  const entry = { product: row.product, rule, file: null, line: null, subject: null, weight: 1 };
+  const entry = sectionEntry(row.product, ruleId, subject);
   if (row.product === 'osv-scanner') {
     // One line per advisory on one installed package, however many
     // lockfiles carry it: the line counts that many findings.
     const many = OSV_MANY.exec(subject);
     need(many !== null || OSV_ONE.test(subject), 'a reported finding this cannot read');
     entry.weight = many === null ? 1 : Number(many[1]);
-  } else if (LOCATED.has(row.product)) {
+  }
+  row.reportedShown += entry.weight;
+  row.reportedEntries.push(entry);
+}
+
+/** A section's finding line as an entry: the rule without its gate prefix, and a place only when certain. */
+function sectionEntry(product, ruleId, subject) {
+  const rule = ruleId.startsWith(product + '/') ? ruleId.slice(product.length + 1) : ruleId;
+  const entry = { product, rule, file: null, line: null, subject: null, weight: 1 };
+  if (LOCATED.has(product)) {
     // A place only when it is certain: the whole subject is one file:line:col,
     // with no run of two spaces (a rule id with one in it shifts the subject)
     // and no "..." anywhere.
@@ -946,8 +983,45 @@ function readReported(line, row) {
       entry.line = place[2];
     }
   }
-  row.reportedShown += entry.weight;
-  row.reportedEntries.push(entry);
+  return entry;
+}
+
+/**
+ * One line under the lead of the partial results. A finding's head line is
+ * named, up to FINDINGS_PER_GATE; a line of any other shape (a message, a head
+ * line this cannot read) is passed over, since the lead line has the counts.
+ * Nothing here is added to a count the rest of the summary is checked against.
+ */
+function readPartial(line, row) {
+  const manifests = PARTIAL_MANIFESTS.exec(line);
+  if (manifests !== null) {
+    row.partial.manifests = manifests[1];
+    return;
+  }
+  const parts = PARTIAL_FINDING.exec(line);
+  if (parts === null || row.partial.entries.length > FINDINGS_PER_GATE) {
+    return;
+  }
+  const [, severity, ruleId, subject = ''] = parts;
+  const entry = sectionEntry(row.product, ruleId, subject);
+  if (!LOCATED.has(row.product) && subject !== '') {
+    entry.subject = subject;
+  }
+  row.partial.entries.push({ severity, entry });
+}
+
+/** The partial results of a gate that could not finish, for its row. */
+function partialWords({ total, blocking, manifests, entries }) {
+  const shown = entries.slice(0, FINDINGS_PER_GATE).map(({ severity, entry }) => severity + ' ' + entryWords(entry));
+  const named =
+    shown.length === 0
+      ? 'see the full report'
+      : shown.join('; ') + (entries.length > shown.length ? '; and more in the full report' : '');
+  return (
+    'partial results from before it stopped, not counted in the verdict: ' +
+    plural(total, 'finding', 'findings') + ' (' + blocking + '): ' + named +
+    (manifests === null ? '' : '; manifests as the gate counted them: ' + manifests)
+  );
 }
 
 /**
@@ -1173,15 +1247,16 @@ export function commitLine({ commit, mergeOf, shallowMerge } = {}, rules = null)
 
 /**
  * The rules sentence and the control changes, read only through the pointer
- * line the head block names: `{ sentence, changes, words }`, where `words` is
- * the count line's own sentence about the control changes. The pointer's
+ * line the head block names: `{ sentence, changes, words, unknown }`, where
+ * `words` is the count line's own sentence about the control changes and
+ * `unknown` says it names a gate whose proposals are not known. The pointer's
  * count and the count line's have to agree. A gate the report says was not
  * in pull-request mode is named in the sentence.
  */
 function rulesFacts(lines, pointerAt, notInPr) {
   if (pointerAt < 0) {
     need(notInPr.length === 0, 'a gate not in pull-request mode on a run with no pointer line');
-    return { sentence: null, changes: 0, words: null };
+    return { sentence: null, changes: 0, words: null, unknown: false };
   }
   const at = POINTER_COUNT.exec(lines[pointerAt] ?? '');
   need(at !== null, 'a pointer line without a count line number');
@@ -1191,7 +1266,7 @@ function rulesFacts(lines, pointerAt, notInPr) {
   const changes = CHANGES_SENTENCE.exec(count);
   need(changes !== null, 'a count line without its control changes');
   need(Number(changes[2]) === Number(proposed[1] ?? 0), 'the pointer and the count line disagree on the control changes');
-  const facts = { changes: Number(changes[2]), words: changes[1] };
+  const facts = { changes: Number(changes[2]), words: changes[1], unknown: changes[3] !== undefined };
   const except =
     notInPr.length === 0
       ? ''
@@ -1265,6 +1340,9 @@ function foundCell(row, entries) {
     // A row in the line's own words already says it in the Result cell.
     if (![RESULTS.passed, RESULTS.proposalClean, RESULTS.unmapped].includes(row.result)) {
       parts.push(row.state);
+    }
+    if (row.partial !== null) {
+      parts.push(partialWords(row.partial));
     }
     if (row.reported > 0) {
       // Named by the rule, with a place only for the two secrets gates and
@@ -1630,6 +1708,8 @@ function summaryLines(reportText, context) {
     ...runLevel.filter((entry) => !entry.kind.rules).map((entry) => ({ lead: '', line: entry.line })),
     ...body.runLines.map((entry) => (typeof entry === 'string' ? { lead: '', line: entry } : { lead: '', ...entry })),
     ...previewNotRun(lines, body.verdictAt),
+    // With a count above 0 the same words are in the rules block below.
+    ...(rules.unknown && rules.changes === 0 ? [{ lead: '', line: rules.words }] : []),
   ];
   const facts = {
     changes: rules.changes,
