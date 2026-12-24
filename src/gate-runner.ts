@@ -69,7 +69,7 @@ import {
 import { osvLockfileKind, profileFor } from './products.js';
 import { type UncoveredEcosystem, uncoveredEcosystems, unreadManifestsNote } from './unread-manifests.js';
 import type { ProductProfile } from './products.js';
-import { oneLine } from './escape.js';
+import { breakHashMarker, oneLine } from './escape.js';
 import { escapeNonAscii } from './policy-diff.js';
 import {
   atLeastVersion,
@@ -249,12 +249,12 @@ function sanitizeGateSaid(raw: string): string | null {
  * Breaks up the two character sequences a CI log reader treats as a command
  * ("##[" and "::") by putting a space inside them, so gate-printed text stays
  * inert in a job log. Repeated until stable, so runs such as ":::" and "###["
- * are covered too.
+ * are covered too. The "##[" form is broken by breakHashMarker (src/escape.ts).
  */
 export function breakWorkflowMarkers(text: string): string {
   let out = text;
   for (;;) {
-    const next = out.replace(/#(?=#\[)/g, '# ').replace(/:(?=:)/g, ': ');
+    const next = breakHashMarker(out).replace(/:(?=:)/g, ': ');
     if (next === out) {
       return out;
     }

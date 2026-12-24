@@ -5,7 +5,8 @@
 
 import { describe, expect, it } from '@jest/globals';
 
-import { oneLine, summaryField } from '../src/escape.js';
+import { breakHashMarker, oneLine, summaryField } from '../src/escape.js';
+import { breakWorkflowMarkers } from '../src/gate-runner.js';
 
 describe('summaryField', () => {
   it('leaves an ordinary path, package name and sentence as they were', () => {
@@ -96,6 +97,29 @@ describe('summaryField', () => {
     const once = summaryField('a`b<c>\n::d', 400);
     expect(once).toBe("a'b\\u003cc\\u003e\\u000a: :d");
     expect(summaryField(once, 400)).toBe(once);
+  });
+});
+
+// The "##[" form has one definition, breakHashMarker, and the gate runner's
+// breakWorkflowMarkers uses it. No input here holds two colons, which only the
+// latter breaks, so the two give the same text.
+describe('breakHashMarker and breakWorkflowMarkers', () => {
+  it.each([
+    ['', ''],
+    ['#[', '#['],
+    ['# #[', '# #['],
+    ['a##b[', 'a##b['],
+    ['##[', '# #['],
+    ['###[', '## #['],
+    ['####[x', '### #[x'],
+    ['##[##[', '# #[# #['],
+    ['##[group]x', '# #[group]x'],
+    ['##[error]x', '# #[error]x'],
+    ['##[ErRoR]X', '# #[ErRoR]X'],
+    ['a ##[x] b ###[y]', 'a # #[x] b ## #[y]'],
+  ])('both write %j as %j', (input, expected) => {
+    expect(breakHashMarker(input)).toBe(expected);
+    expect(breakWorkflowMarkers(input)).toBe(expected);
   });
 });
 
