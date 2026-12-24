@@ -17,6 +17,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 ### Changed
 
 - The Action's default `vault-guard-version` moves to 1.15.5 (from 1.15.4), with the vault-guard tag constant of the backward-pin rule. vault-guard 1.15.5 changes the pre-commit script that vault-guard itself writes for Windows cmd (ASCII text with CRLF line ends, and only exit status 0 passes); no scanner, rule, note code or JSON change was found between the published 1.15.4 and 1.15.5 packages, so the secrets gate under the Action reports what it did before, under the new version number, and no baseline needs regenerating. A pull request that pins `vault-guard-version` to 1.15.4 or lower is refused by the backward-pin rule on a pull-request run; remove the input or raise it to the default. The hook `conductor init --hook` writes is unchanged.
+- CI and tests only, no behaviour change (issue 274): a new CI job, `hook-darwin-group`, runs tests/init.test.ts on a hosted macOS runner, so Darwin's admission of a directory group-writable by wheel or admin, and the hook's `find` checks under BSD find, now run on a hosted job. The job sets `CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE=1`, under which that admission case fails, naming what is missing, instead of being skipped. Without the variable it runs or is skipped as before.
 
 ### Fixed
 
