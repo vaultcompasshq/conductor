@@ -2257,6 +2257,19 @@ describe('pull-request mode through the CLI', () => {
       expect(result.status).toBe(0);
     });
 
+    it('the preview block says its vault-guard was not handed the trust base, and nothing else in the run says so', () => {
+      const { repo, bin } = attackRepo({ basePolicy: SECRETS_OFF_BASE, headPolicy: SECRETS_OFF_BASE.replace('    enabled: false\n', '') });
+      const run = (...more: string[]) => runCli(repo, ['run', '--trust-base', 'base', '--verbose', ...more], bin);
+      const { stdout } = run('--preview');
+      const [primary, block] = stdout.split('\nPreview under the proposed rules (does not affect the verdict)\n');
+      expect(primary).not.toContain('trust base: withheld');
+      expect(block).toMatch(
+        /\n\nsecrets {2}vault-guard [^\n]*\n {2}trust base: withheld in the preview, the gate reads its head control files\n/
+      );
+      expect(block.split('trust base: withheld')).toHaveLength(2);
+      expect(run().stdout).not.toContain('trust base: withheld');
+    });
+
     it('a role the head switches off stays off in the preview whatever --gate names', () => {
       // The base runs secrets; the head sets enabled: false on it. --gate
       // secrets runs it in the primary run, and must not switch it back on
