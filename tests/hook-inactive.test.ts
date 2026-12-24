@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -113,16 +114,35 @@ function runSays(cwd: string, args: string[] = [], env: Record<string, string> =
   return notices(run.stderr);
 }
 
-/** Whether a real commit runs the file at `hook`. Replaces it with a marker, so call this last. */
-function commitRuns(hook: string, cwd: string, env: Record<string, string> = {}): boolean {
-  const marker = path.join(tempDir(), 'ran');
-  executable(hook, `#!/bin/sh\necho ran > '${marker}'\n`);
-  execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'probe'], {
-    cwd,
-    env: { ...childEnv(process.env.PATH ?? ''), ...env },
-    stdio: 'ignore',
+/**
+ * Which of the files at `hooks` one real commit runs. Replaces each with a
+ * marker, so call this last, and name every hook git could run: one init
+ * wrote and left in place is conductor's real hook, which blocks the commit
+ * on a machine with no conductor on PATH. The commit's PATH has none, so
+ * that is the same everywhere.
+ */
+function hooksRun(hooks: string[], cwd: string, env: Record<string, string> = {}): string[] {
+  const markers = hooks.map((hook) => {
+    const marker = path.join(tempDir(), 'ran');
+    executable(hook, `#!/bin/sh\necho ran > '${marker}'\n`);
+    return { hook, marker };
   });
-  return existsSync(marker);
+  const bin = tempDir();
+  executable(path.join(bin, 'git'), `#!/bin/sh\nexec ${GIT} "$@"\n`);
+  const commit = spawnSync(GIT, ['commit', '--quiet', '--allow-empty', '-m', 'probe'], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...childEnv([bin, '/bin', '/usr/bin'].join(path.delimiter)), ...env },
+  });
+  if (commit.status !== 0) {
+    throw new Error(`the probe commit exited ${commit.status}:\n${commit.stdout}${commit.stderr}`);
+  }
+  return markers.filter(({ marker }) => existsSync(marker)).map(({ hook }) => hook);
+}
+
+/** Whether a real commit runs the file at `hook`. */
+function commitRuns(hook: string, cwd: string, env: Record<string, string> = {}): boolean {
+  return hooksRun([hook], cwd, env).length === 1;
 }
 
 const says = (hook: string, where: string, fix: string): string =>
@@ -186,8 +206,12 @@ describe('the hook init wrote is installed but git runs another directory (issue
     expect(again.status).toBe(0);
     expect(notices(again.stdout)).toEqual([]);
     expect(runSays(repo)).toEqual([]);
-    expect(commitRuns(path.join(repo, 'hooks-a', 'pre-commit'), repo)).toBe(false);
-    expect(commitRuns(path.join(repo, value ?? '.git/hooks', 'pre-commit'), repo)).toBe(true);
+    // init wrote the hook in the new directory, and of the two git runs that one alone.
+    const former = path.join(repo, 'hooks-a', 'pre-commit');
+    const current = path.join(repo, value ?? '.git/hooks', 'pre-commit');
+    expect(readFileSync(current, 'utf8')).toContain('guardrails-managed-hook: v1');
+    expect(statSync(current).mode & 0o111).toBe(0o111);
+    expect(hooksRun([former, current], repo)).toEqual([current]);
   });
 
   it('init and conductor run say so for a core.hooksPath git cannot follow, missing/../dir', () => {
