@@ -6556,6 +6556,28 @@ report's facts line drops them (output-text.ts's `gateSection`, scalars
 only, so a structured value does not render as `[object Object]`), because
 `properties.details` is a JSON bag with no such constraint.
 
+A SUPPRESSION COUNT IN THE LOG IS ONE THE GATE REPORTED, UNDER THE MECHANISM
+THE GATE NAMED, AND A COUNT NOBODY REPORTED IS `null`, NEVER 0 (issue 142).
+Each of the five normalizers in src/normalize.ts puts `suppressions` last in
+its `run.details`, so it reaches the gate's run by the rule just above and
+needs nothing in the renderer. It is an object, or `null` for a gate that
+reports no such count (gitleaks, intent-guard), so the text report's facts
+line, which prints scalars only, and the summary that reads that line do not
+change. `reportedCount` (src/normalize.ts#reportedCount) turns anything but a
+whole number of zero or more into `null`. One 0 is read from an absence:
+vault-guard omits its baseline count at zero, and it is read as 0 only beside
+an inline count, which vault-guard writes on every run from 1.5.0. An outcome
+that could not run carries `EMPTY_RUN` (src/gate-runner.ts#EMPTY_RUN), whose
+bag is empty, so it has no counts at all. No suppressed finding is ever
+written as a result. The keys and their units are in the SARIF section of
+docs/design-notes.md. Pinned by tests/output-sarif.test.ts ("carries the counts dep-guard, vault-guard and osv-scanner report, each under its own mechanism"),
+tests/output-sarif.test.ts ("says null, never 0, for a gate that reports no suppression count at all"),
+tests/output-sarif.test.ts ("says null, never 0, for a single count the gate did not report"),
+tests/output-sarif.test.ts ("reads an omitted vault-guard baseline count as 0 only beside an inline count"),
+tests/output-sarif.test.ts ("gives the numbers the text report prints for the same result"),
+tests/output-sarif.test.ts ("changes nothing else in the log: without the new key it is byte for byte the same")
+and, through a real run, tests/cli.test.ts ("carries each completed gate's suppression counts in the log, and none for one that could not run").
+
 Only the ROOT `osv-scanner.toml` is read from the base and passed with
 `--config`, which overrides any nested one for the run (measured on 2.6.0:
 a nested file ignoring lodash passes without `--config` and blocks with

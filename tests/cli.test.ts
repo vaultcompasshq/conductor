@@ -1230,6 +1230,54 @@ describe('conductor run --text-report (issue #85)', () => {
     expect(calls).toHaveLength(3);
   });
 
+  // Issue 142: read off a real run, so the exit code that decides whether a
+  // gate completed is what decides whether its counts are carried.
+  it("carries each completed gate's suppression counts in the log, and none for one that could not run", () => {
+    const repo = stageOneFile(repoWithPolicy());
+    const bin = tempDir();
+    const vault = JSON.parse(CLEAN_VAULT_GUARD) as { run?: Record<string, unknown> };
+    stubGate(bin, 'vault-guard', {
+      stdout: JSON.stringify({
+        ...vault,
+        run: { ...vault.run, baseline_suppressed: 2, inline_suppressed: 3, config_ignored_files: 1 },
+      }),
+      exit: 0,
+    });
+    // A verdict-shaped body on exit 2: the counts in it describe a run
+    // dep-guard itself says it could not complete.
+    stubGate(bin, 'dep-guard', {
+      stdout: JSON.stringify({ ...(JSON.parse(CLEAN_DEP_GUARD) as object), suppressed: 9, ignored: 9 }),
+      exit: 2,
+    });
+    stubGate(bin, 'intent-guard', { stdout: CLEAN_INTENT_GUARD, exit: 0 });
+    const out = tempDir();
+    const sarif = path.join(out, 'conductor.sarif');
+    const text = path.join(out, 'report.txt');
+
+    const result = runCli(
+      repo,
+      ['run', '--staged', '--format', 'sarif', '--output', sarif, '--text-report', text, '--verbose'],
+      bin
+    );
+
+    expect(result.status).toBe(2);
+    const runs = (
+      JSON.parse(readFileSync(sarif, 'utf8')) as {
+        runs: Array<{
+          tool: { driver: { name: string } };
+          properties?: { details?: Record<string, unknown> };
+        }>;
+      }
+    ).runs;
+    const details = (name: string) =>
+      runs.find((run) => run.tool.driver.name === name)?.properties?.details;
+    expect(details('vault-guard')?.suppressions).toEqual({ baseline: 2, inline: 3, ignoredFiles: 1 });
+    expect(details('intent-guard')).toHaveProperty('suppressions', null);
+    expect(runs.map((run) => run.tool.driver.name)).toContain('dep-guard');
+    expect(details('dep-guard')).toBeUndefined();
+    expect(readFileSync(text, 'utf8')).toMatch(/suppressed 2 {3}ignored not reported/);
+  });
+
   it('writes what --format text would have rendered for the same result', () => {
     const { repo, bin } = (() => {
       const dir = repoWithPolicy(INTENT_ONLY);

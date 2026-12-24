@@ -214,6 +214,20 @@ function readOnlineInfo(value: unknown): DepGuardOnlineInfo | null {
   return info;
 }
 
+/**
+ * One suppression count as a gate reported it, or null for "not reported".
+ *
+ * Every normalizer puts its gate's counts in `run.details.suppressions`,
+ * keyed by the mechanism that did the suppressing, and `null` in place of the
+ * object for a gate that reports no such count (issue 142). An object rather
+ * than loose scalars, so the text report's facts line, which prints scalars
+ * only, does not change. Never 0 for a count nobody stated: a consumer
+ * comparing two runs reads 0 as "nothing is silenced".
+ */
+function reportedCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 export function normalizeDepGuard(
   raw: unknown,
   version: string | null,
@@ -270,6 +284,15 @@ export function normalizeDepGuard(
     diagnostics
   );
 
+  // dep-guard's own three (its output-sarif.ts): findings its baseline removed,
+  // findings its ignorePaths removed, and package names an allow entry cleared.
+  // The third is a count of packages, not of findings, hence its key.
+  const suppressions = {
+    baseline: reportedCount(root.suppressed),
+    ignorePaths: reportedCount(root.ignored),
+    allowedPackages: reportedCount(root.allowed),
+  };
+
   return {
     findings,
     // Third gate, same key, same two fields read. dep-guard carries three
@@ -310,6 +333,7 @@ export function normalizeDepGuard(
         ...(onlineInfo?.lookupsSkippedByDeadline === undefined
           ? {}
           : { 'skipped-by-deadline': onlineInfo.lookupsSkippedByDeadline }),
+        suppressions,
       },
     },
     diagnostics,
@@ -423,6 +447,21 @@ export function normalizeVaultGuard(raw: unknown, version: string | null): Norma
     diagnostics
   );
 
+  // vault-guard omits baseline_suppressed when it is zero, and from 1.5.0
+  // writes inline_suppressed on every run. So an absent baseline count is a
+  // zero it stated only when the inline count is there; without that, nothing
+  // was said. ignoredFiles counts FILES its config's ignore list dropped, not
+  // findings, which is why the text report still says "ignored not reported".
+  const inline = reportedCount(run.inline_suppressed);
+  const suppressions = {
+    baseline:
+      run.baseline_suppressed === undefined && inline !== null
+        ? 0
+        : reportedCount(run.baseline_suppressed),
+    inline,
+    ignoredFiles: reportedCount(run.config_ignored_files),
+  };
+
   return {
     findings,
     // vault-guard 1.7.0 puts its pull-request summary at the TOP LEVEL, the
@@ -436,8 +475,8 @@ export function normalizeVaultGuard(raw: unknown, version: string | null): Norma
     run: {
       failOn: threshold,
       suppressed: typeof run.baseline_suppressed === 'number' ? run.baseline_suppressed : 0,
-      // This normalizer reads no ignore count out of vault-guard's run object
-      // (which does carry config_ignored_files; it is not mapped here), so 0
+      // vault-guard reports no count of ignored FINDINGS (config_ignored_files
+      // counts files, and is carried in `suppressions` below), so 0
       // is a placeholder and not a claim that nothing was ignored. What makes
       // the report say "ignored not reported" is not this number: it is
       // `ignoredReported: false` in `details` below, which output-text.ts and
@@ -472,6 +511,7 @@ export function normalizeVaultGuard(raw: unknown, version: string | null): Norma
             ? run.placeholder_skips
             : null,
         ignoredReported: false,
+        suppressions,
       },
     },
     diagnostics,
@@ -863,6 +903,8 @@ export function normalizeIntentGuard(raw: unknown, version: string | null): Norm
         // Present only when the gate said it checked nothing. The report
         // surfaces read it through intentCheckedNothing in output-text.ts.
         ...(skipReason === null ? {} : { skipReason }),
+        // intent-guard reports no suppression count.
+        suppressions: null,
       },
     },
     diagnostics: [],
@@ -1076,7 +1118,9 @@ export function normalizeGitleaks(
       // Both counts, labelled: the raw number of records in gitleaks' report,
       // and the distinct places left after the merge collapse above. One
       // unlabelled `entries` read as the finding count when it was not.
-      details: { 'entries-raw': entries.length, 'entries-distinct': findings.length },
+      // gitleaks honours inline allow comments, an ignore file and a baseline,
+      // and its report counts none of them.
+      details: { 'entries-raw': entries.length, 'entries-distinct': findings.length, suppressions: null },
     },
     diagnostics: [],
   };
@@ -1376,7 +1420,10 @@ export function normalizeOsvScanner(
       }
     }
   }
-  const suppressions = osvSuppressions(stderr);
+  const filtered = osvSuppressions(stderr);
+  // null when osv-scanner printed no count: it prints none at zero, and a
+  // lowered verbosity hides the line, and the two cannot be told apart here.
+  const suppressions = { 'osv-scanner.toml': filtered?.count ?? null };
   return {
     findings,
     run: {
@@ -1386,7 +1433,7 @@ export function normalizeOsvScanner(
       // osv-scanner's own count of what osv-scanner.toml filtered, from its
       // stderr (osvSuppressions): one per advisory per lockfile. 0 when it
       // printed no count, which was the only value this ever had before.
-      suppressed: suppressions?.count ?? 0,
+      suppressed: filtered?.count ?? 0,
       ignored: 0,
       diagnostics: [],
       details: {
@@ -1403,13 +1450,14 @@ export function normalizeOsvScanner(
         'sources-with-findings': new Set(
           findings.map((finding) => (finding.subject.kind === 'package' ? finding.subject.manifest : ''))
         ).size,
-        ...(suppressions === null || suppressions.ids.length === 0
+        ...(filtered === null || filtered.ids.length === 0
           ? {}
           : {
               'suppressed-by-osv-scanner.toml':
-                `${suppressions.ids.map((entry) => `${entry.id} (${entry.reason})`).join(', ')}; ` +
+                `${filtered.ids.map((entry) => `${entry.id} (${entry.reason})`).join(', ')}; ` +
                 'counted by osv-scanner once per advisory per lockfile; expiry not reported by osv-scanner',
             }),
+        suppressions,
       },
     },
     diagnostics: [],
