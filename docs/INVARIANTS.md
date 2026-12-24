@@ -7171,7 +7171,7 @@ written only after the --text-report is rendered. A gate section is such a
 list: a gate that could not run prints its stderr into it one line per
 line, and --verbose (which the Action always passes) prints every finding.
 renderText appends each gate section, and the pull-request-mode block (one
-line per proposal), with src/output-text.ts#appendAll, a loop. The step
+line per proposal), with src/append-all.ts#appendAll, a loop. The step
 summary appends its run-level lines one push at a time
 (scripts/lib/summary.mjs#summaryLines); that list is short today, since the
 summary counts proposals rather than listing them, so this is defence only. The spreads left in those files
@@ -7182,8 +7182,25 @@ tests/large-gate-section.test.ts ("text, --text-report beside SARIF: a 200,000-l
 tests/large-gate-section.test.ts ("SARIF, --verbose: a 200,000-line stderr gives one gate-failed result and exit 2")
 tests/large-gate-section.test.ts ("SARIF: 200,000 findings in one section give 200,000 results")
 and tests/large-gate-section.test.ts ("text: 200,000 proposals in pull-request mode are all printed"); the first three
-fail on the gate-section spread and the last on the pull-request-mode block's. NOT claimed: that the run's own pipeline (gate-runner,
-run, init) has no spread of a long list; those were not changed here.
+fail on the gate-section spread and the last on the pull-request-mode block's.
+
+The same rule holds in the pipeline. In src/gate-runner.ts#spawnAndRead the
+lists with one entry per file are appended with src/append-all.ts#appendAll:
+the nested osv-scanner.toml proposals, the requirements files the pin check
+names, the base lockfiles no longer tracked, and the base comparison's notes.
+A spread there did not lose the report: src/gate-runner.ts#runGate catches
+the throw, so the gate read as could-not-run (`unparseable-output`, detail
+"Maximum call stack size exceeded") on input it had no other trouble with.
+The base comparison's lines in the text report, the non-advisory verdicts in
+src/normalize.ts#normalizeOsvScanner and the longest shared token in
+src/intent-spec.ts#selectByBranch are loops too; no real run is known to
+make those three long enough, so no test drives them. Pinned by
+tests/large-pipeline-spreads.test.ts ("reports 150,000 requirements files the pin check left out"),
+tests/large-pipeline-spreads.test.ts ("notes 150,000 base lockfiles the pull request no longer tracks")
+and tests/large-pipeline-spreads.test.ts ("carries 150,000 proposals about nested osv-scanner.toml files").
+The call spreads left under src/ are of lists bounded by the number of gate
+roles, a fixed number of lines or files, the depth of the base config's
+[extend] chain, or the length a path can have on disk.
 
 INIT ENABLES AN EXTERNAL GATE ONLY WHEN ITS BINARY IS FOUND, AND SAYS CI MUST
 INSTALL IT (phase 3, item 3.4). `renderPolicy` writes `enabled: true` for a
