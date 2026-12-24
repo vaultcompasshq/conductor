@@ -486,6 +486,42 @@ describe('the hook init wrote is installed but git runs another directory (issue
     expect(skipped[0]).toMatch(/^[ -~]+ a commit does not run it\. Make that file executable to make git run it\.$/);
   });
 
+  it('breaks the workflow marker form in a path a commit chose, so a job log reads it as text', () => {
+    const repo = gitRepo();
+    bringHook(repo, 'a##[group]b/pre-commit');
+    git(repo, 'config', 'core.hooksPath', 'c###[d');
+
+    expect(runSays(repo)).toEqual([
+      says("'a# #[group]b/pre-commit'", "'c## #[d' (core.hooksPath)", `Run ${REINSTALL}`),
+    ]);
+  });
+
+  it('prints no command holding a path with the workflow marker form in it', () => {
+    const main = path.join(tempDir(), 'm##[in');
+    mkdirSync(main);
+    installed(undefined, main);
+    const linked = path.join(tempDir(), 'linked');
+    git(main, 'worktree', 'add', '--quiet', '-b', 'linked', linked);
+    git(main, 'config', 'core.hooksPath', 'elsewhere');
+
+    const said = runSays(linked);
+
+    expect(said).toHaveLength(1);
+    expect(said[0]).not.toContain('##[');
+    expect(said[0]).toContain('m# #[in');
+    expect(said[0]).toMatch(
+      / Set core\.hooksPath for this repository to the directory that hook is in \(its name is not printed as a command here\) to make git run it\.$/
+    );
+    expect(commandsIn(said[0])).toEqual([]);
+
+    git(main, 'config', '--unset', 'core.hooksPath');
+    chmodSync(path.join(main, '.git', 'hooks', 'pre-commit'), 0o644);
+    const skipped = runSays(linked);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).not.toContain('##[');
+    expect(skipped[0]).toMatch(/ a commit does not run it\. Make that file executable to make git run it\.$/);
+  });
+
   it("conductor run in a linked worktree says so about the main checkout's hook, and only when it is inactive", () => {
     const main = installed();
     const linked = path.join(tempDir(), 'linked');

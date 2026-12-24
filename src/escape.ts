@@ -46,6 +46,14 @@ export function oneLine(text: string): string {
 }
 
 /**
+ * "##[" with a space put inside it, so a job log reader sees no command. One
+ * pass is enough: no "##[" is left, however long the run of "#".
+ */
+export function breakHashMarker(text: string): string {
+  return text.replace(/#(?=#\[)/g, '# ');
+}
+
+/**
  * ONE FIELD OF A NAMED-FINDING LINE, made safe for the three places such a
  * line is printed: the job log, the step summary and the pull request
  * comment (issue 144). A finding's rule, path, package name and message are
@@ -77,11 +85,11 @@ export function oneLine(text: string): string {
  * line holding a backtick or anything unprintable.
  */
 export function summaryField(raw: string, max: number): string {
-  const flat = escapeNonAscii(raw)
+  const escaped = escapeNonAscii(raw)
     .replace(/`/g, "'")
     .replace(/[<>&]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
-    .replace(/:(?=:)/g, ': ')
-    .replace(/#(?=#\[)/g, '# ')
+    .replace(/:(?=:)/g, ': ');
+  const flat = breakHashMarker(escaped)
     .replace(/ {2,}/g, ' ')
     .trim();
   return flat.length > max ? `${flat.slice(0, Math.max(0, max - 3))}...` : flat;
