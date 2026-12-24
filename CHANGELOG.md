@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Added
+
+- The SARIF log carries each gate's own suppression counts (issue 142), so a consumer that tracks findings over time can tell that something was newly silenced when a finding disappears, rather than reading it as fixed. They are in the gate's run at `runs[].properties.details.suppressions`, keyed by mechanism: `baseline`, `ignorePaths` and `allowedPackages` for dep-guard; `baseline`, `inline` (inline ignore comments) and `ignoredFiles` for vault-guard; `osv-scanner.toml` for osv-scanner. `allowedPackages` counts package names and `ignoredFiles` counts files; the others count findings. A count the gate did not report is `null`, never 0, and for gitleaks and intent-guard, which report none, `suppressions` itself is `null`. osv-scanner prints a count only when it filtered something, so its count is `null` on a run that filtered nothing. A gate that ran and did not complete carries no `suppressions` key. Nothing else in the log changes, and neither do the text report, any finding, the verdict token or the exit code. The keys are described under SARIF in docs/design-notes.md.
+
 ### Changed
 
 - The Action's default `vault-guard-version` moves to 1.15.5 (from 1.15.4), with the vault-guard tag constant of the backward-pin rule. vault-guard 1.15.5 changes the pre-commit script that vault-guard itself writes for Windows cmd (ASCII text with CRLF line ends, and only exit status 0 passes); no scanner, rule, note code or JSON change was found between the published 1.15.4 and 1.15.5 packages, so the secrets gate under the Action reports what it did before, under the new version number, and no baseline needs regenerating. A pull request that pins `vault-guard-version` to 1.15.4 or lower is refused by the backward-pin rule on a pull-request run; remove the input or raise it to the default. The hook `conductor init --hook` writes is unchanged.
