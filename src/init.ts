@@ -3292,9 +3292,22 @@ export function revertInit(options: InitOptions): RevertResult {
   // working tree pass as a working-tree file, and rmSync then removed the
   // LINK. So a non-hook entry is judged by both spellings: it is refused if
   // either is an own-hook path or inside a guarded directory.
+  //
+  // The deny set is every hook location, kept apart from ownHooks: that list
+  // drops the main checkout's hook, which init does not own, but an entry
+  // there is still refused.
+  const protectedHooks = new Set<string>();
+  for (const hookPath of [location.hookPath, location.executedHookPath]) {
+    for (const form of [resolveThroughLinks(hookPath), realFileOrResolved(hookPath), located(hookPath)]) {
+      if (form !== null) protectedHooks.add(form);
+    }
+  }
+  if (mainCheckoutHook !== null) protectedHooks.add(mainCheckoutHook);
   const atOwnHook = (candidate: string): boolean => {
-    const at = located(candidate);
-    return ownHookFor(candidate) !== null || (at !== null && ownHooks.some((own) => own.at === at));
+    const resolved = path.resolve(root, candidate);
+    return [resolveThroughLinks(resolved), realFileOrResolved(resolved), located(candidate)].some(
+      (form) => form !== null && protectedHooks.has(form)
+    );
   };
   // Why a refused hook entry cannot be the hook init wrote under a hooks
   // directory that has changed since, or null when it could be. Only then is

@@ -1634,7 +1634,8 @@ describe('the hooks directory is the one git uses (issue 237)', () => {
     ['a trailing space, from a subdirectory', 'hooks ', 'hooks ', 'sub'],
     ['a leading space', ' hooks', ' hooks', '.'],
     ['a single space', ' ', ' ', '.'],
-    ['a trailing newline', 'hooks\n', 'hooks\n', '.'],  ];
+    ['a trailing newline', 'hooks\n', 'hooks\n', '.'],
+  ];
 
   it.each(FORMS)('init --hook writes where git runs the hook, with core.hooksPath %s', (_form, value, expected, from) => {
     const root = layout(gitRepo());
@@ -1850,6 +1851,50 @@ describe('the hooks directory is the one git uses (issue 237)', () => {
       expect(result.actions).toEqual([]);
       expect(result.ok).toBe(false);
       expect(readFileSync(hookPath, 'utf8')).toBe(hook);
+    }
+  );
+
+  // A non-hook entry is refused at every hook location, the main checkout's
+  // hook included, however the entry reaches it.
+  it.each([
+    ['.husky/pre-commit', 'manifest-entry-at-hook-path'],
+    ['../main/.git/hooks/pre-commit', 'manifest-path-outside-repository'],
+  ])(
+    "--revert from a linked worktree refuses a policy entry %s at the main checkout's hook",
+    (entry, reason) => {
+      const parent = realpathSync(tempDir());
+      const main = path.join(parent, 'main');
+      const linked = path.join(parent, 'linked');
+      renameSync(gitRepo(), main);
+      execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'linked', linked], { cwd: main });
+      writeFileSync(path.join(linked, 'package.json'), JSON.stringify({ devDependencies: { husky: '^9.0.0' } }));
+      const husky = path.join(linked, '.husky', 'pre-commit');
+      mkdirSync(path.dirname(husky));
+      const live = '#!/bin/sh\necho live\n';
+      writeFileSync(husky, live);
+      chmodSync(husky, 0o755);
+      execFileSync('git', ['add', 'package.json', '.husky'], { cwd: linked });
+      execFileSync('git', ['commit', '--quiet', '-m', 'declare husky'], { cwd: linked });
+      const mainHook = path.join(main, '.git', 'hooks', 'pre-commit');
+      mkdirSync(path.dirname(mainHook), { recursive: true });
+      symlinkSync(husky, mainHook);
+      mkdirSync(path.join(linked, '.guardrails'));
+      writeFileSync(
+        path.join(linked, MANIFEST_RELATIVE_PATH),
+        JSON.stringify({
+          version: 1,
+          files: [{ path: entry, sha256: createHash('sha256').update(live).digest('hex'), kind: 'policy' }],
+          adopted: null,
+        })
+      );
+
+      const result = revertInit({ cwd: linked, pathValue: '', force: true });
+
+      expect(result.actions).toEqual([]);
+      expect(result.ok).toBe(false);
+      expect(result.conflicts.map((conflict) => conflict.reason)).toEqual([reason]);
+      expect(readFileSync(husky, 'utf8')).toBe(live);
+      expect(lstatSync(mainHook).isSymbolicLink()).toBe(true);
     }
   );
 

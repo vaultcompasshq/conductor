@@ -3798,7 +3798,9 @@ it is reported as `not-a-git-repository`. In a linked worktree with no
 `core.hooksPath` the directory is the main checkout's; init refuses to
 write there from the worktree, and revert there does not count that hook as
 init's own; the main checkout's hook is matched by real path
-(src/init.ts#realFileOrResolved). A hooks directory that holds the whole
+(src/init.ts#realFileOrResolved). Revert refuses an entry that is not a
+hook at any hook location, including the main checkout's hook, whatever the
+matching. A hooks directory that holds the whole
 repository (`/` for an empty value, `~` with HOME at or above the root) is
 not guarded by revert, as the root itself is not for `.`: guarding it
 refused every entry, the policy file included. Checked against git 2.39.3 by commits that show which file git
@@ -3815,7 +3817,8 @@ tests/init.test.ts ("writes nothing when git does not say where its hooks direct
 tests/init.test.ts ("--revert refuses a forged manifest naming %s, and the file in git's real hooks directory survives")
 tests/init.test.ts ("--revert from a linked worktree with no core.hooksPath never counts the main checkout's live hook as its own"),
 tests/init.test.ts ("--revert from a linked worktree never counts the main checkout's live hook as its own when the manifest names %s")
-and tests/init.test.ts ("init then init --revert removes what init wrote, with core.hooksPath %s").
+tests/init.test.ts ("init then init --revert removes what init wrote, with core.hooksPath %s")
+and tests/init.test.ts ("--revert from a linked worktree refuses a policy entry %s at the main checkout's hook").
 
 One rule of git's to know when reading that code: a RELATIVE `core.hooksPath`
 resolves against the WORKING-TREE ROOT, not against the `.git` directory. A sibling tool resolved it against the `.git`
