@@ -3281,8 +3281,13 @@ function spawnAndRead(ctx: SpawnContext): GateOutcome {
   }
 
   // The profile says which exits are verdicts. For the npm gates that is 0
-  // and 1, exactly as before profiles existed: dep-guard's 2 means "could not
-  // run the checks at all" and it prints no JSON. gitleaks is handed
+  // and 1, exactly as before profiles existed. A 2 is could-not-run whatever
+  // is on stdout: usually nothing, but dep-guard can exit 2 AND print its full
+  // report (0.23.1 does when its deny list cannot read a lockfile). That
+  // report is never read as a verdict, even one that claims a clean scan: its
+  // findings are dropped, and no unparseable-output finding or blocking-count
+  // diagnostic is raised from it. Only a stated reason in it is quoted
+  // (gateStatedReason). gitleaks is handed
   // --exit-code 3, so its 1 is left meaning an error. A child killed by
   // something other than the umbrella lands here too (a timeout returned
   // above), and none of those are a clean result.

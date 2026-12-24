@@ -501,6 +501,26 @@ that exits 1 with stdout that will not parse as JSON is could-not-run
 (the `normalizeUnparseableGate` return in `spawnAndRead`, src/gate-runner.ts). Reporting the second as a policy violation
 would tell a user their code is at fault when their config is.
 
+A gate that exits 2 AND prints a report on stdout is could-not-run like any
+other exit 2, whatever the report says, one that claims status ok and no
+findings included. dep-guard 0.23.1 does this when its deny list cannot read
+a lockfile. The exit code is judged before the verdict parse is reached
+(src/gate-runner.ts#spawnAndRead), so the run raises `conductor/gate-failed`
+and never `conductor/gate-output-unparseable`,
+`conductor/blocking-count-mismatch` or `conductor/blocking-threshold-unknown`
+from that report. Its findings are dropped: they are in neither the text
+report nor the SARIF log, and nothing counts them. Its control-change
+proposals are reported as not known. The one thing quoted from it is a stated
+reason (next paragraph). Pinned through the CLI for the dependencies gate,
+enforced and not, with and without `--trust-base`, by
+tests/gate-exit-2-with-report.test.ts ("is gate-failed and could-not-run, never a verdict: %s"),
+tests/gate-exit-2-with-report.test.ts ("drops the findings in that report today: not in the text report, not in the SARIF log, not counted"),
+tests/gate-exit-2-with-report.test.ts ("quotes the could-not-run field of that report as the reason, and nothing else from it"),
+tests/gate-exit-2-with-report.test.ts ("says the proposals of that gate are not known on a pull request, rather than counting the report") and
+tests/gate-exit-2-with-report.test.ts ("stays exit 2 under --advisory for a report that says everything is fine").
+Reading such a report as a completed run turned 32 of that file's 33 tests
+red; the one left is the exit 1 control.
+
 What the gate itself said rides along on the could-not-run result as
 `couldNotRun.gateSaid`. A gate that wrote JSON is quoted from its `couldNotRun`
 field when that field is present (a string, or an object's message and code).
