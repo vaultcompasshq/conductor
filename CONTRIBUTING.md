@@ -54,6 +54,12 @@ changes only what the test run reads; your own global configuration is
 left as it is. Do not reach for `--no-verify` on your own commits instead:
 a hook failure is a finding.
 
+One hook test, Darwin's admission of a directory group-writable by wheel or
+admin, is skipped by name where the account is in neither group. CI's
+`hook-darwin-group` job runs `tests/init.test.ts` on macOS with
+`CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE=1`, which makes that case fail instead,
+also on a platform that is not macOS.
+
 Fixtures under `tests/fixtures` are the literal stdout of a real gate
 binary, captured once and committed unchanged, with the gate version in the
 file name. Do not hand-write one. A hand-written fixture only proves the

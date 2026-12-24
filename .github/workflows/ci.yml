@@ -82,6 +82,41 @@ jobs:
     - name: Run tests
       run: pnpm test
 
+  # Issue 274: the hook's group rule on a real Mac. The runner account is in
+  # admin (gid 80), so Darwin's admission case can run, against BSD find; the
+  # ubuntu job skips that case. Only tests/init.test.ts runs here.
+  hook-darwin-group:
+    runs-on: macos-26
+    timeout-minutes: 20
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Setup pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22.x
+        check-latest: true
+        cache: 'pnpm'
+
+    - name: Install dependencies
+      run: pnpm install --frozen-lockfile
+
+    - name: Build
+      run: pnpm build
+
+    - name: Run the hook tests, requiring the Darwin admission case
+      env:
+        # A Darwin admission case that would be skipped fails instead.
+        CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE: '1'
+      run: pnpm run test --verbose --runTestsByPath tests/init.test.ts
+
   # Issue 247, end to end on a real Ubuntu 24.04: umask 0002, an npm global
   # install into a custom prefix in the home directory, init --hook, and a
   # commit from a shell whose PATH lacks the prefix, for this checkout and,

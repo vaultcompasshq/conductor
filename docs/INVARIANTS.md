@@ -3478,7 +3478,13 @@ name the operating system the hook is to believe, through a `uname` first
 on its `PATH`, and the gid it recorded, so the Linux rule and Darwin's
 refusal run on every runner. Darwin's admission of wheel or admin needs an
 account in group 0 or 80 and is skipped by name where there is none, which
-includes the hosted Linux runner. Each printed prefix is mapped back to the chains
+includes the hosted Linux runner. The `hook-darwin-group` job in
+.github/workflows/ci.yml runs tests/init.test.ts on a hosted macOS runner,
+where that case and BSD find run, and sets
+`CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE=1` (issue 274), under which the case
+fails instead of being skipped when the platform is not darwin or the
+account is in neither group. A directory in group 0 on Linux needs an
+account in group 0, which neither job is relied on to have. Each printed prefix is mapped back to the chains
 under it, so one failing chain is dropped on its own: the command
 directory and the recorded install (`bin`) are then not put on `PATH`, the
 node's directory is not either, and a failed node or entry falls back to
@@ -3520,10 +3526,10 @@ not read; a path can still change between the check and its use, so this
 narrows the window to what changed hands, became a link, became
 world-writable or became group-writable by a group that admits others, and
 does not close it; and a hook written by 1.2.0 or
-earlier has none of the owner and mode re-check until `conductor init --hook` is re-run. Run
-locally under `/bin/sh` with BSD find (macOS); the CI job runs the same
-tests on ubuntu, whose find is GNU find and whose `/bin/sh` is dash;
-busybox find is untested. Pinned by tests/init.test.ts (describe block "the hook re-checks each recorded path at every commit (issue 242)"),
+earlier has none of the owner and mode re-check until `conductor init --hook` is re-run. The
+`ci` job runs these tests on ubuntu, whose find is GNU find and whose
+`/bin/sh` is dash; the `hook-darwin-group` job runs tests/init.test.ts on
+macOS, with BSD find under `/bin/sh`; busybox find is untested. Pinned by tests/init.test.ts (describe block "the hook re-checks each recorded path at every commit (issue 242)"),
 whose stand-ins for system tools are a fake `id` that reports another uid,
 since a test cannot make a path owned by another user without root, a
 fake `find` that fails, and a fake `find` that makes the gone paths and
@@ -3733,7 +3739,7 @@ husky or any other configured hooks directory the file they rewrite is not
 the file git runs: the umbrella's hook is in no danger from them, and
 refusing would name a file the manager never touches while blocking an
 install that is safe. The test compares the RESOLVED directory against the
-git directory's own `hooks/` through `realpath` (`samePath`,
+common git directory's `hooks/` through `realpath` (`samePath`,
 src/init.ts#samePath) rather than asking whether `core.hooksPath` is set,
 because a repository may set it to exactly where git already looks, and a
 rule phrased as "nothing is configured" would answer differently for two
@@ -3779,13 +3785,137 @@ on every repository on the machine. Pinned by tests/init.test.ts ("leaves an abs
 An existing policy file is never rewritten (src/init.ts#finishPlan). It is
 the one artifact a user edits by hand. Pinned by tests/init.test.ts ("leaves a policy file the user has edited completely alone").
 
-One resolution rule underneath all of these: a RELATIVE `core.hooksPath`
-resolves against the WORKING-TREE ROOT, not against the `.git` directory
-(src/init.ts#effectiveHooksDir). A sibling tool resolved it against the `.git`
+THE HOOKS DIRECTORY IS ASKED OF GIT, never worked out from the value of
+`core.hooksPath` (issue 237): `git rev-parse --git-path hooks/pre-commit`,
+read by src/init.ts#effectiveHooksDir, the one place that answers it for
+both `--hook` and `--revert`. The value was once read and resolved here, and
+that differed from git for `~/dir` and `~user/dir` (git expands them), for
+white space at either end (git keeps it, so src/init.ts#gitPath takes off
+only the newline git adds), for an empty value (set, not unset: git then
+looks for `/pre-commit` and runs nothing from `.git/hooks`) and for
+`link/../dir` through a symbolic link (src/init.ts#directoryThroughLinks).
+`--hook` then wrote where git does not look, and `--revert` guarded the
+wrong directory, so an untracked forged manifest got a file in git's real
+hooks directory removed by its digest. The pre-commit file is asked for,
+not the directory, because `--git-path hooks` answers `./` for an empty
+value. No answer from git is an error that writes and removes nothing.
+`~user/dir` where git cannot find the user makes every git command fail, so
+it is reported as `not-a-git-repository`. In a linked worktree with no
+`core.hooksPath` the directory is the main checkout's; init refuses to
+write there from the worktree, and revert there does not count that hook as
+init's own; the main checkout's hook is matched by real path
+(src/init.ts#realFileOrResolved). Revert refuses an entry that is not a
+hook at any hook location, including the main checkout's hook, whatever the
+matching. A hooks directory that holds the whole
+repository (`/` for an empty value, `~` with HOME at or above the root) is
+not guarded by revert, as the root itself is not for `.`: guarding it
+refused every entry, the policy file included. Checked against git 2.39.3 by commits that show which file git
+runs. NOT CLOSED: for `missing/../dir`, where `missing` does not exist, git
+runs nothing, and init still writes to `dir`; since issue 203 it says that
+git does not run the hook (below). Pinned by
+tests/init.test.ts ("init --hook writes where git runs the hook, with core.hooksPath %s"),
+tests/init.test.ts ("init --hook in a linked worktree writes where git runs the hook, with core.hooksPath %s"),
+tests/init.test.ts ("init --hook with core.hooksPath ~/dir makes nothing named ~ in the repository, and --revert removes the hook it wrote"),
+tests/init.test.ts ("refuses core.hooksPath ~/dir when the home directory is outside the repository, and writes no hook"),
+tests/init.test.ts ("does not read an empty core.hooksPath as unset: git runs nothing from .git/hooks then"),
+tests/init.test.ts ("resolves a relative core.hooksPath against the work tree when run from outside it through GIT_DIR and GIT_WORK_TREE"),
+tests/init.test.ts ("keeps a trailing space in the name of the repository itself"),
+tests/init.test.ts ("writes nothing when git does not say where its hooks directory is"),
+tests/init.test.ts ("--revert refuses a forged manifest naming %s, and the file in git's real hooks directory survives")
+tests/init.test.ts ("--revert from a linked worktree with no core.hooksPath never counts the main checkout's live hook as its own"),
+tests/init.test.ts ("--revert from a linked worktree never counts the main checkout's live hook as its own when the manifest names %s")
+tests/init.test.ts ("init then init --revert removes what init wrote, with core.hooksPath %s")
+and tests/init.test.ts ("--revert from a linked worktree refuses a policy entry %s at the main checkout's hook").
+
+One rule of git's to know when reading that code: a RELATIVE `core.hooksPath`
+resolves against the WORKING-TREE ROOT, not against the `.git` directory. A sibling tool resolved it against the `.git`
 directory and the test covering the case asserted the same wrong location,
 so the two agreed with each other and neither was ever checked against
 git. The test here drives a real commit instead
 (tests/init.test.ts ("resolves a relative hooksPath against the worktree root, proven by a real commit")).
+
+AN INSTALLED HOOK GIT DOES NOT RUN IS SAID, AND ONLY SAID (issue 203).
+`core.hooksPath` set after init, often globally by another tool, leaves
+init's hook on disk and unrun, and git says nothing.
+`inactiveHookNotice` (src/init.ts#inactiveHookNotice) words it once:
+`conductor run` prints it as the last job log line on stderr
+(src/cli.ts#buildProgram), and init adds it to its notes
+(src/init.ts#withInactiveHookNote). It is about the clone's setup and not
+about a gate, so it is not a finding, a note code or a line of the report:
+the exit code, the verdict token, stdout, the SARIF log and the text report
+are what they were. It never edits git config and never moves a file.
+
+It is said only when it is certain. A manifest must record the hook, and
+the file must be there, named `pre-commit`, inside the repository and
+carrying conductor's marker. The file git names
+(`git rev-parse --git-path hooks/pre-commit`) must not be that hook, by real
+path, and must not run conductor itself (the marker, or `conductor run` on a
+line that is not a comment, which is what init's guidance tells people to
+merge). Under husky 9 the file compared is the tracked hook its dispatcher
+runs. A file that passes that and is not executable is no exception: git
+skips it and the commit goes through, so it is reported in words of its own
+(src/init.ts#gitCanExecute, the question git asks of the file it starts,
+which under husky 9 is the dispatcher; on Windows, which has no execute bit,
+the answer is always yes). Any error, and no answer from git, is silence. It is not asked at the
+`ci` stage or with `--trust-base`. With no recorded hook git is not asked at
+all, except in a linked worktree, where the hook every worktree runs is
+recorded by the main checkout's manifest and that is read.
+
+The fix it prints points git at the repository's own hooks directory, never
+at a directory in the working tree, not even the one `nope/../tools`
+resolves to: a commit can carry both a manifest and such a directory. For a
+hook in the working tree it says to re-run `conductor init --hook`, after
+moving `core.hooksPath` when the re-run alone would be refused or would write
+where git does not look. A hook outside the git directory that is not
+executable is to be read before it is made so, for the same reason.
+
+A command is printed only where running it changes the value git uses
+(src/init.ts#pointGitAt, from the scope and the file git reports). The plain
+`git config` form is for a value from the system or a global config, or set
+once in the repository's own config file; the `--worktree` form is for one
+set once in the worktree's config file. For a value from a file either of
+those includes, one set twice in a file, one from the environment, or one git
+does not place, the line says where the value is set and prints no command
+that sets it.
+
+Every path in the line goes through `oneLine` and `escapeNonAscii`, and is in
+single quotes unless it is plain (src/init.ts#printedPath): a commit chooses
+the manifest and the names in it. A path that had to be escaped is never put
+in a command. Words made of plain characters only (`run-this/pre-commit`)
+are printed as they are.
+
+NOT COVERED, because whether the file git runs runs conductor is a match on
+its text and nothing executes or parses it: the marker in a comment of a hook
+that does something else; an `exit 0` ahead of `conductor run`, or a
+`conductor run` that is never reached for any other reason; and under husky 9
+a `.husky/_/pre-commit` that does not run the tracked hook, a plain `exit 0`
+for example, since its place is what identifies a dispatcher and its text is
+not read. Each of these is silence, never a false notice.
+
+Checked against what real commits run, in tests/hook-inactive.test.ts ("conductor run says so when core.hooksPath is set in the repository after init, and a commit does not run the hook"),
+tests/hook-inactive.test.ts ("conductor run says so when core.hooksPath is set globally after init, and the fix it prints works"),
+tests/hook-inactive.test.ts ("conductor run says so when the core.hooksPath the hook was written under is %s, and re-running init fixes it"),
+tests/hook-inactive.test.ts ("init and conductor run say so for a core.hooksPath git cannot follow, missing/../dir"),
+tests/hook-inactive.test.ts ("conductor run in a linked worktree says so about the main checkout's hook, and only when it is inactive"),
+tests/hook-inactive.test.ts ("never advises pointing git at a working-tree directory a commit brought, with core.hooksPath nope/../tools"),
+tests/hook-inactive.test.ts ("does not offer a re-run of init alone when core.hooksPath %s, since that would not work"),
+tests/hook-inactive.test.ts ("prints the --worktree form for a core.hooksPath set per worktree, and it works where the plain one does not"),
+tests/hook-inactive.test.ts ("prints the --worktree form in a linked worktree with a core.hooksPath of its own"),
+tests/hook-inactive.test.ts ("prints the plain form for a core.hooksPath from the %s file or a file it includes, and it works"),
+tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config includes the value from another file"),
+tests/hook-inactive.test.ts (describe block "the hook is where git looks and git skips it, because it is not executable (issue 203)")
+and tests/hook-inactive.test.ts ("but a husky whose generated directory is gone is not working, and the fix is its install").
+Also pinned by
+tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config sets the value twice, which git config refuses to change"),
+tests/hook-inactive.test.ts ("says the value comes from the environment and prints no git config command, with %s"),
+tests/hook-inactive.test.ts ("prints no git config command when git does not say where the value is set"),
+tests/hook-inactive.test.ts ("in a linked worktree, for a core.hooksPath git cannot follow, says to unset it and names no directory"),
+tests/hook-inactive.test.ts ("escapes and quotes a path a commit chose, so its name cannot reorder the line or read as part of it"),
+tests/hook-inactive.test.ts ("prints no command holding a path it had to escape, since that command would name another directory"),
+tests/hook-inactive.test.ts ("conductor init says so on a re-run, with and without --hook, on a dry run and in the JSON notes"),
+tests/hook-inactive.test.ts ("changes no git config and moves no file"),
+tests/hook-inactive.test.ts (describe block "when nothing is said about an inactive hook (issue 203)")
+and tests/hook-inactive.test.ts ("%s: exit code, stdout, files and every other stderr line are byte for byte the same").
 
 ## The husky rule is structural, and content is never a signal
 
@@ -7193,7 +7323,7 @@ written only after the --text-report is rendered. A gate section is such a
 list: a gate that could not run prints its stderr into it one line per
 line, and --verbose (which the Action always passes) prints every finding.
 renderText appends each gate section, and the pull-request-mode block (one
-line per proposal), with src/output-text.ts#appendAll, a loop. The step
+line per proposal), with src/append-all.ts#appendAll, a loop. The step
 summary appends its run-level lines one push at a time
 (scripts/lib/summary.mjs#summaryLines); that list is short today, since the
 summary counts proposals rather than listing them, so this is defence only. The spreads left in those files
@@ -7204,8 +7334,25 @@ tests/large-gate-section.test.ts ("text, --text-report beside SARIF: a 200,000-l
 tests/large-gate-section.test.ts ("SARIF, --verbose: a 200,000-line stderr gives one gate-failed result and exit 2")
 tests/large-gate-section.test.ts ("SARIF: 200,000 findings in one section give 200,000 results")
 and tests/large-gate-section.test.ts ("text: 200,000 proposals in pull-request mode are all printed"); the first three
-fail on the gate-section spread and the last on the pull-request-mode block's. NOT claimed: that the run's own pipeline (gate-runner,
-run, init) has no spread of a long list; those were not changed here.
+fail on the gate-section spread and the last on the pull-request-mode block's.
+
+The same rule holds in the pipeline. In src/gate-runner.ts#spawnAndRead the
+lists with one entry per file are appended with src/append-all.ts#appendAll:
+the nested osv-scanner.toml proposals, the requirements files the pin check
+names, the base lockfiles no longer tracked, and the base comparison's notes.
+A spread there did not lose the report: src/gate-runner.ts#runGate catches
+the throw, so the gate read as could-not-run (`unparseable-output`, detail
+"Maximum call stack size exceeded") on input it had no other trouble with.
+The base comparison's lines in the text report, the non-advisory verdicts in
+src/normalize.ts#normalizeOsvScanner and the longest shared token in
+src/intent-spec.ts#selectByBranch are loops too; no real run is known to
+make those three long enough, so no test drives them. Pinned by
+tests/large-pipeline-spreads.test.ts ("reports 150,000 requirements files the pin check left out"),
+tests/large-pipeline-spreads.test.ts ("notes 150,000 base lockfiles the pull request no longer tracks")
+and tests/large-pipeline-spreads.test.ts ("carries 150,000 proposals about nested osv-scanner.toml files").
+The call spreads left under src/ are of lists bounded by the number of gate
+roles, a fixed number of lines or files, the depth of the base config's
+[extend] chain, or the length a path can have on disk.
 
 INIT ENABLES AN EXTERNAL GATE ONLY WHEN ITS BINARY IS FOUND, AND SAYS CI MUST
 INSTALL IT (phase 3, item 3.4). `renderPolicy` writes `enabled: true` for a
