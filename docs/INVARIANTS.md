@@ -5465,8 +5465,14 @@ NEVER A RELEASE INSIDE THE WINDOW. The published version compared with, and
 the only one an upgrade command names, is the newest that is at least
 src/registry.ts#MINIMUM_RELEASE_AGE_DAYS old, read from the publish times and
 never from a dist-tag. The command names that exact version, since a tag can
-move before it is run. The number restates dep-guard's default, and nothing
-checks the two against each other. Pinned by tests/doctor.test.ts ("compares
+move before it is run. The number is doctor's own window, a constant with no
+option. It is not dep-guard's `minAgeDays` setting, which doctor never reads,
+and the text report says so: tests/doctor.test.ts ("is a constant of 7 days,
+whatever minAgeDays a dep-guard config in the repository sets" and "says in
+the text report that the window is doctor's own and not dep-guard's
+minAgeDays"). The global install command is the README's with the version
+added: tests/doctor.test.ts ("is the README form for each package, with the
+exact version added"). The rule on versions is pinned by tests/doctor.test.ts ("compares
 with the newest version old enough, and names the newer one inside the window
 with the date it clears", "never names a version inside the window in an
 upgrade command" and "takes a version exactly 7 days old, and not one a
@@ -5476,6 +5482,17 @@ window" in tests/doctor.test.ts. An installed release that is itself inside
 the window is its own state and never `ahead`: "says an installed release
 still inside the window is inside it, never ahead, and exits 0" in
 tests/doctor.test.ts.
+
+NEWER THAN THE PUBLISHED VERSION IS NOT ONE CASE. Past `ahead` and
+`inside-window`, src/doctor.ts#toolReport asks in this order: a prerelease, by
+its own text, is `not-comparable` and leaves the exit code alone; a version
+the registry marks deprecated is `deprecated` and exits 1, with no command,
+since nothing newer is old enough to name; a version the registry does not
+list cannot be checked and exits 2. Pinned by tests/doctor.test.ts ("says a
+newer prerelease is not comparable, and exits 0", "says a newer version that
+is deprecated is deprecated, whatever its age, and exits 1", "says a newer
+version that is not published could not be compared, and exits 2" and "exits 2
+over a deprecated version, and 1 over a prerelease").
 
 THE WINDOW DEPENDS ON THIS MACHINE'S CLOCK. A clock that is ahead would let a
 release out early, so a publish time later than now fails the lookup, and so

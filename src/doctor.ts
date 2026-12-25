@@ -20,6 +20,7 @@ import {
   FAMILY_PACKAGES,
   MINIMUM_RELEASE_AGE_DAYS,
   compareSemver,
+  isPrerelease,
   isSemver,
   lookupPublished,
 } from './registry.js';
@@ -29,11 +30,15 @@ import type { ResolutionSource, ResolvedBinary } from './resolve.js';
 
 export type ToolState =
   | 'up-to-date'
-  /** Installed is a published release younger than the minimum release age. */
+  /** Installed is a published release still inside doctor's own window. */
   | 'inside-window'
   | 'behind'
   /** Newer than every published stable version. */
   | 'ahead'
+  /** Installed is a prerelease newer than the published version, and not `ahead`. */
+  | 'not-comparable'
+  /** Installed is newer than the published version, and deprecated in the registry. */
+  | 'deprecated'
   | 'not-installed'
   /** The policy does not enable this gate: nothing was started or looked up for it. */
   | 'not-enabled'
@@ -49,7 +54,7 @@ export interface ToolReport {
   state: ToolState;
   installed: string | null;
   source: InstalledSource | null;
-  /** The newest published version at least the minimum release age old. */
+  /** The newest published version that is out of doctor's own window. */
   published: string | null;
   publishedAt: string | null;
   insideWindow: InsideWindow | null;
@@ -240,8 +245,11 @@ function installedGate(
 
 /**
  * The command that installs one exact version where the installed copy came
- * from. Never a tag such as latest: a tag can move to a release younger than
- * the minimum release age between this report and the install.
+ * from. Never a tag such as latest: a tag can move to a release still inside
+ * the window between this report and the install.
+ *
+ * The global form is the README's install command with the version added;
+ * tests/doctor.test.ts reads the README and holds the two together.
  */
 function installCommand(tool: FamilyTool, version: string, source: InstalledSource | null, repoRoot: string): string {
   const spec = `${FAMILY_PACKAGES[tool]}@${version}`;
@@ -284,14 +292,15 @@ function toolReport(installed: Installed, lookup: Lookup, repoRoot: string): Too
       state = 'ahead';
     } else if (lookup.younger.some((each) => compareSemver(version, each) === 0)) {
       state = 'inside-window';
+    } else if (isPrerelease(version)) {
+      // Judged by the version's own text: the lookup keeps nothing about prereleases.
+      state = 'not-comparable';
+    } else if (lookup.deprecated.some((each) => compareSemver(version, each) === 0)) {
+      state = 'deprecated';
     } else {
-      // Neither ahead nor a release that only has to wait: not a state that
-      // may read as fine, and there is no newer version to recommend yet.
+      // The registry does not list it, so it cannot be checked.
       state = 'could-not-look-up';
-      failure = {
-        reason: 'installed-version-not-comparable',
-        detail: 'it is newer, but it is deprecated, a prerelease or not published',
-      };
+      failure = { reason: 'installed-version-not-comparable', detail: 'it is newer, but it is not published' };
     }
   }
   return {
@@ -327,12 +336,15 @@ function notEnabled(tool: FamilyTool): ToolReport {
   };
 }
 
-/** 2 when anything could not be looked up, then 1 when a tool is behind or not installed, then 0. */
+/** The states that leave something to do, and so exit 1. */
+const TO_DO: readonly ToolState[] = ['behind', 'deprecated', 'not-installed'];
+
+/** 2 when anything could not be looked up, then 1 when a tool leaves something to do, then 0. */
 function exitCodeFor(tools: ToolReport[]): number {
   if (tools.some((each) => each.failure !== null)) {
     return EXIT_COULD_NOT_RUN;
   }
-  return tools.some((each) => each.state === 'behind' || each.state === 'not-installed') ? EXIT_BLOCKED : EXIT_OK;
+  return tools.some((each) => TO_DO.includes(each.state)) ? EXIT_BLOCKED : EXIT_OK;
 }
 
 /** Throws only for a policy file that cannot be used, and then before any request. */
@@ -386,8 +398,14 @@ function toolLine(report: ToolReport): string {
     line = `${tool} (not enabled in the policy): installed version not checked.`;
   } else if (state === 'inside-window') {
     line =
-      `${tool} ${installed}${where}: up to date with ${installed}, a release inside the minimum release age; ` +
-      `the newest release past it is ${published}.`;
+      `${tool} ${installed}${where}: up to date with ${installed}, a release inside doctor's own ` +
+      `${MINIMUM_RELEASE_AGE_DAYS}-day window; the newest release past it is ${published}.`;
+  } else if (state === 'not-comparable') {
+    line = `${tool} ${installed}${where}, published ${published}: not comparable, the installed version is a prerelease.`;
+  } else if (state === 'deprecated') {
+    line =
+      `${tool} ${installed}${where}, published ${published}: the installed version is deprecated on npm, ` +
+      'and no newer version is old enough to recommend.';
   } else if (failure?.reason === 'installed-version-not-comparable') {
     line = `${tool} ${installed}${where}: could not compare it with the published ${published}: ${failure.detail}.`;
   } else if (state === 'not-installed') {
@@ -408,7 +426,7 @@ function toolLine(report: ToolReport): string {
   if (insideWindow !== null && !(state === 'inside-window' && insideWindow.version === installed)) {
     line +=
       ` ${insideWindow.version} was published less than ${MINIMUM_RELEASE_AGE_DAYS} days ago and ` +
-      `clears the minimum release age at ${insideWindow.clearsAt}.`;
+      `clears doctor's own window at ${insideWindow.clearsAt}.`;
   }
   // Last on the line, so it can be copied to the end of it.
   if (upgradeCommand !== null) {
@@ -420,7 +438,11 @@ function toolLine(report: ToolReport): string {
   return line;
 }
 
-/** One line per tool. */
+const WINDOW_NOTE =
+  `Published means on npm for at least ${MINIMUM_RELEASE_AGE_DAYS} days: that is doctor's own window, ` +
+  "not dep-guard's minAgeDays setting.";
+
+/** One line per tool, then what the window is. */
 export function renderDoctorText(report: DoctorReport): string {
-  return `${report.tools.map(toolLine).join('\n')}\n`;
+  return `${[...report.tools.map(toolLine), WINDOW_NOTE].join('\n')}\n`;
 }

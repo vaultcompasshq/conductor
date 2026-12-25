@@ -117,6 +117,10 @@ function line(report: DoctorReport, name: string): string {
 
 const DEP = '@vaultcompass/dep-guard';
 
+/** The last line of every text report. */
+const WINDOW_NOTE =
+  "Published means on npm for at least 7 days: that is doctor's own window, not dep-guard's minAgeDays setting.";
+
 describe('the states', () => {
   it('says up to date for all four, one line each, and exits 0', async () => {
     const report = await doctor();
@@ -127,6 +131,7 @@ describe('the states', () => {
         'dep-guard 1.0.0 (PATH), published 1.0.0: up to date.',
         'vault-guard 1.0.0 (PATH), published 1.0.0: up to date.',
         'intent-guard 1.0.0 (PATH), published 1.0.0: up to date.',
+        WINDOW_NOTE,
         '',
       ].join('\n')
     );
@@ -200,6 +205,32 @@ describe('the states', () => {
     expect(line(report, 'dep-guard')).toBe(
       'dep-guard (PATH): could not look up the installed version: its --version did not print one. Published 1.0.0.'
     );
+  });
+});
+
+describe('the upgrade command is the README install command', () => {
+  it('is the README form for each package, with the exact version added', async () => {
+    const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    // The commands in the README's code blocks: a line that is the command and package names only.
+    const commands = [...readme.matchAll(/^[ \t]*(npm install -g(?: @vaultcompass\/[a-z-]+)+)[ \t]*$/gm)].map((match) => match[1]!);
+    // Every global install line in the README that names one of these packages is of that form.
+    const naming = readme.split('\n').filter((each) => /^\s*\S+ .*(?:-g|--global)\b.*@vaultcompass\//.test(each));
+    expect(naming.map((each) => each.trim())).toEqual(commands);
+    const forms = new Set(
+      commands.flatMap((command) =>
+        command
+          .split(' ')
+          .filter((word) => word.startsWith('@'))
+          .map((name) => `${command.slice(0, command.indexOf('@'))}${name}`)
+      )
+    );
+    const report = await doctor({
+      conductor: { version: '0.1.0', dir: tempDir() },
+      pathValue: binWith({ 'dep-guard': '0.1.0', 'vault-guard': '0.1.0' }),
+    });
+    const printed = report.tools.map((each) => each.upgradeCommand ?? '');
+    expect(printed.every((each) => each.endsWith('@1.0.0'))).toBe(true);
+    expect(new Set(printed.map((each) => each.slice(0, -'@1.0.0'.length)))).toEqual(forms);
   });
 });
 
@@ -426,9 +457,22 @@ describe('a --version that never ends', () => {
   });
 });
 
-describe('published means at least the minimum release age old', () => {
-  it('is 7 days, the default dep-guard holds dependencies to', () => {
+describe('published means at least 7 days old', () => {
+  it('is a constant of 7 days, whatever minAgeDays a dep-guard config in the repository sets', async () => {
     expect(MINIMUM_RELEASE_AGE_DAYS).toBe(7);
+    const repoRoot = tempDir();
+    writeFileSync(path.join(repoRoot, '.dep-guard.json'), '{"minAgeDays": 30}\n');
+    const report = await doctor({
+      repoRoot,
+      fetch: registry({ [DEP]: () => json(packument(DEP, { '1.0.0': daysAgo(100), '1.1.0': daysAgo(8) })) }),
+    });
+    expect(tool(report, 'dep-guard').published).toBe('1.1.0');
+  });
+
+  it("says in the text report that the window is doctor's own and not dep-guard's minAgeDays", async () => {
+    const lines = renderDoctorText(await doctor()).trimEnd().split('\n');
+    expect(lines).toHaveLength(5);
+    expect(lines[4]).toBe(WINDOW_NOTE);
   });
 
   it('compares with the newest version old enough, and names the newer one inside the window with the date it clears', async () => {
@@ -445,7 +489,7 @@ describe('published means at least the minimum release age old', () => {
     });
     expect(line(report, 'dep-guard')).toBe(
       'dep-guard 1.0.0 (PATH), published 1.0.0: up to date. ' +
-        '1.2.0 was published less than 7 days ago and clears the minimum release age at 2026-12-30T12:00:00.000Z.'
+        "1.2.0 was published less than 7 days ago and clears doctor's own window at 2026-12-30T12:00:00.000Z."
     );
   });
 
@@ -458,7 +502,7 @@ describe('published means at least the minimum release age old', () => {
     expect(tool(report, 'dep-guard').upgradeCommand).toBe('npm install -g @vaultcompass/dep-guard@1.1.0');
     expect(line(report, 'dep-guard')).toBe(
       'dep-guard 1.0.0 (PATH), published 1.1.0: behind. ' +
-        '1.2.0 was published less than 7 days ago and clears the minimum release age at 2026-12-30T12:00:00.000Z. ' +
+        "1.2.0 was published less than 7 days ago and clears doctor's own window at 2026-12-30T12:00:00.000Z. " +
         'Upgrade: npm install -g @vaultcompass/dep-guard@1.1.0'
     );
   });
@@ -490,7 +534,7 @@ describe('published means at least the minimum release age old', () => {
       failure: null,
     });
     expect(line(report, 'conductor')).toBe(
-      'conductor 1.1.0 (this command): up to date with 1.1.0, a release inside the minimum release age; ' +
+      "conductor 1.1.0 (this command): up to date with 1.1.0, a release inside doctor's own 7-day window; " +
         'the newest release past it is 1.0.0.'
     );
   });
@@ -499,9 +543,9 @@ describe('published means at least the minimum release age old', () => {
     const report = await conductorAt('1.1.0', { '1.0.0': daysAgo(100), '1.1.0': daysAgo(2), '1.2.0': daysAgo(1) });
     expect(tool(report, 'conductor').state).toBe('inside-window');
     expect(line(report, 'conductor')).toBe(
-      'conductor 1.1.0 (this command): up to date with 1.1.0, a release inside the minimum release age; ' +
+      "conductor 1.1.0 (this command): up to date with 1.1.0, a release inside doctor's own 7-day window; " +
         'the newest release past it is 1.0.0. ' +
-        '1.2.0 was published less than 7 days ago and clears the minimum release age at 2026-12-30T12:00:00.000Z.'
+        "1.2.0 was published less than 7 days ago and clears doctor's own window at 2026-12-30T12:00:00.000Z."
     );
   });
 
@@ -509,21 +553,74 @@ describe('published means at least the minimum release age old', () => {
     const times = { '1.0.0': daysAgo(100), '1.1.0': daysAgo(30), '1.2.0': daysAgo(2) };
     const gone = { '1.1.0': 'broken' };
     expect(tool(await conductorAt('1.3.0', times, gone), 'conductor').state).toBe('ahead');
-    // Newer than the release compared with, and neither ahead nor a release inside the window.
     for (const version of ['1.1.0', '1.1.5', '1.2.0-rc.1']) {
-      const report = await conductorAt(version, times, gone);
-      expect(report.exitCode).toBe(2);
-      expect(tool(report, 'conductor')).toMatchObject({
-        state: 'could-not-look-up',
-        installed: version,
-        published: '1.0.0',
-        failure: { reason: 'installed-version-not-comparable' },
-      });
-      expect(line(report, 'conductor')).toContain(
-        `conductor ${version} (this command): could not compare it with the published 1.0.0: ` +
-          'it is newer, but it is deprecated, a prerelease or not published.'
-      );
+      expect(tool(await conductorAt(version, times, gone), 'conductor').state).not.toBe('ahead');
     }
+  });
+
+  // Newer than the release compared with, and neither ahead nor a release inside the window.
+  const TIMES = { '1.0.0': daysAgo(100), '1.1.0': daysAgo(30), '1.2.0': daysAgo(2) };
+  const LEAVES = " 1.2.0 was published less than 7 days ago and clears doctor's own window at 2026-12-29T12:00:00.000Z.";
+
+  it('says a newer prerelease is not comparable, and exits 0', async () => {
+    const report = await conductorAt('1.2.0-rc.1', TIMES, { '1.1.0': 'broken' });
+    expect(report.exitCode).toBe(0);
+    expect(tool(report, 'conductor')).toMatchObject({
+      state: 'not-comparable',
+      installed: '1.2.0-rc.1',
+      published: '1.0.0',
+      upgradeCommand: null,
+      failure: null,
+    });
+    expect(line(report, 'conductor')).toBe(
+      'conductor 1.2.0-rc.1 (this command), published 1.0.0: not comparable, the installed version is a prerelease.' + LEAVES
+    );
+  });
+
+  it('says a newer version that is deprecated is deprecated, whatever its age, and exits 1', async () => {
+    for (const age of [30, 3]) {
+      const times = { ...TIMES, '1.1.0': daysAgo(age) };
+      const report = await conductorAt('1.1.0', times, { '1.1.0': 'broken HOSTILE' });
+      expect(report.exitCode).toBe(1);
+      expect(tool(report, 'conductor')).toMatchObject({
+        state: 'deprecated',
+        installed: '1.1.0',
+        published: '1.0.0',
+        upgradeCommand: null,
+        failure: null,
+      });
+      expect(line(report, 'conductor')).toBe(
+        'conductor 1.1.0 (this command), published 1.0.0: the installed version is deprecated on npm, ' +
+          'and no newer version is old enough to recommend.' +
+          LEAVES
+      );
+      expect(renderDoctorText(report) + JSON.stringify(report)).not.toContain('HOSTILE');
+    }
+  });
+
+  it('says a newer version that is not published could not be compared, and exits 2', async () => {
+    const report = await conductorAt('1.1.5', TIMES, { '1.1.0': 'broken' });
+    expect(report.exitCode).toBe(2);
+    expect(tool(report, 'conductor')).toMatchObject({
+      state: 'could-not-look-up',
+      installed: '1.1.5',
+      published: '1.0.0',
+      failure: { reason: 'installed-version-not-comparable' },
+    });
+    expect(line(report, 'conductor')).toBe(
+      'conductor 1.1.5 (this command): could not compare it with the published 1.0.0: it is newer, but it is not published.' + LEAVES
+    );
+  });
+
+  it('exits 2 over a deprecated version, and 1 over a prerelease', async () => {
+    const CONDUCTOR = '@vaultcompass/conductor';
+    const at = (version: string, dep: Answer) =>
+      doctor({
+        conductor: { version, dir: tempDir() },
+        fetch: registry({ [CONDUCTOR]: () => json(deprecating(CONDUCTOR, TIMES, { '1.1.0': 'broken' })), [DEP]: dep }),
+      });
+    expect((await at('1.1.0', () => new Response('', { status: 500 }))).exitCode).toBe(2);
+    expect((await at('1.2.0-rc.1', () => json(packument(DEP, { '1.0.1': daysAgo(90) })))).exitCode).toBe(1);
   });
 
   it('skips a deprecated version, both as the published one and as the one inside the window', async () => {
@@ -781,7 +878,8 @@ describe('the built command', () => {
       expect(result.stderr).toBe('');
       expect(result.status).toBe(status);
       expect(result.stdout).toContain(words);
-      expect(result.stdout.trimEnd().split('\n')).toHaveLength(4);
+      // One line per tool, and the line about the window.
+      expect(result.stdout.trimEnd().split('\n')).toHaveLength(5);
       expect(readFileSync(log, 'utf8').trimEnd().split('\n').map((each) => JSON.parse(each) as unknown)).toEqual(
         URLS.map((url) => [url, { accept: 'application/json', 'user-agent': 'conductor' }])
       );

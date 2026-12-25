@@ -337,8 +337,8 @@ const RUN_HELP_EXAMPLES = [
 const DOCTOR_HELP_EXAMPLES = [
   '',
   'Examples:',
-  '  # One line per tool. Exit 0: none is behind. 1: one is behind or not',
-  '  # installed. 2: a version could not be looked up.',
+  '  # One line per tool. Exit 0: nothing to do. 1: one is behind, deprecated',
+  '  # or not installed. 2: a version could not be checked.',
   '  conductor doctor',
   '',
   '  # The same facts as one line of JSON for a script.',

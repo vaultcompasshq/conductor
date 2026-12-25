@@ -26,10 +26,11 @@ export const FAMILY_PACKAGES = {
 export type FamilyTool = keyof typeof FAMILY_PACKAGES;
 
 /**
- * The minimum release age, in days: the default dep-guard's publish-age check
- * holds a consumer's own dependencies to (issue 146, and the README under "The
- * Action"). A repository that configured dep-guard differently is not
- * consulted: conductor never reads a gate's own config.
+ * Doctor's own window: how many days a release has to have been on npm before
+ * doctor compares with it or recommends it. A constant, with no option, and
+ * NOT dep-guard's `minAgeDays` setting, which is about a repository's
+ * dependencies and is never read here: conductor never reads a gate's own
+ * config.
  */
 export const MINIMUM_RELEASE_AGE_DAYS = 7;
 
@@ -69,7 +70,7 @@ export interface Release {
   publishedAt: string;
 }
 
-/** The newest release that is not deprecated, when it is younger than the minimum release age. */
+/** The newest release that is not deprecated, when it is still inside the window. */
 export interface InsideWindow extends Release {
   clearsAt: string;
 }
@@ -79,8 +80,10 @@ export type Lookup =
       ok: true;
       published: Release;
       insideWindow: InsideWindow | null;
-      /** Every stable version that is not deprecated and is younger than the minimum release age. */
+      /** Every stable version that is not deprecated and is still inside the window. */
       younger: string[];
+      /** Every stable version that is deprecated, whatever its age. */
+      deprecated: string[];
       /** The newest stable version there is, deprecated or not. */
       newestOfAll: string;
     }
@@ -117,6 +120,11 @@ function parseVersion(text: string): ParsedVersion | null {
 
 export function isSemver(text: string): boolean {
   return parseVersion(text) !== null;
+}
+
+/** Whether a valid version (`isSemver`) is a prerelease, by its own text. */
+export function isPrerelease(text: string): boolean {
+  return (parseVersion(text)?.prerelease.length ?? 0) > 0;
 }
 
 function compareIdentifiers(a: string, b: string): number {
@@ -337,6 +345,7 @@ export async function lookupPublished(
       published: { version: published.version, publishedAt: published.publishedAt },
       insideWindow,
       younger: releases.filter((release) => !oldEnough(release)).map((release) => release.version),
+      deprecated: all.filter((release) => release.deprecated).map((release) => release.version),
       newestOfAll: all[0]!.version,
     };
   } catch (error) {

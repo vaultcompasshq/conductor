@@ -390,13 +390,15 @@ conductor run --advisory
 
 `conductor doctor` says whether the installed conductor, dep-guard,
 vault-guard and intent-guard are behind the published versions. It installs
-nothing, changes nothing and writes no file. It prints one line per tool:
+nothing, changes nothing and writes no file. It prints one line per tool, and
+a last line that says what the window is:
 
 ```
 conductor 1.3.1 (this command), published 1.4.0: behind. Upgrade: npm install -g @vaultcompass/conductor@1.4.0
 dep-guard 0.23.1 (node_modules/.bin), published 0.23.1: up to date.
-vault-guard 1.15.5 (PATH): up to date with 1.15.5, a release inside the minimum release age; the newest release past it is 1.15.4.
+vault-guard 1.15.5 (PATH): up to date with 1.15.5, a release inside doctor's own 7-day window; the newest release past it is 1.15.4.
 intent-guard (not enabled in the policy): installed version not checked.
+Published means on npm for at least 7 days: that is doctor's own window, not dep-guard's minAgeDays setting.
 ```
 
 - **Installed** is the copy `conductor run` would start in this repository:
@@ -419,11 +421,12 @@ intent-guard (not enabled in the policy): installed version not checked.
   count toward the exit code. With no policy file, all three gates are
   checked.
 - **Published** is the newest version, prereleases and deprecated versions
-  left out, that has been on npm for at least 7 days, the default minimum
-  release age dep-guard holds your own dependencies to. A newer version still
+  left out, that has been on npm for at least 7 days. A newer version still
   inside those 7 days is named with the time it clears them, and is never
-  what the command tells you to install. A different age set in dep-guard's
-  own config is not read.
+  what the command tells you to install.
+- **The 7 days are doctor's own window**, fixed, with no option to change it.
+  It is not dep-guard's `minAgeDays` setting: doctor does not read that
+  setting, and changing it does not change what doctor says.
 - **The 7 days are measured with this machine's clock.** The lookup fails
   when a version was published later than that clock says it is now, or when
   the `Date` of the answer is more than 24 hours from it. An answer with no
@@ -431,14 +434,19 @@ intent-guard (not enabled in the policy): installed version not checked.
   day moves the window by as much.
 - **`ahead`** is only for a version newer than every published stable one. An
   installed release that is itself inside the 7 days is `inside-window`,
-  shown above. An installed version newer than the published one compared
-  with that is neither (deprecated, a prerelease, or not published) could not
-  be compared, and exits 2.
+  shown above.
+- **Any other installed version newer than the published one** is one of
+  three, checked in this order. A prerelease is `not comparable`, and does not
+  change the exit code. A version deprecated on npm is said to be deprecated,
+  and exits 1; no command is printed, because no newer version is old enough
+  to recommend. A version that is not published on npm could not be compared,
+  and exits 2.
 - **The upgrade command** names an exact version, never `latest`. For a copy
   in `node_modules/.bin` it is a devDependency command for the package
-  manager whose lockfile is at the repository root. Otherwise it is `npm
-  install -g`; if you installed the tool globally another way, use that
-  package manager with the same version.
+  manager whose lockfile is at the repository root. Otherwise it is the
+  README's install command, `npm install -g` and the package, with the version
+  added; if you installed the tool globally another way, use that package
+  manager with the same version.
 - **The lookup** is one GET to `https://registry.npmjs.org` for conductor and
   one for each enabled gate, by its fixed package name. conductor sets two
   headers, `accept: application/json` and `user-agent: conductor`, and sends
@@ -454,11 +462,14 @@ intent-guard (not enabled in the policy): installed version not checked.
   installed copy that does not print its version is reported the same way.
   Each tool is judged alone.
 - `--format text|json`. The JSON is one line:
-  - `version` (1), `checkedAt`, `minimumReleaseAgeDays`, `exitCode`, and
-    `tools`, always these four in this order: conductor, dep-guard,
-    vault-guard, intent-guard. Every key below is always present.
+  - `version` (1), `checkedAt`, `minimumReleaseAgeDays` (doctor's own window,
+    7, not dep-guard's `minAgeDays`), `exitCode`, and `tools`, always these
+    four in this order: conductor, dep-guard, vault-guard, intent-guard. Every
+    key below is always present.
   - `tool`, `package`, and `state`: `up-to-date`, `inside-window` (installed
     is a published release less than 7 days old), `behind`, `ahead`,
+    `not-comparable` (a prerelease newer than the published version),
+    `deprecated` (newer than the published version, and deprecated on npm),
     `not-installed`, `not-enabled` (the policy does not enable the gate; every
     key below is null) or `could-not-look-up`.
   - `installed`, the version, or null. `source`: `node_modules`, `path`,
@@ -467,25 +478,27 @@ intent-guard (not enabled in the policy): installed version not checked.
     with `not-installed` means the policy's `command` names no file.
   - `published` and `publishedAt`, or null when the lookup failed.
   - `insideWindow`: `version`, `publishedAt` and `clearsAt` of the newest
-    version when it is younger than the minimum release age, else null.
+    version when it is still inside doctor's own window, else null.
   - `upgradeCommand`, for `behind` and `not-installed`, else null.
   - `failure`: `reason` and `detail`, or null. `reason` is `timed-out`,
     `unreachable`, `bad-status`, `too-large`, `unexpected-body`,
     `invalid-version`, `missing-publish-time`,
     `clock-or-registry-time-wrong`, `no-version-old-enough`,
-    `installed-version-unreadable` or `installed-version-not-comparable`. A
+    `installed-version-unreadable` or `installed-version-not-comparable`
+    (newer than the published version, and not published itself). A
     tool that is not installed and whose lookup failed is `not-installed` with a `failure`.
 - **Exit codes**, over conductor and the enabled gates: 0 when every one is up
-  to date, inside the window or ahead; 1 when at least one is behind or not
-  installed; 2 when any version could not be looked up or compared, or the
-  command could not run (outside a git repository, a policy file that does not
-  parse, an unknown option or `--format`). 2 wins over 1.
+  to date, inside the window, ahead or a prerelease that is `not-comparable`;
+  1 when at least one is behind, deprecated or not installed; 2 when any is
+  `could-not-look-up` or has a `failure`, or the command could not run
+  (outside a git repository, a policy file that does not parse, an unknown
+  option or `--format`). 2 wins over 1, and 1 over 0.
 
 Examples, the same ones `conductor doctor --help` prints:
 
 ```
-# One line per tool. Exit 0: none is behind. 1: one is behind or not
-# installed. 2: a version could not be looked up.
+# One line per tool. Exit 0: nothing to do. 1: one is behind, deprecated
+# or not installed. 2: a version could not be checked.
 conductor doctor
 
 # The same facts as one line of JSON for a script.
