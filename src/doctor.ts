@@ -6,13 +6,16 @@
 // the run path loads this file: src/cli.ts loads it with import() inside the
 // doctor command.
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { EXIT_BLOCKED, EXIT_COULD_NOT_RUN, EXIT_OK } from './exit-codes.js';
-import { probeVersion, resolutionPlace, resolveTimeLimit } from './gate-runner.js';
+import { resolutionPlace } from './gate-runner.js';
+import { gateChildEnv } from './git.js';
 import { DEFAULT_STAGE_FOR_ROLE, MissingPolicyError, POLICY_FILE_NAME, PRODUCT_FOR_ROLE, loadPolicy } from './policy.js';
 import type { GatePolicy, GateRole, Policy } from './policy.js';
+import { profileFor } from './products.js';
 import {
   FAMILY_PACKAGES,
   MINIMUM_RELEASE_AGE_DAYS,
@@ -21,10 +24,20 @@ import {
   lookupPublished,
 } from './registry.js';
 import type { FamilyTool, FetchLike, InsideWindow, Lookup, LookupFailureReason } from './registry.js';
-import { ResolveError, resolveGateBinary } from './resolve.js';
+import { ResolveError, commandIsGateProgram, resolveGateBinary } from './resolve.js';
 import type { ResolutionSource, ResolvedBinary } from './resolve.js';
 
-export type ToolState = 'up-to-date' | 'behind' | 'ahead' | 'not-installed' | 'could-not-look-up';
+export type ToolState =
+  | 'up-to-date'
+  /** Installed is a published release younger than the minimum release age. */
+  | 'inside-window'
+  | 'behind'
+  /** Newer than every published stable version. */
+  | 'ahead'
+  | 'not-installed'
+  /** The policy does not enable this gate: nothing was started or looked up for it. */
+  | 'not-enabled'
+  | 'could-not-look-up';
 
 /** Where the installed copy was found; `running` is the conductor that printed this. */
 export type InstalledSource = ResolutionSource | 'running';
@@ -41,7 +54,10 @@ export interface ToolReport {
   publishedAt: string | null;
   insideWindow: InsideWindow | null;
   upgradeCommand: string | null;
-  failure: { reason: LookupFailureReason | 'installed-version-unreadable'; detail: string } | null;
+  failure: {
+    reason: LookupFailureReason | 'installed-version-unreadable' | 'installed-version-not-comparable';
+    detail: string;
+  } | null;
 }
 
 export interface DoctorReport {
@@ -61,15 +77,25 @@ export interface DoctorOptions {
   now?: () => number;
   /** The limit on each registry lookup, not on a gate: a gate's limit is `resolveTimeLimit`'s. */
   lookupTimeoutMs?: number;
+  /** The limit on each gate's --version here, `PROBE_LIMIT_MS` when not given. */
+  probeLimitMs?: number;
 }
+
+/**
+ * How long a gate has to answer --version here. Doctor's own, and shorter
+ * than a gate's limit on a run, which is for a scan.
+ */
+export const PROBE_LIMIT_MS = 10_000;
 
 interface Installed {
   tool: FamilyTool;
   source: InstalledSource | null;
   /** False when resolution found nothing to run. */
   found: boolean;
-  /** Null when nothing was found, or when it did not print a semantic version. */
+  /** Null when nothing was found, or when its version could not be read. */
   version: string | null;
+  /** Why the version of a copy that was found could not be read. */
+  unreadable?: string;
 }
 
 const GATE_ROLE: Record<Exclude<FamilyTool, 'conductor'>, GateRole> = {
@@ -106,18 +132,95 @@ function conductorSource(repoRoot: string, dir: string): InstalledSource {
   return modules !== null && own !== null && own.startsWith(`${modules}${path.sep}`) ? 'node_modules' : 'running';
 }
 
-/** The copy `conductor run` would start for this gate here, asked for its version the way a run asks. */
-function installedGate(tool: Exclude<FamilyTool, 'conductor'>, policy: Policy | null, options: DoctorOptions): Installed {
+/**
+ * Whether the version probe of a policy `command:` asks the gate, and not a
+ * wrapper that starts it. Resolution falls back to asking the command itself,
+ * which for `pnpm exec dep-guard` is the version of pnpm; a run compares that
+ * with the pin and refuses it, and here it would read as the gate's own.
+ *
+ * True when the command is named as the gate, or when the probe goes through
+ * a script the args hand to an interpreter (scriptVersionProbe,
+ * src/resolve.ts). That script must be written as a path or with an
+ * extension, since a bare word is as likely a subcommand (`exec`), and any
+ * option before it must carry its value after an `=`: in `node -r ./setup.js`
+ * the file belongs to the option, and node answers for itself. What a script
+ * prints is taken as the gate's version; one that is itself a wrapper is not
+ * recognised.
+ */
+function probeAsksTheGate(gate: GatePolicy, binary: ResolvedBinary): boolean {
+  if (binary.source !== 'policy' || commandIsGateProgram(gate)) {
+    return true;
+  }
+  const spec = profileFor(gate.product).versionProbe;
+  if (spec === null || binary.versionProbe === null || binary.command !== gate.command) {
+    return false;
+  }
+  const before = binary.versionProbe.argv.slice(0, -spec.argv.length);
+  const script = before.pop();
+  return script !== undefined && /[\\/.]/.test(script) && before.every((arg) => arg.includes('='));
+}
+
+/**
+ * Asks a gate for its version as a run does (the same program, arguments,
+ * directory, environment and pattern), under doctor's own limit and with
+ * SIGKILL at the end of it, so a gate that ignores SIGTERM cannot hold it.
+ */
+function askVersion(
+  gate: GatePolicy,
+  binary: ResolvedBinary,
+  repoRoot: string,
+  limitMs: number
+): { version: string } | { version: null; unreadable: string } {
+  if (!probeAsksTheGate(gate, binary)) {
+    return {
+      version: null,
+      unreadable: 'the policy command is a wrapper, whose own version is not the version of the gate',
+    };
+  }
+  const nothing = { version: null, unreadable: 'its --version did not print one' };
+  const spec = profileFor(gate.product).versionProbe;
+  if (spec === null || binary.versionProbe === null) {
+    return nothing;
+  }
+  const probe = spawnSync(binary.versionProbe.command, binary.versionProbe.argv, {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env: gateChildEnv(process.env),
+    timeout: limitMs,
+    killSignal: 'SIGKILL',
+  });
+  if ((probe.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+    return { version: null, unreadable: 'its --version did not finish in time' };
+  }
+  if (probe.status !== 0 || typeof probe.stdout !== 'string') {
+    return nothing;
+  }
+  const match = spec.pattern.exec(probe.stdout.trim().split('\n')[0]?.trim() ?? '');
+  const version = match === null ? '' : (match[1] ?? match[0]).replace(/^v/, '');
+  return isSemver(version) ? { version } : nothing;
+}
+
+/** The copy `conductor run` would start for this gate here; null when the policy does not enable it. */
+function installedGate(
+  tool: Exclude<FamilyTool, 'conductor'>,
+  policy: Policy | null,
+  options: DoctorOptions
+): Installed | null {
   const role = GATE_ROLE[tool];
+  // With no policy file at all, all three are asked about: nothing has been
+  // switched off, and the question is about the machine.
   const gate: GatePolicy = policy?.gates[role] ?? {
     role,
     product: PRODUCT_FOR_ROLE[role],
-    enabled: true,
+    enabled: policy === null,
     stage: DEFAULT_STAGE_FOR_ROLE[role],
     enforce: true,
     excludedByCli: false,
     options: {},
   };
+  if (!gate.enabled) {
+    return null;
+  }
   let binary: ResolvedBinary | null;
   try {
     binary = resolveGateBinary(gate, options.repoRoot, options.pathValue);
@@ -131,13 +234,8 @@ function installedGate(tool: Exclude<FamilyTool, 'conductor'>, policy: Policy | 
   if (binary === null) {
     return { tool, source: null, found: false, version: null };
   }
-  const probe = probeVersion(binary, gate.product, options.repoRoot, resolveTimeLimit(gate, undefined));
-  return {
-    tool,
-    source: binary.source,
-    found: true,
-    version: probe.kind === 'version' && isSemver(probe.value) ? probe.value : null,
-  };
+  const { probeLimitMs = PROBE_LIMIT_MS } = options;
+  return { tool, source: binary.source, found: true, ...askVersion(gate, binary, options.repoRoot, probeLimitMs) };
 }
 
 /**
@@ -170,14 +268,31 @@ function toolReport(installed: Installed, lookup: Lookup, repoRoot: string): Too
   let state: ToolState;
   if (!installed.found) {
     state = 'not-installed';
-  } else if (published === null) {
+  } else if (!lookup.ok) {
     state = 'could-not-look-up';
   } else if (version === null) {
     state = 'could-not-look-up';
-    failure = { reason: 'installed-version-unreadable', detail: 'its --version did not print one' };
+    failure = {
+      reason: 'installed-version-unreadable',
+      detail: installed.unreadable ?? 'its --version did not print one',
+    };
   } else {
-    const order = compareSemver(version, published.version);
-    state = order === 0 ? 'up-to-date' : order > 0 ? 'ahead' : 'behind';
+    const order = compareSemver(version, lookup.published.version);
+    if (order <= 0) {
+      state = order === 0 ? 'up-to-date' : 'behind';
+    } else if (compareSemver(version, lookup.newestOfAll) > 0) {
+      state = 'ahead';
+    } else if (lookup.younger.some((each) => compareSemver(version, each) === 0)) {
+      state = 'inside-window';
+    } else {
+      // Neither ahead nor a release that only has to wait: not a state that
+      // may read as fine, and there is no newer version to recommend yet.
+      state = 'could-not-look-up';
+      failure = {
+        reason: 'installed-version-not-comparable',
+        detail: 'it is newer, but it is deprecated, a prerelease or not published',
+      };
+    }
   }
   return {
     tool,
@@ -196,6 +311,22 @@ function toolReport(installed: Installed, lookup: Lookup, repoRoot: string): Too
   };
 }
 
+/** A gate the policy does not enable: `conductor run` never starts it, and neither does this. */
+function notEnabled(tool: FamilyTool): ToolReport {
+  return {
+    tool,
+    package: FAMILY_PACKAGES[tool],
+    state: 'not-enabled',
+    installed: null,
+    source: null,
+    published: null,
+    publishedAt: null,
+    insideWindow: null,
+    upgradeCommand: null,
+    failure: null,
+  };
+}
+
 /** 2 when anything could not be looked up, then 1 when a tool is behind or not installed, then 0. */
 function exitCodeFor(tools: ToolReport[]): number {
   if (tools.some((each) => each.failure !== null)) {
@@ -207,7 +338,7 @@ function exitCodeFor(tools: ToolReport[]): number {
 /** Throws only for a policy file that cannot be used, and then before any request. */
 export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
   const policy = policyHere(options.repoRoot);
-  const installed = TOOLS.map((tool): Installed =>
+  const installed = TOOLS.map((tool): Installed | null =>
     tool === 'conductor'
       ? {
           tool,
@@ -218,16 +349,20 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
       : installedGate(tool, policy, options)
   );
   const now = (options.now ?? Date.now)();
-  const lookups = await Promise.all(
-    TOOLS.map((tool) =>
-      lookupPublished(tool, {
+  const tools = await Promise.all(
+    TOOLS.map(async (tool, index) => {
+      const each = installed[index] ?? null;
+      if (each === null) {
+        return notEnabled(tool);
+      }
+      const lookup = await lookupPublished(tool, {
         fetch: options.fetch ?? globalThis.fetch,
         now,
         ...(options.lookupTimeoutMs === undefined ? {} : { lookupTimeoutMs: options.lookupTimeoutMs }),
-      })
-    )
+      });
+      return toolReport(each, lookup, options.repoRoot);
+    })
   );
-  const tools = installed.map((each, index) => toolReport(each, lookups[index]!, options.repoRoot));
   return {
     version: 1,
     checkedAt: new Date(now).toISOString(),
@@ -247,7 +382,15 @@ function toolLine(report: ToolReport): string {
     tool === 'conductor' ? '' : `gates.${GATE_ROLE[tool]}.command in ${POLICY_FILE_NAME}`;
   const where = source === null ? '' : ` (${placeOf(source)})`;
   let line: string;
-  if (state === 'not-installed') {
+  if (state === 'not-enabled') {
+    line = `${tool} (not enabled in the policy): installed version not checked.`;
+  } else if (state === 'inside-window') {
+    line =
+      `${tool} ${installed}${where}: up to date with ${installed}, a release inside the minimum release age; ` +
+      `the newest release past it is ${published}.`;
+  } else if (failure?.reason === 'installed-version-not-comparable') {
+    line = `${tool} ${installed}${where}: could not compare it with the published ${published}: ${failure.detail}.`;
+  } else if (state === 'not-installed') {
     const why = source === 'policy' ? ` (${command} names no file)` : '';
     line =
       failure === null
@@ -262,7 +405,7 @@ function toolLine(report: ToolReport): string {
     const words = state === 'behind' ? 'behind' : state === 'ahead' ? 'ahead' : 'up to date';
     line = `${tool} ${installed}${where}, published ${published}: ${words}.`;
   }
-  if (insideWindow !== null) {
+  if (insideWindow !== null && !(state === 'inside-window' && insideWindow.version === installed)) {
     line +=
       ` ${insideWindow.version} was published less than ${MINIMUM_RELEASE_AGE_DAYS} days ago and ` +
       `clears the minimum release age at ${insideWindow.clearsAt}.`;

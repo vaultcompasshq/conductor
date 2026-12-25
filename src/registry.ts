@@ -35,6 +35,8 @@ export const MINIMUM_RELEASE_AGE_DAYS = 7;
 
 const WINDOW_MS = MINIMUM_RELEASE_AGE_DAYS * 24 * 60 * 60 * 1000;
 
+const CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+
 /** The whole lookup, body included, for one package. */
 export const LOOKUP_TIMEOUT_MS = 10_000;
 
@@ -59,6 +61,7 @@ export type LookupFailureReason =
   | 'unexpected-body'
   | 'invalid-version'
   | 'missing-publish-time'
+  | 'clock-or-registry-time-wrong'
   | 'no-version-old-enough';
 
 export interface Release {
@@ -66,13 +69,21 @@ export interface Release {
   publishedAt: string;
 }
 
-/** The newest release, when it is younger than the minimum release age. */
+/** The newest release that is not deprecated, when it is younger than the minimum release age. */
 export interface InsideWindow extends Release {
   clearsAt: string;
 }
 
 export type Lookup =
-  | { ok: true; published: Release; insideWindow: InsideWindow | null }
+  | {
+      ok: true;
+      published: Release;
+      insideWindow: InsideWindow | null;
+      /** Every stable version that is not deprecated and is younger than the minimum release age. */
+      younger: string[];
+      /** The newest stable version there is, deprecated or not. */
+      newestOfAll: string;
+    }
   | { ok: false; reason: LookupFailureReason; detail: string; insideWindow: InsideWindow | null };
 
 class LookupError extends Error {
@@ -184,7 +195,27 @@ async function readCapped(response: Response): Promise<string> {
   }
 }
 
-async function requestDocument(name: string, fetchLike: FetchLike, signal: AbortSignal): Promise<string> {
+function clockWrong(): LookupError {
+  return new LookupError(
+    'clock-or-registry-time-wrong',
+    'the clock of this machine and the times from the registry do not agree'
+  );
+}
+
+/**
+ * Refuses an answer whose Date header is more than a day from this machine's
+ * clock: every age here is measured from that clock, and one that is ahead
+ * would let a release out of the window early. A header that is missing or is
+ * no date proves nothing, and the lookup goes on. Its text is never printed.
+ */
+function refuseWrongClock(response: Response, now: number): void {
+  const said = Date.parse(response.headers.get('date') ?? '');
+  if (!Number.isNaN(said) && Math.abs(said - now) > CLOCK_TOLERANCE_MS) {
+    throw clockWrong();
+  }
+}
+
+async function requestDocument(name: string, fetchLike: FetchLike, signal: AbortSignal, now: number): Promise<string> {
   let response: Response;
   try {
     response = await fetchLike(`${REGISTRY}${name.replace('/', '%2f')}`, {
@@ -195,6 +226,7 @@ async function requestDocument(name: string, fetchLike: FetchLike, signal: Abort
       signal,
     });
     if (response.status === 200) {
+      refuseWrongClock(response, now);
       return await readCapped(response);
     }
   } catch (error) {
@@ -209,14 +241,21 @@ async function requestDocument(name: string, fetchLike: FetchLike, signal: Abort
   throw new LookupError('bad-status', `the registry answered with HTTP status ${Number(response.status)}`);
 }
 
+interface PublishedVersion extends Release {
+  time: number;
+  deprecated: boolean;
+}
+
 /**
- * The releases in a registry document, newest first, prereleases left out.
+ * The stable versions in a registry document, newest first, the deprecated
+ * ones marked. A `deprecated` that is not text fails the lookup, and the text
+ * itself goes nowhere.
  *
  * From `versions`, never from `time`, which keeps the entry of a version that
  * was unpublished; and never from `dist-tags`, which is what somebody pointed
  * at rather than what is old enough.
  */
-function releasesIn(text: string, name: string): Array<Release & { time: number }> {
+function releasesIn(text: string, name: string, now: number): PublishedVersion[] {
   let document: unknown;
   try {
     document = JSON.parse(text);
@@ -227,8 +266,8 @@ function releasesIn(text: string, name: string): Array<Release & { time: number 
     throw unexpectedBody();
   }
   const times = isRecord(document.time) ? document.time : {};
-  const releases: Array<Release & { time: number }> = [];
-  for (const version of Object.keys(document.versions)) {
+  const releases: PublishedVersion[] = [];
+  for (const [version, entry] of Object.entries(document.versions)) {
     const parsed = parseVersion(version);
     if (parsed === null) {
       throw new LookupError('invalid-version', 'the answer lists a version that is not a semantic version');
@@ -240,7 +279,14 @@ function releasesIn(text: string, name: string): Array<Release & { time: number 
     if (time === null) {
       throw new LookupError('missing-publish-time', 'the answer has no usable publish time for a version');
     }
-    releases.push({ version, publishedAt: new Date(time).toISOString(), time });
+    if (time > now) {
+      throw clockWrong();
+    }
+    const deprecated = isRecord(entry) && Object.hasOwn(entry, 'deprecated') ? entry.deprecated : '';
+    if (!isRecord(entry) || typeof deprecated !== 'string') {
+      throw unexpectedBody();
+    }
+    releases.push({ version, publishedAt: new Date(time).toISOString(), time, deprecated: deprecated !== '' });
   }
   return releases.sort((a, b) => compareSemver(b.version, a.version));
 }
@@ -264,27 +310,35 @@ export async function lookupPublished(
     );
   });
   try {
-    const text = await Promise.race([requestDocument(name, options.fetch, controller.signal), deadline]);
-    const releases = releasesIn(text, name);
+    const text = await Promise.race([requestDocument(name, options.fetch, controller.signal, options.now), deadline]);
+    const all = releasesIn(text, name, options.now);
+    const releases = all.filter((release) => !release.deprecated);
+    const oldEnough = (release: PublishedVersion): boolean => options.now - release.time >= WINDOW_MS;
     const newest = releases[0];
     const insideWindow =
-      newest === undefined || options.now - newest.time >= WINDOW_MS
+      newest === undefined || oldEnough(newest)
         ? null
         : {
             version: newest.version,
             publishedAt: newest.publishedAt,
             clearsAt: new Date(newest.time + WINDOW_MS).toISOString(),
           };
-    const published = releases.find((release) => options.now - release.time >= WINDOW_MS);
+    const published = releases.find(oldEnough);
     if (published === undefined) {
       return {
         ok: false,
         reason: 'no-version-old-enough',
-        detail: `no published version is at least ${MINIMUM_RELEASE_AGE_DAYS} days old`,
+        detail: `no published version is both at least ${MINIMUM_RELEASE_AGE_DAYS} days old and not deprecated`,
         insideWindow,
       };
     }
-    return { ok: true, published: { version: published.version, publishedAt: published.publishedAt }, insideWindow };
+    return {
+      ok: true,
+      published: { version: published.version, publishedAt: published.publishedAt },
+      insideWindow,
+      younger: releases.filter((release) => !oldEnough(release)).map((release) => release.version),
+      newestOfAll: all[0]!.version,
+    };
   } catch (error) {
     const failure = error instanceof LookupError ? error : unexpectedBody();
     return { ok: false, reason: failure.reason, detail: failure.message, insideWindow: null };

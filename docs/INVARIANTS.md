@@ -5428,7 +5428,7 @@ it").
 ## Conductor's own registry lookup is in doctor, and nowhere else
 
 New with issue 185. `conductor doctor` compares the installed conductor and
-the three family gates with what npm has published. Four rules hold it.
+the three family gates with what npm has published. These rules hold it.
 
 ONLY DOCTOR LOOKS ANYTHING UP. `conductor run`, `conductor init` and the hook
 make no network request of conductor's own (a gate may make its own, as
@@ -5440,15 +5440,23 @@ parsed source by tests/doctor-import-graph.test.ts ("loads neither doctor.ts
 nor registry.ts with the CLI or from the run and init modules", "has one
 import() in the whole source, of doctor.js, inside the doctor command",
 "loads registry.ts from doctor.ts alone" and "imports no network module
-anywhere, and names a network global in the doctor command modules only"),
-and on the build by tests/doctor.test.ts ("leaves run and init as they are
-with the lookup modules removed, and neither ever calls fetch"). What that
-does not see: a dependency (commander, ajv, yaml) that made a request.
+anywhere, and names a network global in the doctor command modules only", and
+"sees fetch and registry.ts in every spelling it claims to", which holds the
+check itself to `globalThis['fetch']` and to a path such as
+`../src/registry.js`), and on the build by tests/doctor.test.ts ("leaves run
+and init as they are with the lookup modules removed, and neither ever calls
+fetch"). What the source check cannot see: a program that is spawned and makes
+the request (curl, npm, a gate), a request made by a dependency (commander,
+ajv, yaml), and a name put together at run time (`globalThis['fe' + 'tch']`).
 
-PACKAGE NAMES ONLY. One GET per name in src/registry.ts#FAMILY_PACKAGES to the
-public registry, with two fixed headers, no credentials and redirects
-refused. It is not made through npm or pnpm, which would attach the user's
-token and follow a private registry's configuration, and no `.npmrc` is read.
+PACKAGE NAMES ONLY. One GET for conductor and for each enabled gate, by its
+name in src/registry.ts#FAMILY_PACKAGES, to the public registry, with two
+fixed headers, no credentials and redirects refused. Each request is aborted
+once its answer has been read or given up on, and the body is read no further
+than the size cap: tests/doctor.test.ts ("aborts every request it is done
+with: answered, refused, or timed out" and "stops reading at the size cap,
+long before the end of the body"). It is not made through npm or pnpm, which
+would attach the user's token and follow a private registry's configuration, and no `.npmrc` is read.
 Pinned by tests/doctor.test.ts ("is one GET per package name, with two fixed
 headers and nothing else"), on what conductor hands to fetch; the headers
 Node's fetch adds by itself (host, connection and the like) are not pinned.
@@ -5462,7 +5470,38 @@ checks the two against each other. Pinned by tests/doctor.test.ts ("compares
 with the newest version old enough, and names the newer one inside the window
 with the date it clears", "never names a version inside the window in an
 upgrade command" and "takes a version exactly 7 days old, and not one a
-millisecond younger").
+millisecond younger"). A deprecated version is never chosen either: "skips a
+deprecated version, both as the published one and as the one inside the
+window" in tests/doctor.test.ts. An installed release that is itself inside
+the window is its own state and never `ahead`: "says an installed release
+still inside the window is inside it, never ahead, and exits 0" in
+tests/doctor.test.ts.
+
+THE WINDOW DEPENDS ON THIS MACHINE'S CLOCK. A clock that is ahead would let a
+release out early, so a publish time later than now fails the lookup, and so
+does an answer whose `Date` header is more than 24 hours from the clock
+(src/registry.ts#refuseWrongClock). KNOWN-OPEN: when that header is missing or
+is no date, the lookup goes on, and a clock wrong by less than a day is not
+noticed. Pinned by the clock cases under tests/doctor.test.ts ("a failed
+lookup is never up to date") and by tests/doctor.test.ts ("goes on when the
+Date header is within a day of this clock, missing, or no date").
+
+ONLY WHAT A RUN WOULD START IS STARTED, AND ONLY THE GATE ANSWERS FOR THE GATE.
+Doctor executes the program of each gate the policy enables, with
+`--version`, and of no other gate (src/doctor.ts#installedGate), pinned by
+tests/doctor.test.ts ("is listed, not started, not looked up, and does not
+count toward the exit code"). It asks under its own 10 second limit, with
+SIGKILL at the end of it (src/doctor.ts#askVersion), and a run's limits are
+untouched: tests/doctor.test.ts ("is killed at the limit even when it ignores
+SIGTERM, and is said to have timed out"). A policy `command:` that is a wrapper
+answers `--version` for itself, so it is not asked and the version is unread
+(src/doctor.ts#probeAsksTheGate): tests/doctor.test.ts ("does not take the
+version of pnpm for the version of dep-guard, and does not start it" and
+"does not take the version of node for the version of vault-guard, with the
+preloaded file there or not"). KNOWN-OPEN: a script handed to an interpreter is
+taken at its word, so a script that is itself a wrapper is not noticed; and
+doctor reads the probe's output with its own copy of the few lines in
+src/gate-runner.ts#probeVersion, which nothing holds to each other.
 
 A FAILED LOOKUP IS NEVER UP TO DATE. Every way the lookup can go wrong is its
 own outcome with exit 2 (src/doctor.ts#exitCodeFor), for that tool alone.

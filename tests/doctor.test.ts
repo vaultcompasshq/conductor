@@ -6,12 +6,12 @@
 
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { type DoctorOptions, type DoctorReport, type ToolReport, renderDoctorText, runDoctor } from '../src/doctor.js';
+import { type DoctorOptions, type DoctorReport, PROBE_LIMIT_MS, type ToolReport, renderDoctorText, runDoctor } from '../src/doctor.js';
 import { type FetchLike, MAX_RESPONSE_BYTES, MINIMUM_RELEASE_AGE_DAYS } from '../src/registry.js';
 import { childEnv, shimGit } from './helpers/child-env.js';
 import { CLEAN_DEP_GUARD, CLEAN_INTENT_GUARD, CLEAN_VAULT_GUARD, stubGate } from './helpers/stub-gate.js';
@@ -44,6 +44,15 @@ function packument(name: string, times: Record<string, string>): Record<string, 
     versions: Object.fromEntries(Object.keys(times).map((version) => [version, { name, version }])),
     time: { created: daysAgo(400), modified: daysAgo(0), ...times },
   };
+}
+
+/** The same, with a `deprecated` field on the versions named. */
+function deprecating(name: string, times: Record<string, string>, deprecated: Record<string, unknown>): Record<string, unknown> {
+  const document = packument(name, times);
+  for (const [version, value] of Object.entries(deprecated)) {
+    (document.versions as Record<string, Record<string, unknown>>)[version]!.deprecated = value;
+  }
+  return document;
 }
 
 const PACKAGES = [
@@ -241,7 +250,7 @@ describe('the installed version is the one conductor run would resolve', () => {
     const command = stubGate(tempDir(), 'vault-guard', { version: '0.5.0' });
     writeFileSync(
       path.join(repoRoot, '.guardrails.yaml'),
-      `version: 1\ngates:\n  secrets:\n    product: vault-guard\n    enabled: false\n    command: ${command}\n`
+      `version: 1\ngates:\n  secrets:\n    product: vault-guard\n    command: ${command}\n`
     );
     const report = await doctor({ repoRoot });
     expect(tool(report, 'vault-guard')).toMatchObject({ state: 'behind', installed: '0.5.0', source: 'policy' });
@@ -275,6 +284,144 @@ describe('the installed version is the one conductor run would resolve', () => {
     };
     await expect(doctor({ repoRoot, fetch: counting })).rejects.toThrow('.guardrails.yaml');
     expect(calls).toBe(0);
+  });
+});
+
+/** An executable script that records that it was started, then runs `body`. */
+function recordingScript(dir: string, name: string, body: string): { file: string; started: () => boolean } {
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name);
+  const log = path.join(tempDir(), 'started');
+  writeFileSync(file, `#!/bin/sh\necho started >> ${log}\n${body}\n`);
+  chmodSync(file, 0o755);
+  return { file, started: () => existsSync(log) };
+}
+
+function policyRepo(gates: string): string {
+  const repoRoot = tempDir();
+  writeFileSync(path.join(repoRoot, '.guardrails.yaml'), `version: 1\ngates:\n${gates}`);
+  return repoRoot;
+}
+
+describe('a policy command that is a wrapper', () => {
+  const WRAPPER = 'the policy command is a wrapper, whose own version is not the version of the gate';
+
+  function expectRefused(report: DoctorReport, name: string): void {
+    expect(report.exitCode).toBe(2);
+    expect(tool(report, name)).toMatchObject({
+      state: 'could-not-look-up',
+      installed: null,
+      source: 'policy',
+      published: '1.0.0',
+      upgradeCommand: null,
+      failure: { reason: 'installed-version-unreadable', detail: WRAPPER },
+    });
+    expect(line(report, name)).toBe(
+      `${name} (the policy command): could not look up the installed version: ${WRAPPER}. Published 1.0.0.`
+    );
+  }
+
+  it('does not take the version of pnpm for the version of dep-guard, and does not start it', async () => {
+    const pnpm = recordingScript(tempDir(), 'pnpm', 'echo 10.28.0');
+    const repoRoot = policyRepo(
+      `  dependencies:\n    product: dep-guard\n    command: ${pnpm.file}\n    args: [exec, dep-guard, scan]\n`
+    );
+    expectRefused(await doctor({ repoRoot }), 'dep-guard');
+    // Nor when the repository holds something named like the subcommand.
+    mkdirSync(path.join(repoRoot, 'exec'));
+    expectRefused(await doctor({ repoRoot }), 'dep-guard');
+    expect(pnpm.started()).toBe(false);
+  });
+
+  it('does not take the version of node for the version of vault-guard, with the preloaded file there or not', async () => {
+    const repoRoot = policyRepo(
+      `  secrets:\n    product: vault-guard\n    command: ${process.execPath}\n    args: [-r, ./setup.js, ./gone/vault-guard.js, scan]\n`
+    );
+    expectRefused(await doctor({ repoRoot }), 'vault-guard');
+    writeFileSync(path.join(repoRoot, 'setup.js'), '');
+    expectRefused(await doctor({ repoRoot }), 'vault-guard');
+  });
+
+  it('does not take the version of a script that is run through node and is not named like the gate', async () => {
+    const script = path.join(tempDir(), 'dispatch.js');
+    writeFileSync(script, 'console.log("7.0.0");\n');
+    const repoRoot = policyRepo(`  secrets:\n    product: vault-guard\n    command: ${script}\n    args: [vault-guard, scan]\n`);
+    expectRefused(await doctor({ repoRoot }), 'vault-guard');
+  });
+
+  it('still asks the script an interpreter is handed, and a gate run through node', async () => {
+    const scripts = tempDir();
+    writeFileSync(path.join(scripts, 'run.cjs'), 'console.log("0.9.0");\n');
+    writeFileSync(path.join(scripts, 'vault-guard.js'), 'console.log("0.8.0");\n');
+    const repoRoot = policyRepo(
+      `  dependencies:\n    product: dep-guard\n    command: ${process.execPath}\n    args: [${path.join(scripts, 'run.cjs')}, scan]\n` +
+        `  secrets:\n    product: vault-guard\n    command: ${path.join(scripts, 'vault-guard.js')}\n`
+    );
+    const report = await doctor({ repoRoot });
+    expect(tool(report, 'dep-guard')).toMatchObject({ state: 'behind', installed: '0.9.0' });
+    expect(tool(report, 'vault-guard')).toMatchObject({ state: 'behind', installed: '0.8.0' });
+  });
+});
+
+describe('a gate the policy does not enable', () => {
+  it('is listed, not started, not looked up, and does not count toward the exit code', async () => {
+    const bin = tempDir();
+    const dep = recordingScript(bin, 'dep-guard', 'echo 0.1.0');
+    const intent = recordingScript(bin, 'intent-guard', 'echo 0.1.0');
+    stubGate(bin, 'vault-guard', { version: '1.0.0' });
+    // One switched off, one enabled, one with no entry at all.
+    const repoRoot = policyRepo('  dependencies:\n    product: dep-guard\n    enabled: false\n  secrets:\n    product: vault-guard\n');
+    const asked: string[] = [];
+    const inner = registry({ [DEP]: () => new Response('', { status: 500 }) });
+    const report = await doctor({
+      repoRoot,
+      pathValue: bin,
+      fetch: (url, init) => {
+        asked.push(url);
+        return inner(url, init);
+      },
+    });
+    expect(asked).toEqual([URLS[0], URLS[2]]);
+    expect(dep.started()).toBe(false);
+    expect(intent.started()).toBe(false);
+    expect(report.exitCode).toBe(0);
+    expect(tool(report, 'dep-guard')).toEqual({
+      tool: 'dep-guard',
+      package: DEP,
+      state: 'not-enabled',
+      installed: null,
+      source: null,
+      published: null,
+      publishedAt: null,
+      insideWindow: null,
+      upgradeCommand: null,
+      failure: null,
+    });
+    expect(line(report, 'dep-guard')).toBe('dep-guard (not enabled in the policy): installed version not checked.');
+    expect(line(report, 'intent-guard')).toBe('intent-guard (not enabled in the policy): installed version not checked.');
+    expect(tool(report, 'vault-guard').state).toBe('up-to-date');
+  });
+});
+
+describe('a --version that never ends', () => {
+  it('is killed at the limit even when it ignores SIGTERM, and is said to have timed out', async () => {
+    const bin = binWith(ALL_AT_1);
+    // Ends by itself after 30 seconds, so a limit that does not hold fails here and does not hang the suite.
+    recordingScript(bin, 'dep-guard', "trap '' TERM\necho 1.0.0\ni=0\nwhile [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done");
+    const started = Date.now();
+    const report = await doctor({ pathValue: `${bin}${path.delimiter}/bin${path.delimiter}/usr/bin`, probeLimitMs: 500 });
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(report.exitCode).toBe(2);
+    expect(tool(report, 'dep-guard')).toMatchObject({
+      state: 'could-not-look-up',
+      installed: null,
+      failure: { reason: 'installed-version-unreadable', detail: 'its --version did not finish in time' },
+    });
+    expect(tool(report, 'vault-guard').state).toBe('up-to-date');
+  }, 60_000);
+
+  it('has a limit of 10 seconds of its own', () => {
+    expect(PROBE_LIMIT_MS).toBe(10_000);
   });
 });
 
@@ -324,17 +471,77 @@ describe('published means at least the minimum release age old', () => {
     expect(tool(await at(NOW - 7 * DAY + 1), 'dep-guard').published).toBe('1.0.0');
   });
 
-  it('says ahead, not up to date, for an installed version still inside the window', async () => {
-    const report = await doctor({
-      conductor: { version: '1.1.0', dir: tempDir() },
-      fetch: registry({
-        '@vaultcompass/conductor': () => json(packument('@vaultcompass/conductor', { '1.0.0': daysAgo(100), '1.1.0': daysAgo(2) })),
-      }),
+  const conductorAt = (version: string, times: Record<string, string>, deprecated: Record<string, unknown> = {}) =>
+    doctor({
+      conductor: { version, dir: tempDir() },
+      fetch: registry({ '@vaultcompass/conductor': () => json(deprecating('@vaultcompass/conductor', times, deprecated)) }),
+    });
+
+  it('says an installed release still inside the window is inside it, never ahead, and exits 0', async () => {
+    const report = await conductorAt('1.1.0', { '1.0.0': daysAgo(100), '1.1.0': daysAgo(2) });
+    expect(report.exitCode).toBe(0);
+    expect(tool(report, 'conductor')).toMatchObject({
+      state: 'inside-window',
+      installed: '1.1.0',
+      published: '1.0.0',
+      insideWindow: { version: '1.1.0', clearsAt: '2026-12-29T12:00:00.000Z' },
+      upgradeCommand: null,
+      failure: null,
     });
     expect(line(report, 'conductor')).toBe(
-      'conductor 1.1.0 (this command), published 1.0.0: ahead. ' +
-        '1.1.0 was published less than 7 days ago and clears the minimum release age at 2026-12-29T12:00:00.000Z.'
+      'conductor 1.1.0 (this command): up to date with 1.1.0, a release inside the minimum release age; ' +
+        'the newest release past it is 1.0.0.'
     );
+  });
+
+  it('says so too when a newer release is also inside the window, and names that one', async () => {
+    const report = await conductorAt('1.1.0', { '1.0.0': daysAgo(100), '1.1.0': daysAgo(2), '1.2.0': daysAgo(1) });
+    expect(tool(report, 'conductor').state).toBe('inside-window');
+    expect(line(report, 'conductor')).toBe(
+      'conductor 1.1.0 (this command): up to date with 1.1.0, a release inside the minimum release age; ' +
+        'the newest release past it is 1.0.0. ' +
+        '1.2.0 was published less than 7 days ago and clears the minimum release age at 2026-12-30T12:00:00.000Z.'
+    );
+  });
+
+  it('says ahead only for a version newer than every published stable one, deprecated ones included', async () => {
+    const times = { '1.0.0': daysAgo(100), '1.1.0': daysAgo(30), '1.2.0': daysAgo(2) };
+    const gone = { '1.1.0': 'broken' };
+    expect(tool(await conductorAt('1.3.0', times, gone), 'conductor').state).toBe('ahead');
+    // Newer than the release compared with, and neither ahead nor a release inside the window.
+    for (const version of ['1.1.0', '1.1.5', '1.2.0-rc.1']) {
+      const report = await conductorAt(version, times, gone);
+      expect(report.exitCode).toBe(2);
+      expect(tool(report, 'conductor')).toMatchObject({
+        state: 'could-not-look-up',
+        installed: version,
+        published: '1.0.0',
+        failure: { reason: 'installed-version-not-comparable' },
+      });
+      expect(line(report, 'conductor')).toContain(
+        `conductor ${version} (this command): could not compare it with the published 1.0.0: ` +
+          'it is newer, but it is deprecated, a prerelease or not published.'
+      );
+    }
+  });
+
+  it('skips a deprecated version, both as the published one and as the one inside the window', async () => {
+    const report = await conductorAt(
+      '1.0.0',
+      { '1.0.0': daysAgo(100), '1.1.0': daysAgo(30), '1.2.0': daysAgo(3), '1.3.0': daysAgo(1) },
+      { '1.1.0': 'use 1.2.0 HOSTILE', '1.3.0': 'x', '1.0.0': '' }
+    );
+    expect(tool(report, 'conductor')).toMatchObject({
+      state: 'up-to-date',
+      published: '1.0.0',
+      insideWindow: { version: '1.2.0' },
+    });
+    expect(renderDoctorText(report) + JSON.stringify(report)).not.toContain('HOSTILE');
+  });
+
+  it.each([[true], [1], [null], [{ text: 'x' }]])('fails the lookup on a deprecated field that is not a string: %j', async (value) => {
+    const report = await conductorAt('1.0.0', { '1.0.0': daysAgo(100) }, { '1.0.0': value });
+    expect(tool(report, 'conductor')).toMatchObject({ state: 'could-not-look-up', failure: { reason: 'unexpected-body' } });
   });
 
   it('ignores a version the time map still lists after it was unpublished', async () => {
@@ -356,6 +563,17 @@ describe('a failed lookup is never up to date', () => {
     cause: Object.assign(new Error('getaddrinfo ENOTFOUND registry.npmjs.org'), { code: 'ENOTFOUND' }),
   });
   const hostile = '1.0.1\u001b[31m';
+  const CLOCK = 'the clock of this machine and the times from the registry do not agree';
+  const withDate = (date: string): Response => new Response(JSON.stringify(good()), { status: 200, headers: { date } });
+  const dated = (time: number): Response => withDate(new Date(time).toUTCString());
+
+  it('goes on when the Date header is within a day of this clock, missing, or no date', async () => {
+    for (const answer of [() => dated(NOW - DAY), () => dated(NOW + DAY), () => json(good()), () => withDate('HOSTILE')]) {
+      const report = await doctor({ fetch: registry({ [DEP]: answer }) });
+      expect(tool(report, 'dep-guard').state).toBe('up-to-date');
+      expect(renderDoctorText(report)).not.toContain('HOSTILE');
+    }
+  });
 
   const cases: Array<[string, Answer, string, string]> = [
     ['a DNS failure', () => Promise.reject(dnsFailure), 'unreachable', 'the registry could not be reached (ENOTFOUND)'],
@@ -366,13 +584,18 @@ describe('a failed lookup is never up to date', () => {
     ['JSON null', () => json(null), 'unexpected-body', 'the answer was not the registry document expected'],
     ['a document for another package', () => json({ ...good(), name: 'other' }), 'unexpected-body', 'the answer was not the registry document expected'],
     ['no versions', () => json(without('versions')), 'unexpected-body', 'the answer was not the registry document expected'],
-    ['an empty versions map', () => json({ ...good(), versions: {} }), 'no-version-old-enough', 'no published version is at least 7 days old'],
+    ['an empty versions map', () => json({ ...good(), versions: {} }), 'no-version-old-enough', 'no published version is both at least 7 days old and not deprecated'],
     ['no time map', () => json(without('time')), 'missing-publish-time', 'the answer has no usable publish time for a version'],
     ['a version missing from the time map', () => json({ ...good(), time: {} }), 'missing-publish-time', 'the answer has no usable publish time for a version'],
     ['a publish time that is not an ISO date', () => json(packument(DEP, { '1.0.0': `2020-01-01 ${hostile}` })), 'missing-publish-time', 'the answer has no usable publish time for a version'],
     ['a publish time that is no real date', () => json(packument(DEP, { '1.0.0': '2020-02-31T00:00:00.000Z' })), 'missing-publish-time', 'the answer has no usable publish time for a version'],
     ['a version that is not semver', () => json(packument(DEP, { '1.0.0': daysAgo(100), [hostile]: daysAgo(90) })), 'invalid-version', 'the answer lists a version that is not a semantic version'],
-    ['only versions inside the window', () => json(packument(DEP, { '1.0.0': daysAgo(3) })), 'no-version-old-enough', 'no published version is at least 7 days old'],
+    ['only versions inside the window', () => json(packument(DEP, { '1.0.0': daysAgo(3) })), 'no-version-old-enough', 'no published version is both at least 7 days old and not deprecated'],
+    ['only deprecated versions', () => json(deprecating(DEP, { '1.0.0': daysAgo(90) }, { '1.0.0': 'x' })), 'no-version-old-enough', 'no published version is both at least 7 days old and not deprecated'],
+    ['a version entry that is not an object', () => json({ ...good(), versions: { '1.0.0': 'x' } }), 'unexpected-body', 'the answer was not the registry document expected'],
+    ['a publish time later than now', () => json(packument(DEP, { '1.0.0': daysAgo(100), '0.9.0': new Date(NOW + 1).toISOString() })), 'clock-or-registry-time-wrong', CLOCK],
+    ['a Date header more than a day behind this clock', () => dated(NOW - DAY - 1000), 'clock-or-registry-time-wrong', CLOCK],
+    ['a Date header more than a day ahead of this clock', () => dated(NOW + DAY + 1000), 'clock-or-registry-time-wrong', CLOCK],
     ['a body over the size cap', () => new Response(new Uint8Array(MAX_RESPONSE_BYTES + 1), { status: 200 }), 'too-large', 'the answer was larger than conductor reads'],
   ];
 
@@ -420,6 +643,39 @@ describe('a failed lookup is never up to date', () => {
     }
     expect(tool(report, 'conductor').state).toBe('up-to-date');
     expect(report.exitCode).toBe(2);
+  });
+
+  it('aborts every request it is done with: answered, refused, or timed out', async () => {
+    const signals: AbortSignal[] = [];
+    const inner = registry({
+      [DEP]: () => new Response('', { status: 500 }),
+      '@vaultcompass/vault-guard': () => new Promise<Response>(() => undefined),
+    });
+    await doctor({
+      lookupTimeoutMs: 50,
+      fetch: (url, init) => {
+        expect(init.signal.aborted).toBe(false);
+        signals.push(init.signal);
+        return inner(url, init);
+      },
+    });
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true, true, true]);
+  });
+
+  it('stops reading at the size cap, long before the end of the body', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        sent += 1;
+        if (sent > 100) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const report = await doctor({ fetch: registry({ [DEP]: () => new Response(endless, { status: 200 }) }) });
+    expect(tool(report, 'dep-guard').failure?.reason).toBe('too-large');
+    // The cap, the chunk that crossed it, and what the stream queues ahead.
+    expect(sent).toBeLessThanOrEqual(MAX_RESPONSE_BYTES / chunk.byteLength + 3);
   });
 
   it('exits 2 over 1, and a tool that is not installed keeps that state when its lookup failed', async () => {

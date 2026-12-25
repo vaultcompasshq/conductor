@@ -383,32 +383,57 @@ nothing, changes nothing and writes no file. It prints one line per tool:
 ```
 conductor 1.3.1 (this command), published 1.4.0: behind. Upgrade: npm install -g @vaultcompass/conductor@1.4.0
 dep-guard 0.23.1 (node_modules/.bin), published 0.23.1: up to date.
-vault-guard 1.15.5 (PATH), published 1.15.4: ahead. 1.15.5 was published less than 7 days ago and clears the minimum release age at 2026-12-29T10:00:00.000Z.
-intent-guard: not installed, published 1.13.1. Install: npm install -g @vaultcompass/intent-guard@1.13.1
+vault-guard 1.15.5 (PATH): up to date with 1.15.5, a release inside the minimum release age; the newest release past it is 1.15.4.
+intent-guard (not enabled in the policy): installed version not checked.
 ```
 
 - **Installed** is the copy `conductor run` would start in this repository:
-  the `command` the policy names, else `node_modules/.bin`, else `PATH`,
-  asked for its `--version`. For conductor it is the one you just ran. A
-  gate is reported whether or not the policy enables it. Run it inside a git
-  repository, like `run`; a policy file is not needed. It answers for a
+  the `command` the policy names, else `node_modules/.bin`, else `PATH`. The
+  program of each enabled gate is **executed** with `--version`, and killed
+  if it has not finished within 10 seconds. For conductor it is the one you
+  just ran. Run it inside a git repository, like `run`. It answers for a
   local run: the Action installs its own versions, and a pull-request run
   does not look in `node_modules/.bin`.
-- **Published** is the newest version, prereleases left out, that has been on
-  npm for at least 7 days, the default minimum release age dep-guard holds
-  your own dependencies to. A newer version still inside those 7 days is
-  named with the time it clears them, and is never what the command tells
-  you to install. A different age set in dep-guard's own config is not read.
+- **A policy `command` that is not the gate itself** is asked only through
+  the script it runs. When the command has the gate's name, or its `args`
+  start with a script (`command: /usr/bin/node`, `args: [tools/gate/run.mjs,
+  scan]`), what that prints is taken as the gate's version. Any other command
+  is a wrapper (`pnpm exec dep-guard`, `node -r ./setup.js ...`, a renamed
+  gate program): its own version is not the gate's, so it is not started,
+  and the line says `could not look up the installed version`. A script that
+  is itself a wrapper is not recognised as one.
+- **A gate the policy does not enable**, or has no entry for, is listed and
+  nothing more: it is not started, no request is sent for it, and it does not
+  count toward the exit code. With no policy file, all three gates are
+  checked.
+- **Published** is the newest version, prereleases and deprecated versions
+  left out, that has been on npm for at least 7 days, the default minimum
+  release age dep-guard holds your own dependencies to. A newer version still
+  inside those 7 days is named with the time it clears them, and is never
+  what the command tells you to install. A different age set in dep-guard's
+  own config is not read.
+- **The 7 days are measured with this machine's clock.** The lookup fails
+  when a version was published later than that clock says it is now, or when
+  the `Date` of the answer is more than 24 hours from it. An answer with no
+  readable `Date` is used as it is, and a clock that is wrong by less than a
+  day moves the window by as much.
+- **`ahead`** is only for a version newer than every published stable one. An
+  installed release that is itself inside the 7 days is `inside-window`,
+  shown above. An installed version newer than the published one compared
+  with that is neither (deprecated, a prerelease, or not published) could not
+  be compared, and exits 2.
 - **The upgrade command** names an exact version, never `latest`. For a copy
   in `node_modules/.bin` it is a devDependency command for the package
   manager whose lockfile is at the repository root. Otherwise it is `npm
   install -g`; if you installed the tool globally another way, use that
   package manager with the same version.
-- **The lookup** is one GET to `https://registry.npmjs.org` for each of the
-  four fixed package names, with the headers `accept: application/json` and
-  `user-agent: conductor` and no token. Nothing about the repository, the
-  machine or the installed versions is sent. It does not go through npm or
-  pnpm and reads no `.npmrc`, so a private registry or mirror configured
+- **The lookup** is one GET to `https://registry.npmjs.org` for conductor and
+  one for each enabled gate, by its fixed package name. conductor sets two
+  headers, `accept: application/json` and `user-agent: conductor`, and sends
+  no token; Node adds the transport headers of its own (`host`, `connection`,
+  `accept-encoding` and the like). conductor puts nothing about the
+  repository, the machine or the installed versions in it. It does not
+  go through npm or pnpm and reads no `.npmrc`, so a private registry or mirror configured
   there is not consulted: where only a mirror can be reached, the lookup
   fails and says so. No other conductor command makes this request.
 - **A failed lookup** is `could not look up`, with the reason, and never `up
@@ -420,8 +445,10 @@ intent-guard: not installed, published 1.13.1. Install: npm install -g @vaultcom
   - `version` (1), `checkedAt`, `minimumReleaseAgeDays`, `exitCode`, and
     `tools`, always these four in this order: conductor, dep-guard,
     vault-guard, intent-guard. Every key below is always present.
-  - `tool`, `package`, and `state`: `up-to-date`, `behind`, `ahead`,
-    `not-installed` or `could-not-look-up`.
+  - `tool`, `package`, and `state`: `up-to-date`, `inside-window` (installed
+    is a published release less than 7 days old), `behind`, `ahead`,
+    `not-installed`, `not-enabled` (the policy does not enable the gate; every
+    key below is null) or `could-not-look-up`.
   - `installed`, the version, or null. `source`: `node_modules`, `path`,
     `policy`, `running` (the conductor you ran, when it is not in this
     repository's `node_modules`), or null when nothing was found. `policy`
@@ -432,12 +459,14 @@ intent-guard: not installed, published 1.13.1. Install: npm install -g @vaultcom
   - `upgradeCommand`, for `behind` and `not-installed`, else null.
   - `failure`: `reason` and `detail`, or null. `reason` is `timed-out`,
     `unreachable`, `bad-status`, `too-large`, `unexpected-body`,
-    `invalid-version`, `missing-publish-time`, `no-version-old-enough` or
-    `installed-version-unreadable`. A tool that is not installed and whose
-    lookup failed is `not-installed` with a `failure`.
-- **Exit codes**: 0 when every tool is up to date or ahead; 1 when at least
-  one is behind or not installed; 2 when any lookup failed or the command
-  could not run (outside a git repository, a policy file that does not
+    `invalid-version`, `missing-publish-time`,
+    `clock-or-registry-time-wrong`, `no-version-old-enough`,
+    `installed-version-unreadable` or `installed-version-not-comparable`. A
+    tool that is not installed and whose lookup failed is `not-installed` with a `failure`.
+- **Exit codes**, over conductor and the enabled gates: 0 when every one is up
+  to date, inside the window or ahead; 1 when at least one is behind or not
+  installed; 2 when any version could not be looked up or compared, or the
+  command could not run (outside a git repository, a policy file that does not
   parse, an unknown option or `--format`). 2 wins over 1.
 
 Examples, the same ones `conductor doctor --help` prints:
