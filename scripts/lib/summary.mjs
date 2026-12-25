@@ -41,7 +41,7 @@ export const SUMMARY_UNBUILT =
 /** The longest summary, in characters. Over it, none is shown (fail closed). */
 export const SUMMARY_LIMIT = 12000;
 
-/** How many findings a blocked gate's cell names, and how many limit notes are listed. */
+/** How many findings a blocked gate's cell names, and how many lines of limits are listed (foldNotes). */
 export const FINDINGS_PER_GATE = 3;
 export const LIMITS_MAX = 10;
 const NOTE_MAX = 400;
@@ -866,7 +866,8 @@ function readSection(block, row, limits) {
       case 'note': {
         const note = NOTE_LINE.exec(line);
         if (noteKind(note[1], row.role) === 'lifted') {
-          limits.push({ group: label, text: '- ' + label + ', note ' + note[1] + ': ' + inert(note[2], NOTE_MAX) });
+          const message = inert(note[2], NOTE_MAX);
+          limits.push({ group: label, text: noteLine(label, note[1], 1, false, message), note: { id: note[1], message, raw: note[2] } });
         }
         break;
       }
@@ -1369,9 +1370,56 @@ function foundCell(row, entries) {
 }
 
 /**
+ * A lifted note's line. `times` is how many notes it stands for, `message` the
+ * first one's message, already inert, and `differs` says that not all of them
+ * have that message.
+ */
+function noteLine(gate, id, times, differs, message) {
+  const count = times === 1 ? '' : ', ' + times + ' times' + (differs ? ', the first' : '');
+  return '- ' + gate + ', note ' + id + count + ': ' + message;
+}
+
+/**
+ * THE SAME NOTE ID MORE THAN ONCE FROM ONE GATE IS ONE LINE, where the first
+ * one was: the gate, the id, how many notes, and the first one's message.
+ * Never across gates, so no gate is given another's message. The id is
+ * compared as it is, case included. Messages are compared whole, before they
+ * are escaped and cut, and when any differs from the first the line says the
+ * one shown is the first. The other messages are in the full report, which
+ * this never changes. A limit that is not a note is passed through, and so is
+ * a note that came once, byte for byte. `times` is what the line that counts
+ * what LIMITS_MAX left out adds up.
+ */
+export function foldNotes(limits) {
+  const byKey = new Map();
+  const folded = [];
+  for (const entry of limits) {
+    const key = entry.note === undefined ? undefined : JSON.stringify([entry.group, entry.note.id]);
+    const first = byKey.get(key);
+    if (first !== undefined) {
+      first.times += 1;
+      first.differs ||= entry.note.raw !== first.note.raw;
+      continue;
+    }
+    const kept = { ...entry, times: 1, differs: false };
+    folded.push(kept);
+    if (key !== undefined) {
+      byKey.set(key, kept);
+    }
+  }
+  return folded.map((entry) =>
+    entry.times === 1
+      ? entry
+      : { ...entry, text: noteLine(entry.group, entry.note.id, entry.times, entry.differs, entry.note.message) }
+  );
+}
+
+/**
  * Limits past LIMITS_MAX: every source (the run as a whole, then each gate
  * in the order the report gives them) keeps one line before any keeps a
- * second, and the line about the rest names whose they are.
+ * second, and the line about the rest names whose they are. The rest is
+ * counted in notes, not lines (a folded line stands for `times` of them),
+ * since the full report has each note on its own.
  */
 function capLimits(limits) {
   if (limits.length <= LIMITS_MAX) {
@@ -1392,13 +1440,14 @@ function capLimits(limits) {
     }
   }
   const hidden = limits.filter((entry) => !keep.has(entry));
+  const notesIn = (entries) => entries.reduce((n, entry) => n + (entry.times ?? 1), 0);
   const whose = groups
-    .map((group) => [group, hidden.filter((entry) => entry.group === group).length])
+    .map((group) => [group, notesIn(hidden.filter((entry) => entry.group === group))])
     .filter(([, n]) => n > 0)
     .map(([group, n]) => n + ' about ' + (group === null ? 'the run as a whole' : group));
   return {
     shown: limits.filter((entry) => keep.has(entry)),
-    rest: '- and ' + hidden.length + ' more in the full report: ' + whose.join(', '),
+    rest: '- and ' + notesIn(hidden) + ' more in the full report: ' + whose.join(', '),
   };
 }
 
@@ -1729,7 +1778,7 @@ function summaryLines(reportText, context) {
   const partial = rows.filter((row) =>
     [RESULTS.missing, RESULTS.couldNotRun, RESULTS.checkedNothing, RESULTS.unenforced, RESULTS.unenforcedBlocks].includes(row.result)
   ).length;
-  const limits = [
+  const limits = foldNotes([
     ...(partial === 0
       ? []
       : [
@@ -1742,7 +1791,7 @@ function summaryLines(reportText, context) {
         ]),
     ...head.notCovered.map((line) => ({ group: null, text: '- ' + inert(line, NOTE_MAX) })),
     ...body.limits,
-  ].filter((entry, index, all) => all.findIndex((each) => each.text === entry.text) === index);
+  ]).filter((entry, index, all) => all.findIndex((each) => each.text === entry.text) === index);
   facts.limits = limits.length > 0;
   facts.above = other.length > 0 || facts.rules.length > 0;
   const order = [...rows].sort((a, b) => a.result.group - b.result.group);
