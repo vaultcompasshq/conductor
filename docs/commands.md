@@ -376,7 +376,84 @@ conductor run --format sarif --output conductor.sarif
 conductor run --advisory
 ```
 
+`conductor doctor` says whether the installed conductor, dep-guard,
+vault-guard and intent-guard are behind the published versions. It installs
+nothing, changes nothing and writes no file. It prints one line per tool:
+
+```
+conductor 1.3.1 (this command), published 1.4.0: behind. Upgrade: npm install -g @vaultcompass/conductor@1.4.0
+dep-guard 0.23.1 (node_modules/.bin), published 0.23.1: up to date.
+vault-guard 1.15.5 (PATH), published 1.15.4: ahead. 1.15.5 was published less than 7 days ago and clears the minimum release age at 2026-12-29T10:00:00.000Z.
+intent-guard: not installed, published 1.13.1. Install: npm install -g @vaultcompass/intent-guard@1.13.1
+```
+
+- **Installed** is the copy `conductor run` would start in this repository:
+  the `command` the policy names, else `node_modules/.bin`, else `PATH`,
+  asked for its `--version`. For conductor it is the one you just ran. A
+  gate is reported whether or not the policy enables it. Run it inside a git
+  repository, like `run`; a policy file is not needed. It answers for a
+  local run: the Action installs its own versions, and a pull-request run
+  does not look in `node_modules/.bin`.
+- **Published** is the newest version, prereleases left out, that has been on
+  npm for at least 7 days, the default minimum release age dep-guard holds
+  your own dependencies to. A newer version still inside those 7 days is
+  named with the time it clears them, and is never what the command tells
+  you to install. A different age set in dep-guard's own config is not read.
+- **The upgrade command** names an exact version, never `latest`. For a copy
+  in `node_modules/.bin` it is a devDependency command for the package
+  manager whose lockfile is at the repository root. Otherwise it is `npm
+  install -g`; if you installed the tool globally another way, use that
+  package manager with the same version.
+- **The lookup** is one GET to `https://registry.npmjs.org` for each of the
+  four fixed package names, with the headers `accept: application/json` and
+  `user-agent: conductor` and no token. Nothing about the repository, the
+  machine or the installed versions is sent. It does not go through npm or
+  pnpm and reads no `.npmrc`, so a private registry or mirror configured
+  there is not consulted: where only a mirror can be reached, the lookup
+  fails and says so. No other conductor command makes this request.
+- **A failed lookup** is `could not look up`, with the reason, and never `up
+  to date`: no answer within 10 seconds, a connection or DNS failure, a
+  status other than 200, or an answer that is not the document expected. An
+  installed copy that does not print its version is reported the same way.
+  Each tool is judged alone.
+- `--format text|json`. The JSON is one line:
+  - `version` (1), `checkedAt`, `minimumReleaseAgeDays`, `exitCode`, and
+    `tools`, always these four in this order: conductor, dep-guard,
+    vault-guard, intent-guard. Every key below is always present.
+  - `tool`, `package`, and `state`: `up-to-date`, `behind`, `ahead`,
+    `not-installed` or `could-not-look-up`.
+  - `installed`, the version, or null. `source`: `node_modules`, `path`,
+    `policy`, `running` (the conductor you ran, when it is not in this
+    repository's `node_modules`), or null when nothing was found. `policy`
+    with `not-installed` means the policy's `command` names no file.
+  - `published` and `publishedAt`, or null when the lookup failed.
+  - `insideWindow`: `version`, `publishedAt` and `clearsAt` of the newest
+    version when it is younger than the minimum release age, else null.
+  - `upgradeCommand`, for `behind` and `not-installed`, else null.
+  - `failure`: `reason` and `detail`, or null. `reason` is `timed-out`,
+    `unreachable`, `bad-status`, `too-large`, `unexpected-body`,
+    `invalid-version`, `missing-publish-time`, `no-version-old-enough` or
+    `installed-version-unreadable`. A tool that is not installed and whose
+    lookup failed is `not-installed` with a `failure`.
+- **Exit codes**: 0 when every tool is up to date or ahead; 1 when at least
+  one is behind or not installed; 2 when any lookup failed or the command
+  could not run (outside a git repository, a policy file that does not
+  parse, an unknown option or `--format`). 2 wins over 1.
+
+Examples, the same ones `conductor doctor --help` prints:
+
+```
+# One line per tool. Exit 0: none is behind. 1: one is behind or not
+# installed. 2: a version could not be looked up.
+conductor doctor
+
+# The same facts as one line of JSON for a script.
+conductor doctor --format json
+```
+
 ### Exit codes
+
+These are the exit codes of `conductor run`.
 
 - **0** every enabled gate ran and none blocked.
 - **1** every enabled gate ran and at least one blocked.

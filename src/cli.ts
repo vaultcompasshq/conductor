@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// The umbrella's command-line entry point: two commands, "init" and "run".
+// The umbrella's command-line entry point: "init", "run" and "doctor".
 //
 // Nothing here decides anything. init.ts decides what to write, run.ts
-// decides what to run, exit-codes.ts decides the exit code, and this file
-// parses arguments and prints. That split is what lets every one of those
-// decisions be tested without a subprocess.
+// decides what to run, exit-codes.ts decides the exit code, doctor.ts
+// compares versions, and this file parses arguments and prints. That split
+// is what lets every one of those decisions be tested without a subprocess.
 
 import { Command, CommanderError } from 'commander';
 import {
@@ -331,6 +331,18 @@ const RUN_HELP_EXAMPLES = [
   '  # Report blocking findings without failing the run: exit 1 becomes exit 0.',
   '  # A gate that could not run still exits 2.',
   '  conductor run --advisory',
+].join('\n');
+
+/** The "Examples:" block under `conductor doctor --help`, on the same terms as INIT_HELP_EXAMPLES above. */
+const DOCTOR_HELP_EXAMPLES = [
+  '',
+  'Examples:',
+  '  # One line per tool. Exit 0: none is behind. 1: one is behind or not',
+  '  # installed. 2: a version could not be looked up.',
+  '  conductor doctor',
+  '',
+  '  # The same facts as one line of JSON for a script.',
+  '  conductor doctor --format json',
 ].join('\n');
 
 /**
@@ -1313,6 +1325,37 @@ export function buildProgram(): Command {
         if (gitShim !== null) {
           removeGitShim(gitShim);
         }
+      }
+    });
+
+  program
+    .command('doctor')
+    .description(
+      'Say whether conductor, dep-guard, vault-guard and intent-guard are behind the published versions. ' +
+        'The only command that asks the npm registry; it changes nothing.'
+    )
+    .option('--format <format>', 'output format: text or json', 'text')
+    .addHelpText('after', DOCTOR_HELP_EXAMPLES)
+    .exitOverride()
+    .action(async (options: { format: string }) => {
+      try {
+        if (options.format !== 'text' && options.format !== 'json') {
+          throw new Error(`--format must be "text" or "json", got "${options.format}".`);
+        }
+        const root = repoRoot(process.cwd());
+        // LOADED HERE AND NOWHERE ELSE, never as an import at the top of this
+        // file: it is what reaches src/registry.ts, the one module that uses
+        // the network, and no other command may be able to (issue 185).
+        const { renderDoctorText, runDoctor } = await import('./doctor.js');
+        const report = await runDoctor({
+          repoRoot: root,
+          pathValue: process.env.PATH ?? '',
+          conductor: { version: pkg.version, dir: path.dirname(pkgPath) },
+        });
+        process.stdout.write(options.format === 'json' ? `${JSON.stringify(report)}\n` : renderDoctorText(report));
+        process.exitCode = report.exitCode;
+      } catch (err) {
+        process.exitCode = fail(`conductor: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 

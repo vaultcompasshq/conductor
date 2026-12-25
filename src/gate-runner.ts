@@ -1936,6 +1936,9 @@ export function gateArgs(
  * Never called for a binary the candidate table marks unsafe to ask: the
  * per-command binaries ignore --version and run the gate instead, so a
  * probe there would have side effects on the user's repository.
+ *
+ * Exported for `conductor doctor` (src/doctor.ts), so the version it reports
+ * is read exactly as a run reads it.
  */
 type ProbeResult =
   | { kind: 'version'; value: string }
@@ -1946,7 +1949,7 @@ type ProbeResult =
    */
   | { kind: 'timed-out'; elapsedMs: number; signal: string | null; limit: TimeLimit };
 
-function probeVersion(
+export function probeVersion(
   binary: ResolvedBinary,
   product: Product,
   repoRoot: string,

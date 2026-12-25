@@ -29,7 +29,9 @@ against the previous version is a major release:
 - **CLI flags and exit codes.** The flags of `conductor run` and
   `conductor init`, as documented in [Commands](../commands.md). Exit 0 means
   every enabled gate ran and none blocked, 1 means at least one blocked, 2
-  means a gate could not run or the invocation was refused.
+  means a gate could not run or the invocation was refused. `conductor
+  doctor` has its own exit codes, and they and the keys of its `--format
+  json` output are covered too; its text lines are not.
 - **Policy-file keys.** The keys of `.guardrails.yaml`, as documented in
   [The policy file](../policy-file.md) and declared in
   `schema/guardrails.schema.json` (`$id` `guardrails-1`, `version` the

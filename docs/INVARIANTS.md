@@ -5425,6 +5425,58 @@ every gate line, byte for byte") and tests/path-fallback.test.ts ("writes
 the same step summary and the same comment lead with the note as without
 it").
 
+## Conductor's own registry lookup is in doctor, and nowhere else
+
+New with issue 185. `conductor doctor` compares the installed conductor and
+the three family gates with what npm has published. Four rules hold it.
+
+ONLY DOCTOR LOOKS ANYTHING UP. `conductor run`, `conductor init` and the hook
+make no network request of conductor's own (a gate may make its own, as
+osv-scanner does). The request is made in one module
+(src/registry.ts#lookupPublished), imported by src/doctor.ts alone, which the
+CLI loads with an `import()` inside the doctor action
+(src/cli.ts#buildProgram) and never at the top of the file. Pinned from the
+parsed source by tests/doctor-import-graph.test.ts ("loads neither doctor.ts
+nor registry.ts with the CLI or from the run and init modules", "has one
+import() in the whole source, of doctor.js, inside the doctor command",
+"loads registry.ts from doctor.ts alone" and "imports no network module
+anywhere, and names a network global in the doctor command modules only"),
+and on the build by tests/doctor.test.ts ("leaves run and init as they are
+with the lookup modules removed, and neither ever calls fetch"). What that
+does not see: a dependency (commander, ajv, yaml) that made a request.
+
+PACKAGE NAMES ONLY. One GET per name in src/registry.ts#FAMILY_PACKAGES to the
+public registry, with two fixed headers, no credentials and redirects
+refused. It is not made through npm or pnpm, which would attach the user's
+token and follow a private registry's configuration, and no `.npmrc` is read.
+Pinned by tests/doctor.test.ts ("is one GET per package name, with two fixed
+headers and nothing else"), on what conductor hands to fetch; the headers
+Node's fetch adds by itself (host, connection and the like) are not pinned.
+
+NEVER A RELEASE INSIDE THE WINDOW. The published version compared with, and
+the only one an upgrade command names, is the newest that is at least
+src/registry.ts#MINIMUM_RELEASE_AGE_DAYS old, read from the publish times and
+never from a dist-tag. The command names that exact version, since a tag can
+move before it is run. The number restates dep-guard's default, and nothing
+checks the two against each other. Pinned by tests/doctor.test.ts ("compares
+with the newest version old enough, and names the newer one inside the window
+with the date it clears", "never names a version inside the window in an
+upgrade command" and "takes a version exactly 7 days old, and not one a
+millisecond younger").
+
+A FAILED LOOKUP IS NEVER UP TO DATE. Every way the lookup can go wrong is its
+own outcome with exit 2 (src/doctor.ts#exitCodeFor), for that tool alone.
+Text from the registry is untrusted: a version or a time is used only after it
+matched a strict shape, one that does not match fails the lookup, and nothing
+else from the answer is printed. Pinned by the cases under tests/doctor.test.ts
+("a failed lookup is never up to date"), and for an installed copy that
+prints no version by tests/doctor.test.ts ("says could not look up when the
+installed version cannot be read, never up to date").
+
+It reports and changes nothing: tests/doctor.test.ts ("prints the text
+report, exits 0, 1 and 2, asks for four names and writes nothing") compares
+the repository before and after.
+
 ## The clean-run summary line, and what it may not swallow
 
 A fully clean run prints one line rather than a screenful
@@ -6983,8 +7035,9 @@ Unreleased, issue #55. dep-guard, vault-guard and intent-guard each take a
 path or `--project`, so a script can point any of them at a repository
 without changing into it first; conductor took nothing, which forced a `cd`
 compound onto every scripted call. `--project <dir>` closes that on `init`
-and `run`, the only two commands that resolve a repository root, and it
-changes WHERE the repository is, never WHAT is trusted.
+and `run`, and it changes WHERE the repository is, never WHAT is trusted.
+`conductor doctor` (issue 185) has no `--project`: it resolves the root from
+the working directory with the same `repoRoot`.
 
 OMITTING THE FLAG IS UNTOUCHED, ON BOTH COMMANDS, AND DELIBERATELY NOT
 ROUTED THROUGH THE NEW RESOLVER. A fix round found this the hard way:
