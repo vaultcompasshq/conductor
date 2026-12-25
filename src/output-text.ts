@@ -45,7 +45,16 @@ import { SPEC_DIR } from './intent-spec.js';
 import { POLICY_FILE_NAME, PRODUCT_FOR_ROLE } from './policy.js';
 import { oneLine, summaryField } from './escape.js';
 import { escapeNonAscii } from './policy-diff.js';
-import { SECTION_ROWS_MAX, type Whole, capField, capList, moreNotShown, whereWhole } from './section-caps.js';
+import { INTENT_WARNING } from './rule-ids.js';
+import {
+  FIELD_CHARS_MAX,
+  SECTION_ROWS_MAX,
+  type Whole,
+  capField,
+  capList,
+  moreNotShown,
+  whereWhole,
+} from './section-caps.js';
 import { notCoveredClause } from './unread-manifests.js';
 import {
   type RunResult,
@@ -58,6 +67,14 @@ import {
 /** A field cut to the cap, then escaped: in that order, so no escape is cut in half. */
 function escapedField(text: string, whole: Whole | null, options: { word?: boolean } = {}): string {
   return escapeNonAscii(whole === null ? text : capField(text, whole, options));
+}
+
+/**
+ * Where a field over the cap is whole, for one SARIF does not always carry:
+ * `whole` when one of `texts`, which SARIF does carry, holds it, else 'gate'.
+ */
+function wholeIfIn(text: string, texts: () => string[], whole: Whole): Whole {
+  return text.length <= FIELD_CHARS_MAX || texts().some((each) => each.includes(text)) ? whole : 'gate';
 }
 
 // A file path in a finding is the head's choice on any pull-request run (a
@@ -81,7 +98,11 @@ function subjectLabel(finding: Finding, whole: Whole | null): string {
     case 'paths':
       return (whole === null ? subject.paths : capList(subject.paths, whole)).map(escapeNonAscii).join(', ');
     case 'contract':
-      return subject.category === undefined ? 'intent contract' : `contract: ${subject.category}`;
+      if (subject.category === undefined) {
+        return 'intent contract';
+      }
+      // Capped and not escaped, as the rule id beside it is.
+      return `contract: ${whole === null ? subject.category : capField(subject.category, whole, { word: true })}`;
     case 'none':
       return '';
   }
@@ -333,7 +354,10 @@ function findingLines(
 ): string[] {
   const finding = entry[0] as Finding;
   const marker = partial.thresholdUnknown === true ? ' finding' : finding.blocking ? 'BLOCKING' : '  report';
-  const severity = finding.severityIsDerived ? `${finding.severity}*` : finding.severity;
+  // Text, whatever its type says: dep-guard's normalizer checks only that it
+  // is a string. One word, as the summary's reader takes it.
+  const level = capField(finding.severity, whole, { word: true });
+  const severity = finding.severityIsDerived ? `${level}*` : level;
   const osv = finding.product === 'osv-scanner' && finding.subject.kind === 'package';
   const subject = osv
     ? osvSubject(entry, whole)
@@ -464,13 +488,15 @@ function baseComparisonLines(gate: GateOutcome, whole: Whole): string[] {
     return [];
   }
   const meaning = comparison.policy === 'report' ? 'report (not blocking)' : 'block (blocking)';
+  // The log carries these two only inside conductor's own note about them.
+  const notes = (): string[] => gate.diagnostics.map((diagnostic) => diagnostic.message);
+  const field = (text: string): string => capField(text, wholeIfIn(text, notes, whole));
   return [
     `  base comparison  ${comparison.ref}  introduced ${comparison.introduced}  ` +
       `present-on-base ${comparison.presentOnBase}  present-on-base: ${meaning}`,
     ...comparison.unavailable.map(
       (entry) =>
-        `  base comparison unavailable for ${capField(entry.path, whole)}: ${capField(entry.reason, whole)}; ` +
-        'counted as introduced'
+        `  base comparison unavailable for ${field(entry.path)}: ${field(entry.reason)}; counted as introduced`
     ),
   ];
 }
@@ -632,10 +658,11 @@ function conventionLines(gate: GateOutcome): { under: string[]; chosenBy: string
 }
 
 /**
- * One gate's section. Text of any length a gate printed is cut to one shared
- * cap (src/section-caps.ts) before it is put in a line, and `whole` is where
- * the notice on a cut field sends the reader: the SARIF log for a primary
- * run, the gate itself for a preview, which SARIF does not carry.
+ * One gate's section. A field a gate printed is cut to one shared cap
+ * (src/section-caps.ts) before it is put in a line. `whole` is where the
+ * notice on a cut field sends the reader when the SARIF log carries such a
+ * field: the log for a primary run, the gate itself for a preview, which the
+ * log does not carry. A field the log never has says 'gate' on both.
  *
  * NOT CAPPED: the lists of files on the facts line and the NUMBER of note
  * lines and base-comparison lines, because scripts/lib/summary.mjs reads or
@@ -680,7 +707,8 @@ function gateSection(gate: GateOutcome, verbose: boolean, whole: Whole = 'sarif'
     const convention = conventionLines(gate);
     lines.push(...convention.under);
     if (gate.intent?.note !== undefined) {
-      lines.push(`  note: ${capField(gate.intent.note, whole)}`);
+      // 'gate': the SARIF log does not carry this note.
+      lines.push(`  note: ${capField(gate.intent.note, 'gate')}`);
     }
     if (verbose && convention.chosenBy !== null) {
       lines.push(convention.chosenBy);
@@ -688,7 +716,10 @@ function gateSection(gate: GateOutcome, verbose: boolean, whole: Whole = 'sarif'
   }
 
   if (gate.couldNotRun !== null) {
-    lines.push(`    ${capField(gate.couldNotRun.detail, whole)}`);
+    // The log carries the detail when the finding about this gate repeats it.
+    const { detail } = gate.couldNotRun;
+    const messages = (): string[] => gate.findings.map((finding) => finding.message);
+    lines.push(`    ${capField(detail, wholeIfIn(detail, messages, whole))}`);
     if (gate.couldNotRun.gateSaid !== undefined) {
       lines.push(`    gate said: "${gate.couldNotRun.gateSaid}"`);
     }
@@ -751,7 +782,7 @@ function gateSection(gate: GateOutcome, verbose: boolean, whole: Whole = 'sarif'
     const threshold =
       gate.run.failOn === null
         ? 'threshold not reported'
-        : `threshold ${capField(String(gate.run.failOn), whole, { word: true })}`;
+        : `threshold ${capField(String(gate.run.failOn), 'gate', { word: true })}`; // Not in the SARIF log.
     // "ignored 0" would state a fact the gate never stated for a gate that
     // drops ignored files before they reach its output, and it reads as
     // "nothing was ignored". The normalizer records which is which.
@@ -807,7 +838,12 @@ function gateSection(gate: GateOutcome, verbose: boolean, whole: Whole = 'sarif'
     }
 
     for (const diagnostic of gate.run.diagnostics) {
-      lines.push(`  note ${capField(diagnostic.code, whole, { word: true })}: ${capField(diagnostic.message, whole)}`);
+      // The SARIF log carries one kind of gate note only, intent-guard's
+      // warning (intentWarningNotifications, src/output-sarif.ts).
+      const noteWhole = diagnostic.code === INTENT_WARNING ? whole : 'gate';
+      lines.push(
+        `  note ${capField(diagnostic.code, 'gate', { word: true })}: ${capField(diagnostic.message, noteWhole)}`
+      );
     }
   }
 

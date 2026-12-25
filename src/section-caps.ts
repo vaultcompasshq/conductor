@@ -36,9 +36,12 @@ export const FIELD_CHARS_MAX = 4000;
 export const SECTION_ROWS_MAX = 200_000;
 
 /**
- * Where a reader finds what a cut left out: the SARIF log, which carries
- * every finding and note of a primary run whole, or only the gate itself (its
- * stderr, its partial results, anything in the preview).
+ * Where a reader finds what a cut left out: the SARIF log, or only the gate
+ * itself. SARIF has the findings of a primary run whole, its scalar facts,
+ * skip reason and conductor's own notes. It does not have a gate's note (but
+ * intent-guard's warning), the threshold, the intent note, a whole stderr, the
+ * partial results or anything in the preview but its counts. The caller says
+ * which, and tests/section-caps.test.ts holds it to the log.
  */
 export type Whole = 'sarif' | 'gate';
 
@@ -62,9 +65,14 @@ const HALF_ESCAPE = /(?:\u001b(?:\[[0-9;?]*)?|\\(?:u[0-9a-fA-F]{0,3})?)$/;
  * One field of a gate section: the text unchanged when it is no longer than
  * FIELD_CHARS_MAX, otherwise its start and a notice that says so.
  *
- * THE NOTICE IS CONDUCTOR'S ALONE. Its opening words in the gate's own text
- * get a space after the bracket, so text that quotes the notice does not read
- * as cut, and the notice is added after that, so a cut is always marked.
+ * IN A FIELD THAT COMES THROUGH HERE, GATE TEXT CANNOT PRODUCE THE NOTICE
+ * BYTE FOR BYTE. The notice's opening words in the gate's own text get a
+ * space after the bracket, so text that quotes the notice does not read as
+ * cut, and the notice is added after that, so a cut is always marked. Byte
+ * for byte only: in a field that is not escaped as well, a look-alike letter
+ * or an invisible character inside the words is not caught. And only here:
+ * docs/INVARIANTS.md names the places in a report that carry gate text and do
+ * not come through this function.
  *
  * `word`: the field is one word to a reader that splits the line at spaces (a
  * rule id, a package at a version; scripts/lib/summary.mjs), so the notice is
