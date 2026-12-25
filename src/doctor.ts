@@ -59,7 +59,8 @@ export interface DoctorOptions {
   conductor: { version: string; dir: string };
   fetch?: FetchLike;
   now?: () => number;
-  timeoutMs?: number;
+  /** The limit on each registry lookup, not on a gate: a gate's limit is `resolveTimeLimit`'s. */
+  lookupTimeoutMs?: number;
 }
 
 interface Installed {
@@ -222,7 +223,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
       lookupPublished(tool, {
         fetch: options.fetch ?? globalThis.fetch,
         now,
-        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+        ...(options.lookupTimeoutMs === undefined ? {} : { lookupTimeoutMs: options.lookupTimeoutMs }),
       })
     )
   );

@@ -409,7 +409,7 @@ describe('a failed lookup is never up to date', () => {
   it('gives up on a registry that never answers, and on a body that never ends', async () => {
     const stalled = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new Uint8Array([123])) });
     const report = await doctor({
-      timeoutMs: 50,
+      lookupTimeoutMs: 50,
       fetch: registry({
         [DEP]: () => new Promise<Response>(() => undefined),
         '@vaultcompass/vault-guard': () => new Response(stalled, { status: 200 }),

@@ -251,7 +251,7 @@ function releasesIn(text: string, name: string): Array<Release & { time: number 
  */
 export async function lookupPublished(
   tool: FamilyTool,
-  options: { fetch: FetchLike; now: number; timeoutMs?: number }
+  options: { fetch: FetchLike; now: number; lookupTimeoutMs?: number }
 ): Promise<Lookup> {
   const name = FAMILY_PACKAGES[tool];
   const controller = new AbortController();
@@ -260,7 +260,7 @@ export async function lookupPublished(
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(
       () => reject(new LookupError('timed-out', 'the registry did not answer in time')),
-      options.timeoutMs ?? LOOKUP_TIMEOUT_MS
+      options.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS
     );
   });
   try {
