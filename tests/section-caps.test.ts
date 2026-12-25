@@ -132,7 +132,9 @@ describe('one field', () => {
     ['cut off where the next field could finish it', 'end [truncated by'],
   ])('that quotes the notice does not read as cut, and a cut one is still marked: %s', (_how, quoted) => {
     const short = capField(`text ${quoted}`, 'sarif');
-    expect(short).toBe(`text ${quoted}`.replace('[', '[ '));
+    // Every quoted form here holds one opening bracket; the space goes after it.
+    const at = `text ${quoted}`.indexOf('[');
+    expect(short).toBe(`${`text ${quoted}`.slice(0, at + 1)} ${`text ${quoted}`.slice(at + 1)}`);
     const cut = capField(`${quoted.padEnd(FIELD_CHARS_MAX - quoted.length, 'x')}${quoted}${'z'.repeat(500)}`, 'sarif');
     expect(cut.match(/\[truncated by conductor, /g)).toHaveLength(1);
     expect(cut.endsWith(notice(FIELD_CHARS_MAX + 500, SARIF))).toBe(true);
