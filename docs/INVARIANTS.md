@@ -5509,12 +5509,13 @@ Date header is within a day of this clock, missing, or no date").
 
 ONLY WHAT A RUN WOULD START IS STARTED, AND ONLY THE GATE ANSWERS FOR THE GATE.
 Doctor executes the program of each gate the policy enables, with
-`--version`, and of no other gate (src/doctor.ts#installedGate), pinned by
-tests/doctor.test.ts ("is listed, not started, not looked up, and does not
-count toward the exit code"). It asks under its own 10 second limit, with
-SIGKILL at the end of it (src/doctor.ts#askVersion), and a run's limits are
-untouched: tests/doctor.test.ts ("is killed at the limit even when it ignores
-SIGTERM, and is said to have timed out"). A policy `command:` that is a wrapper
+`--version`, and when it has a repository root, of no other gate
+(src/doctor.ts#installedGate), pinned by tests/doctor.test.ts ("is listed, not
+started, not looked up, and does not count toward the exit code"). It asks
+under its own 10 second limit, with SIGKILL at the end of it
+(src/doctor.ts#askVersion), and a run's limits are untouched:
+tests/doctor.test.ts ("is killed at the limit even when it ignores SIGTERM,
+and is said to have timed out"). A policy `command:` that is a wrapper
 answers `--version` for itself, so it is not asked and the version is unread
 (src/doctor.ts#probeAsksTheGate): tests/doctor.test.ts ("does not take the
 version of pnpm for the version of dep-guard, and does not start it" and
@@ -5523,6 +5524,38 @@ preloaded file there or not"). KNOWN-OPEN: a script handed to an interpreter is
 taken at its word, so a script that is itself a wrapper is not noticed; and
 doctor reads the probe's output with its own copy of the few lines in
 src/gate-runner.ts#probeVersion, which nothing holds to each other.
+
+OUTSIDE A REPOSITORY NO POLICY IS READ, AND THE REPORT SAYS SO. With no
+repository root, doctor opens no policy file, looks gates up on PATH and never
+in `node_modules/.bin`, and prints first that no policy was read and why
+(src/doctor.ts#runDoctor, src/doctor.ts#renderDoctorText). No gate is then
+known to be enabled, so one that is not installed does not raise the exit
+code; every other state keeps the code it has in a repository. This is the one
+case where doctor also starts gitleaks and osv-scanner, for their version
+only: they are listed as found or not, with no judgement on the version and no
+effect on the exit code (src/doctor.ts#externalTool). Pinned by
+tests/doctor.test.ts ("the built command reads no policy file from a plain
+directory or its parent", "exits 0 with none of the five installed, and says
+so for each", "keeps the exit code of every state a found gate has inside a
+repository", "looks on PATH only, not in a node_modules/.bin of the directory"
+and "lists an external tool whose version cannot be read as found, and still
+exits 0"), and the report inside a repository gains nothing: "adds nothing to
+the report inside a repository, with a policy file or without one" in
+tests/doctor.test.ts.
+
+"NOT A GIT REPOSITORY" IS SAID ONLY WHEN GIT SAID IT AND NO `.git` IS THERE.
+The root comes from src/cli.ts#repoRoot, as for every command. That function
+has one answer for every refusal by git, so a refusal counts as outside a
+repository only when src/init.ts#workTreeAt reads git's own "searched every
+parent and found nothing" and src/git.ts#workTreeAbove finds no `.git` entry
+in the directory or above it (src/cli.ts#doctorPlace): git says the same words
+for a `.git` it cannot read. A bare repository or a `.git` directory, a
+missing git, and any other failure each get their own reason. No policy is
+read then either, and the exit code is 2, since there may be a policy that
+was not read. Pinned by tests/doctor.test.ts ("the built command never says
+not a repository when git did not say so: it reads no policy and exits 2" and
+"the built command says git could not tell for a .git entry git does not take
+for a repository").
 
 A FAILED LOOKUP IS NEVER UP TO DATE. Every way the lookup can go wrong is its
 own outcome with exit 2 (src/doctor.ts#exitCodeFor), for that tool alone.
@@ -7097,7 +7130,8 @@ without changing into it first; conductor took nothing, which forced a `cd`
 compound onto every scripted call. `--project <dir>` closes that on `init`
 and `run`, and it changes WHERE the repository is, never WHAT is trusted.
 `conductor doctor` (issue 185) has no `--project`: it resolves the root from
-the working directory with the same `repoRoot`.
+the working directory with the same `repoRoot`, and where that finds none it
+reports without a policy (src/cli.ts#doctorPlace).
 
 OMITTING THE FLAG IS UNTOUCHED, ON BOTH COMMANDS, AND DELIBERATELY NOT
 ROUTED THROUGH THE NEW RESOLVER. A fix round found this the hard way:

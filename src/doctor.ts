@@ -14,7 +14,7 @@ import { EXIT_BLOCKED, EXIT_COULD_NOT_RUN, EXIT_OK } from './exit-codes.js';
 import { resolutionPlace } from './gate-runner.js';
 import { gateChildEnv } from './git.js';
 import { DEFAULT_STAGE_FOR_ROLE, MissingPolicyError, POLICY_FILE_NAME, PRODUCT_FOR_ROLE, loadPolicy } from './policy.js';
-import type { GatePolicy, GateRole, Policy } from './policy.js';
+import type { GatePolicy, GateRole, Policy, Product } from './policy.js';
 import { profileFor } from './products.js';
 import {
   FAMILY_PACKAGES,
@@ -65,16 +65,44 @@ export interface ToolReport {
   } | null;
 }
 
+/**
+ * Why there is no repository root to read a policy file from. Only the first
+ * is git saying there is no repository; with the others the directory may
+ * well be in one.
+ */
+export type PolicyNotReadReason = 'not-a-git-repository' | 'git-directory' | 'git-not-found' | 'git-could-not-tell';
+
+const POLICY_NOT_READ: Record<PolicyNotReadReason, string> = {
+  'not-a-git-repository': 'this directory is not inside a git repository',
+  'git-directory': 'this is a git directory, not a working tree',
+  'git-not-found': 'git is not on PATH, so whether this directory is inside a repository is not known',
+  'git-could-not-tell': 'git could not say whether this directory is inside a repository',
+};
+
+/** gitleaks or osv-scanner: no package of this family, so nothing to compare and no state. */
+export interface ExternalToolReport {
+  tool: Product;
+  found: boolean;
+  /** Null when it was not found, or when it printed no version. */
+  version: string | null;
+}
+
 export interface DoctorReport {
   version: 1;
   checkedAt: string;
   minimumReleaseAgeDays: number;
   exitCode: number;
   tools: ToolReport[];
+  /** This key and the next are there only when no policy was read for want of a repository root. */
+  policyNotRead?: { reason: PolicyNotReadReason; detail: string };
+  externalTools?: ExternalToolReport[];
 }
 
 export interface DoctorOptions {
+  /** The repository root, or with `policyNotRead` the directory the command was run in. */
   repoRoot: string;
+  /** Set when there is no repository root: no policy file is read, and gates are looked up on PATH only. */
+  policyNotRead?: PolicyNotReadReason;
   pathValue: string;
   /** The conductor that is running: its version, and the directory of its package. */
   conductor: { version: string; dir: string };
@@ -110,6 +138,9 @@ const GATE_ROLE: Record<Exclude<FamilyTool, 'conductor'>, GateRole> = {
 };
 
 const TOOLS = Object.keys(FAMILY_PACKAGES) as FamilyTool[];
+
+/** The roles gitleaks and osv-scanner fill. */
+const EXTERNAL_ROLES: readonly GateRole[] = ['secrets-history', 'vulnerabilities'];
 
 /** The policy here, or null when there is none. One that does not parse throws, as it does for a run. */
 function policyHere(repoRoot: string): Policy | null {
@@ -205,7 +236,37 @@ function askVersion(
   return isSemver(version) ? { version } : nothing;
 }
 
-/** The copy `conductor run` would start for this gate here; null when the policy does not enable it. */
+/** A gate no policy entry describes. */
+function unconfiguredGate(role: GateRole, enabled: boolean): GatePolicy {
+  return {
+    role,
+    product: PRODUCT_FOR_ROLE[role],
+    enabled,
+    stage: DEFAULT_STAGE_FOR_ROLE[role],
+    enforce: true,
+    excludedByCli: false,
+    options: {},
+  };
+}
+
+/** Whether an external tool is on PATH, and the version it prints. Never a judgement on that version. */
+function externalTool(role: GateRole, options: DoctorOptions): ExternalToolReport {
+  const gate = unconfiguredGate(role, true);
+  const binary = resolveGateBinary(gate, options.repoRoot, options.pathValue, { skipNodeModules: true });
+  return {
+    tool: gate.product,
+    found: binary !== null,
+    version:
+      binary === null
+        ? null
+        : askVersion(gate, binary, options.repoRoot, options.probeLimitMs ?? PROBE_LIMIT_MS).version,
+  };
+}
+
+/**
+ * The copy `conductor run` would start for this gate here; null when the
+ * policy does not enable it. With no repository root, the copy on PATH.
+ */
 function installedGate(
   tool: Exclude<FamilyTool, 'conductor'>,
   policy: Policy | null,
@@ -214,21 +275,15 @@ function installedGate(
   const role = GATE_ROLE[tool];
   // With no policy file at all, all three are asked about: nothing has been
   // switched off, and the question is about the machine.
-  const gate: GatePolicy = policy?.gates[role] ?? {
-    role,
-    product: PRODUCT_FOR_ROLE[role],
-    enabled: policy === null,
-    stage: DEFAULT_STAGE_FOR_ROLE[role],
-    enforce: true,
-    excludedByCli: false,
-    options: {},
-  };
+  const gate = policy?.gates[role] ?? unconfiguredGate(role, policy === null);
   if (!gate.enabled) {
     return null;
   }
   let binary: ResolvedBinary | null;
   try {
-    binary = resolveGateBinary(gate, options.repoRoot, options.pathValue);
+    binary = resolveGateBinary(gate, options.repoRoot, options.pathValue, {
+      skipNodeModules: options.policyNotRead !== undefined,
+    });
   } catch (error) {
     if (!(error instanceof ResolveError)) {
       throw error;
@@ -339,17 +394,26 @@ function notEnabled(tool: FamilyTool): ToolReport {
 /** The states that leave something to do, and so exit 1. */
 const TO_DO: readonly ToolState[] = ['behind', 'deprecated', 'not-installed'];
 
-/** 2 when anything could not be looked up, then 1 when a tool leaves something to do, then 0. */
-function exitCodeFor(tools: ToolReport[]): number {
-  if (tools.some((each) => each.failure !== null)) {
+/**
+ * 2 when anything could not be looked up, then 1 when a tool leaves something
+ * to do, then 0. Outside a repository no gate is known to be enabled, so one
+ * that is not installed leaves nothing to do. When git did not say there is
+ * no repository, there may be a policy here that was not read, and that is 2.
+ */
+function exitCodeFor(tools: ToolReport[], policyNotRead: PolicyNotReadReason | undefined): number {
+  const gitDidNotSay = policyNotRead !== undefined && policyNotRead !== 'not-a-git-repository';
+  if (gitDidNotSay || tools.some((each) => each.failure !== null)) {
     return EXIT_COULD_NOT_RUN;
   }
-  return tools.some((each) => TO_DO.includes(each.state)) ? EXIT_BLOCKED : EXIT_OK;
+  const toDo = (state: ToolState): boolean =>
+    TO_DO.includes(state) && !(state === 'not-installed' && policyNotRead !== undefined);
+  return tools.some((each) => toDo(each.state)) ? EXIT_BLOCKED : EXIT_OK;
 }
 
 /** Throws only for a policy file that cannot be used, and then before any request. */
 export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
-  const policy = policyHere(options.repoRoot);
+  const { policyNotRead } = options;
+  const policy = policyNotRead === undefined ? policyHere(options.repoRoot) : null;
   const installed = TOOLS.map((tool): Installed | null =>
     tool === 'conductor'
       ? {
@@ -379,8 +443,14 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     version: 1,
     checkedAt: new Date(now).toISOString(),
     minimumReleaseAgeDays: MINIMUM_RELEASE_AGE_DAYS,
-    exitCode: exitCodeFor(tools),
+    exitCode: exitCodeFor(tools, policyNotRead),
     tools,
+    ...(policyNotRead === undefined
+      ? {}
+      : {
+          policyNotRead: { reason: policyNotRead, detail: POLICY_NOT_READ[policyNotRead] },
+          externalTools: EXTERNAL_ROLES.map((role) => externalTool(role, options)),
+        }),
   };
 }
 
@@ -443,7 +513,18 @@ const WINDOW_NOTE =
   `Published means on npm for at least ${MINIMUM_RELEASE_AGE_DAYS} days: that is doctor's own window, ` +
   "not dep-guard's minAgeDays setting.";
 
-/** One line per tool, then what the window is. */
+function externalLine({ tool, found, version }: ExternalToolReport): string {
+  return found
+    ? `${tool}${version === null ? '' : ` ${version}`} (PATH): found, not compared with a published version.`
+    : `${tool}: not found on PATH.`;
+}
+
+/** That no policy was read, when none was for want of a repository; one line per tool; then what the window is. */
 export function renderDoctorText(report: DoctorReport): string {
-  return `${[...report.tools.map(toolLine), WINDOW_NOTE].join('\n')}\n`;
+  const { policyNotRead, externalTools = [] } = report;
+  const first =
+    policyNotRead === undefined
+      ? []
+      : [`No policy was read: ${policyNotRead.detail}. So no gate is known to be enabled.`];
+  return `${[...first, ...report.tools.map(toolLine), ...externalTools.map(externalLine), WINDOW_NOTE].join('\n')}\n`;
 }

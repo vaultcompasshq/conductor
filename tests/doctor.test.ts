@@ -853,6 +853,11 @@ function gitRepo(): string {
 
 function runCli(cwd: string, args: string[], pathValue: string, nodeArgs: string[] = [], cli = CLI) {
   shimGit(pathValue);
+  return spawnCli(cwd, args, pathValue, nodeArgs, cli);
+}
+
+/** runCli with whatever git `pathValue` holds, none included. */
+function spawnCli(cwd: string, args: string[], pathValue: string, nodeArgs: string[] = [], cli = CLI) {
   const result = spawnSync(process.execPath, [...nodeArgs, cli, ...args], { cwd, encoding: 'utf8', env: childEnv(pathValue) });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
@@ -873,6 +878,226 @@ function documentsAt(gateVersion: string, count = 4): Record<string, unknown> {
     ])
   );
 }
+
+describe('outside a git repository', () => {
+  const NO_POLICY =
+    'No policy was read: this directory is not inside a git repository. So no gate is known to be enabled.';
+  const EXTERNAL = { gitleaks: '8.30.1', 'osv-scanner': 'osv-scanner version: 2.3.8' };
+
+  /** The three family gates at 1.0.0 (or as given) and the two external tools, as each prints its version. */
+  function allFive(family: Record<string, string> = ALL_AT_1): string {
+    const bin = binWith(family);
+    stubGate(bin, 'gitleaks', { versionSubcommand: true, versionLine: EXTERNAL.gitleaks });
+    stubGate(bin, 'osv-scanner', { versionLine: EXTERNAL['osv-scanner'] });
+    return bin;
+  }
+
+  const outside = (overrides: Partial<DoctorOptions> = {}): Promise<DoctorReport> =>
+    doctor({ policyNotRead: 'not-a-git-repository', pathValue: allFive(), ...overrides });
+
+  it('says no policy was read, compares the three gates on PATH, lists the two external tools, and exits 0', async () => {
+    const report = await outside();
+    expect(report.exitCode).toBe(0);
+    expect(renderDoctorText(report)).toBe(
+      [
+        NO_POLICY,
+        'conductor 1.0.0 (this command), published 1.0.0: up to date.',
+        'dep-guard 1.0.0 (PATH), published 1.0.0: up to date.',
+        'vault-guard 1.0.0 (PATH), published 1.0.0: up to date.',
+        'intent-guard 1.0.0 (PATH), published 1.0.0: up to date.',
+        'gitleaks 8.30.1 (PATH): found, not compared with a published version.',
+        'osv-scanner 2.3.8 (PATH): found, not compared with a published version.',
+        WINDOW_NOTE,
+        '',
+      ].join('\n')
+    );
+    expect(report.policyNotRead?.reason).toBe('not-a-git-repository');
+    expect(report.externalTools).toEqual([
+      { tool: 'gitleaks', found: true, version: '8.30.1' },
+      { tool: 'osv-scanner', found: true, version: '2.3.8' },
+    ]);
+  });
+
+  it('exits 0 with none of the five installed, and says so for each', async () => {
+    const report = await outside({ pathValue: tempDir() });
+    expect(report.exitCode).toBe(0);
+    expect(tool(report, 'dep-guard')).toMatchObject({ state: 'not-installed', source: null, failure: null });
+    expect(line(report, 'dep-guard')).toBe(
+      'dep-guard: not installed, published 1.0.0. Install: npm install -g @vaultcompass/dep-guard@1.0.0'
+    );
+    expect(line(report, 'gitleaks')).toBe('gitleaks: not found on PATH.');
+    expect(line(report, 'osv-scanner')).toBe('osv-scanner: not found on PATH.');
+    expect(report.externalTools?.map((each) => each.found)).toEqual([false, false]);
+  });
+
+  it('keeps the exit code of every state a found gate has inside a repository', async () => {
+    const times = { '1.0.0': daysAgo(100), '1.1.0': daysAgo(30), '1.2.0': daysAgo(2) };
+    const fetch = registry({ [DEP]: () => json(deprecating(DEP, times, { '1.1.0': 'broken' })) });
+    for (const [version, state, exitCode] of [
+      ['0.9.0', 'behind', 1],
+      ['1.1.0', 'deprecated', 1],
+      ['1.2.0', 'inside-window', 0],
+      ['1.3.0', 'ahead', 0],
+      ['1.2.0-rc.1', 'not-comparable', 0],
+      ['1.1.5', 'could-not-look-up', 2],
+    ] as const) {
+      // The other two gates are there, so a repository differs in nothing else.
+      const pathValue = allFive({ ...ALL_AT_1, 'dep-guard': version });
+      const report = await outside({ pathValue, fetch });
+      const inside = await doctor({ pathValue, fetch });
+      expect(tool(report, 'dep-guard')).toMatchObject({ state, installed: version });
+      expect(tool(report, 'dep-guard')).toEqual(tool(inside, 'dep-guard'));
+      expect(line(report, 'dep-guard')).toBe(line(inside, 'dep-guard'));
+      expect({ version, exitCode: report.exitCode }).toEqual({ version, exitCode });
+      expect(inside.exitCode).toBe(exitCode);
+    }
+  });
+
+  it('exits 2 for a lookup that failed, also when that gate is not installed', async () => {
+    const fetch = registry({ [DEP]: () => new Response('', { status: 500 }) });
+    expect((await outside({ fetch })).exitCode).toBe(2);
+    const report = await outside({ fetch, pathValue: tempDir() });
+    expect(tool(report, 'dep-guard')).toMatchObject({ state: 'not-installed', failure: { reason: 'bad-status' } });
+    expect(report.exitCode).toBe(2);
+  });
+
+  it('lists an external tool whose version cannot be read as found, and still exits 0', async () => {
+    const bin = binWith(ALL_AT_1);
+    stubGate(bin, 'gitleaks', { versionSubcommand: true, versionLine: 'version is set by build process' });
+    const report = await outside({ pathValue: bin });
+    expect(report.externalTools?.[0]).toEqual({ tool: 'gitleaks', found: true, version: null });
+    expect(line(report, 'gitleaks')).toBe('gitleaks (PATH): found, not compared with a published version.');
+    expect(report.exitCode).toBe(0);
+  });
+
+  it('looks on PATH only, not in a node_modules/.bin of the directory', async () => {
+    const dir = tempDir();
+    const binDir = path.join(dir, 'node_modules', '.bin');
+    const locals = ['dep-guard', 'gitleaks', 'osv-scanner'].map((name) =>
+      recordingScript(binDir, name, 'echo 0.1.0')
+    );
+    // PATH holds the three family gates and neither external tool.
+    const report = await outside({ repoRoot: dir, pathValue: binWith(ALL_AT_1) });
+    expect(tool(report, 'dep-guard')).toMatchObject({ installed: '1.0.0', source: 'path' });
+    expect(report.externalTools).toEqual([
+      { tool: 'gitleaks', found: false, version: null },
+      { tool: 'osv-scanner', found: false, version: null },
+    ]);
+    expect(locals.map((local) => local.started())).toEqual([false, false, false]);
+  });
+
+  it('adds nothing to the report inside a repository, with a policy file or without one', async () => {
+    for (const repoRoot of [tempDir(), policyRepo('  secrets:\n    product: vault-guard\n')]) {
+      const report = await doctor({ repoRoot, pathValue: allFive() });
+      expect(Object.keys(report)).toEqual(['version', 'checkedAt', 'minimumReleaseAgeDays', 'exitCode', 'tools']);
+      expect(renderDoctorText(report)).not.toMatch(/gitleaks|osv-scanner|No policy was read/);
+    }
+  });
+
+  function builtDoctor(cwd: string, bin: string, args: string[] = []) {
+    const dir = tempDir();
+    return spawnCli(cwd, ['doctor', ...args], bin, [
+      '--import',
+      preload(dir, path.join(dir, 'requests'), documentsAt('1.0.0')),
+    ]);
+  }
+
+  it('the built command reads no policy file from a plain directory or its parent', () => {
+    const parent = tempDir();
+    const plain = path.join(parent, 'plain');
+    mkdirSync(plain);
+    // Either file, if it were read, would end the command with exit 2.
+    writeFileSync(path.join(parent, '.guardrails.yaml'), 'version: 7\n');
+    writeFileSync(path.join(plain, '.guardrails.yaml'), 'version: 7\n');
+    const bin = allFive();
+    shimGit(bin);
+    const text = builtDoctor(plain, bin);
+    expect(text).toMatchObject({ status: 0, stderr: '' });
+    expect(text.stdout.split('\n')[0]).toBe(NO_POLICY);
+    const report = JSON.parse(builtDoctor(plain, bin, ['--format', 'json']).stdout) as DoctorReport;
+    expect(Object.keys(report)).toEqual([
+      'version',
+      'checkedAt',
+      'minimumReleaseAgeDays',
+      'exitCode',
+      'tools',
+      'policyNotRead',
+      'externalTools',
+    ]);
+    expect(report.policyNotRead).toEqual({
+      reason: 'not-a-git-repository',
+      detail: 'this directory is not inside a git repository',
+    });
+  });
+
+  it('the built command still reads the policy from a directory inside a repository', () => {
+    const repo = gitRepo();
+    writeFileSync(path.join(repo, '.guardrails.yaml'), 'version: 1\ngates:\n  secrets:\n    product: vault-guard\n');
+    const sub = path.join(repo, 'sub');
+    mkdirSync(sub);
+    const bin = allFive();
+    shimGit(bin);
+    const result = builtDoctor(sub, bin);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('dep-guard (not enabled in the policy): installed version not checked.');
+    expect(result.stdout).not.toMatch(/gitleaks|No policy was read/);
+  });
+
+  it('the built command never says not a repository when git did not say so: it reads no policy and exits 2', () => {
+    const withGit = (): string => {
+      const bin = allFive();
+      shimGit(bin);
+      return bin;
+    };
+    const failing = allFive();
+    recordingScript(failing, 'git', 'echo "fatal: detected dubious ownership in repository" >&2\nexit 128');
+    const bare = tempDir();
+    execFileSync('git', ['init', '--quiet', '--bare'], { cwd: bare });
+    const broken = tempDir();
+    writeFileSync(path.join(broken, '.git'), 'gitdir: gone\n');
+    const COULD_NOT_TELL = 'git could not say whether this directory is inside a repository';
+    for (const [cwd, bin, reason, detail] of [
+      [tempDir(), failing, 'git-could-not-tell', COULD_NOT_TELL],
+      [broken, withGit(), 'git-could-not-tell', COULD_NOT_TELL],
+      [bare, withGit(), 'git-directory', 'this is a git directory, not a working tree'],
+      [tempDir(), allFive(), 'git-not-found', 'git is not on PATH, so whether this directory is inside a repository is not known'],
+    ] as const) {
+      writeFileSync(path.join(cwd, '.guardrails.yaml'), 'version: 7\n');
+      const text = builtDoctor(cwd, bin);
+      expect(text.stdout.split('\n')[0]).toBe(`No policy was read: ${detail}. So no gate is known to be enabled.`);
+      expect(text.stdout).toContain('dep-guard 1.0.0 (PATH), published 1.0.0: up to date.');
+      expect(text).toMatchObject({ status: 2, stderr: '' });
+      const report = JSON.parse(builtDoctor(cwd, bin, ['--format', 'json']).stdout) as DoctorReport;
+      expect(report).toMatchObject({ exitCode: 2, policyNotRead: { reason, detail } });
+    }
+  });
+
+  it('the built command says git could not tell for a .git entry git does not take for a repository', () => {
+    // A .git directory with no HEAD, here and in a parent: git says "not a git repository" for both.
+    const here = tempDir();
+    mkdirSync(path.join(here, '.git'));
+    const parent = tempDir();
+    mkdirSync(path.join(parent, '.git'));
+    const below = path.join(parent, 'sub', 'deeper');
+    mkdirSync(below, { recursive: true });
+    const bin = allFive();
+    shimGit(bin);
+    const detail = 'git could not say whether this directory is inside a repository';
+    for (const [cwd, root] of [
+      [here, here],
+      [below, parent],
+    ] as const) {
+      // Either file, if it were read, would replace the report with a parse error.
+      writeFileSync(path.join(cwd, '.guardrails.yaml'), 'version: 7\n');
+      writeFileSync(path.join(root, '.guardrails.yaml'), 'version: 7\n');
+      const text = builtDoctor(cwd, bin);
+      expect(text).toMatchObject({ status: 2, stderr: '' });
+      expect(text.stdout.split('\n')[0]).toBe(`No policy was read: ${detail}. So no gate is known to be enabled.`);
+      const report = JSON.parse(builtDoctor(cwd, bin, ['--format', 'json']).stdout) as DoctorReport;
+      expect(report).toMatchObject({ exitCode: 2, policyNotRead: { reason: 'git-could-not-tell', detail } });
+    }
+  });
+});
 
 describe('the built command', () => {
   it('prints the text report, exits 0, 1 and 2, asks for four names and writes nothing', () => {
@@ -912,12 +1137,11 @@ describe('the built command', () => {
     expect(result.status).toBe(1);
   });
 
-  it('exits 2 with one line and asks nothing for a bad --format, outside a repository, and for a bad policy', () => {
+  it('exits 2 with one line and asks nothing for a bad --format and for a bad policy', () => {
     const badPolicy = gitRepo();
     writeFileSync(path.join(badPolicy, '.guardrails.yaml'), 'version: 7\n');
     for (const [cwd, args, words] of [
       [gitRepo(), ['doctor', '--format', 'sarif'], '--format must be "text" or "json", got "sarif".'],
-      [tempDir(), ['doctor'], 'not a git repository'],
       [badPolicy, ['doctor'], '.guardrails.yaml'],
     ] as const) {
       const outside = tempDir();

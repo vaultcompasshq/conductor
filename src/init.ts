@@ -1973,7 +1973,7 @@ function privateGroupGid(uid: number | undefined): number | undefined {
  * point it elsewhere or stop the search early are removed, and the locale
  * is C so the "not a git repository" message can be read.
  */
-function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
+export function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
   const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', GIT_DISCOVERY_ACROSS_FILESYSTEM: '1' };
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'LANGUAGE']) {
     delete env[name];

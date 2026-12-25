@@ -405,9 +405,33 @@ Published means on npm for at least 7 days: that is doctor's own window, not dep
   the `command` the policy names, else `node_modules/.bin`, else `PATH`. The
   program of each enabled gate is **executed** with `--version`, and killed
   if it has not finished within 10 seconds. For conductor it is the one you
-  just ran. Run it inside a git repository, like `run`. It answers for a
-  local run: the Action installs its own versions, and a pull-request run
-  does not look in `node_modules/.bin`.
+  just ran. It answers for a local run: the Action installs its own versions,
+  and a pull-request run does not look in `node_modules/.bin`.
+- **Outside a git repository** no policy file is read, not even one in the
+  current directory, and the first line says so:
+
+  ```
+  No policy was read: this directory is not inside a git repository. So no gate is known to be enabled.
+  ```
+
+  Inside or outside is as git sees it, so a `GIT_DIR` or `GIT_WORK_TREE` in
+  the environment that points git at a repository counts as inside, the same
+  as for `conductor run`.
+
+  dep-guard, vault-guard and intent-guard are looked up on `PATH` only, and
+  one that is found is compared as it is in a repository. One that is not
+  found is reported as not installed, which here does not change the exit
+  code. gitleaks and osv-scanner are listed too, as found on `PATH` (with the
+  version they print, when they print one) or not found. Their versions are
+  not compared with anything, and they never change the exit code. To find
+  that version, each one that is found is executed: `gitleaks version`,
+  `osv-scanner --version`.
+- **When git does not say whether there is a repository** (git is not
+  installed, git reports a refusal, a `.git` entry is in the directory or
+  above it and git still says it is not a repository, or the directory is a
+  bare repository or a `.git` directory), no policy file is read either. The
+  report is the one above with that reason on its first line, and the exit
+  code is 2: there may be a policy that was not read.
 - **A policy `command` that is not the gate itself** is asked only through
   the script it runs. When the command has the gate's name, or its `args`
   start with a script (`command: /usr/bin/node`, `args: [tools/gate/run.mjs,
@@ -416,10 +440,10 @@ Published means on npm for at least 7 days: that is doctor's own window, not dep
   gate program): its own version is not the gate's, so it is not started,
   and the line says `could not look up the installed version`. A script that
   is itself a wrapper is not recognised as one.
-- **A gate the policy does not enable**, or has no entry for, is listed and
-  nothing more: it is not started, no request is sent for it, and it does not
-  count toward the exit code. With no policy file, all three gates are
-  checked.
+- **A gate the policy does not enable**, or has no entry for, is, when there
+  is a repository root, listed and nothing more: it is not started, no
+  request is sent for it, and it does not count toward the exit code. In a
+  repository with no policy file, all three gates are checked.
 - **Published** is the newest version, prereleases and deprecated versions
   left out, that has been on npm for at least 7 days. A newer version still
   inside those 7 days is named with the time it clears them, and is never
@@ -490,18 +514,26 @@ Published means on npm for at least 7 days: that is doctor's own window, not dep
     `installed-version-unreadable` or `installed-version-not-published`
     (newer than the published version, and not published itself). A
     tool that is not installed and whose lookup failed is `not-installed` with a `failure`.
+  - `policyNotRead` and `externalTools`, two more top-level keys, are there
+    only when no policy was read for want of a repository. `policyNotRead` is
+    `reason` (`not-a-git-repository`, `git-directory`, `git-not-found` or
+    `git-could-not-tell`) and `detail`. `externalTools` is gitleaks, then
+    osv-scanner, each with `tool`, `found`, and `version` or null.
 - **Exit codes**, over conductor and the enabled gates: 0 when every one is up
   to date, inside the window, ahead or a prerelease that is `not-comparable`;
   1 when at least one is behind, deprecated or not installed; 2 when any is
-  `could-not-look-up` or has a `failure`, or the command could not run
-  (outside a git repository, a policy file that does not parse, an unknown
-  option or `--format`). 2 wins over 1, and 1 over 0.
+  `could-not-look-up` or has a `failure`, when git did not say whether there
+  is a repository, or when the command could not run (a policy file that does
+  not parse, an unknown option or `--format`). 2 wins over 1, and 1 over 0.
+  Outside a git repository the codes are the same, over conductor and the
+  three gates, except that not installed alone is 0.
 
 Examples, the same ones `conductor doctor --help` prints:
 
 ```
 # One line per tool. Exit 0: nothing to do. 1: one is behind, deprecated
-# or not installed. 2: a version could not be checked.
+# or not installed. 2: a version could not be checked. Outside a git
+# repository no policy is read, and a gate not installed does not count.
 conductor doctor
 
 # The same facts as one line of JSON for a script.
