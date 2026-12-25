@@ -218,7 +218,7 @@ function refuseWrongClock(response: Response, now: number): void {
 async function requestDocument(name: string, fetchLike: FetchLike, signal: AbortSignal, now: number): Promise<string> {
   let response: Response;
   try {
-    response = await fetchLike(`${REGISTRY}${name.replace('/', '%2f')}`, {
+    response = await fetchLike(`${REGISTRY}${name.replaceAll('/', '%2f')}`, {
       method: 'GET',
       headers: { accept: 'application/json', 'user-agent': 'conductor' },
       redirect: 'error',
