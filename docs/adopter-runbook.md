@@ -43,11 +43,36 @@ already carries, and all of it blocks: every known advisory on a version a
 lockfile pins, whatever its severity, and every secret-shaped value in
 history. On a well-kept repository with a lockfile, expect the
 vulnerabilities gate to block on that run. That count is the backlog, not
-the verdict a pull request will get. On a pull request, with the policy
-`conductor init` writes (`present-on-base: report`), advisories already on
-the base branch are reported without blocking and only what the pull
-request introduces blocks; the history gate reads only the pull request's
-own commits. This is why the path below starts in advisory mode.
+the verdict a pull request will get. This is why the path below starts in
+advisory mode.
+
+<a id="what-a-pull-request-is-judged-on"></a>
+
+**What a pull request is judged on.** Not every gate looks only at the
+change:
+
+- **dependencies (dep-guard):** the dependencies the pull request adds or
+  changes. A `deny` list in `.dep-guard.json` is the exception: it is
+  applied to the whole tree. A manifest that does not parse, anywhere in the
+  tree, also stops this gate (exit 2) until it is fixed or listed in
+  `ignorePaths` on the base.
+- **secrets (vault-guard):** every file committed at the head, apart from the
+  kinds vault-guard skips, not only the change. A secret still in a committed
+  file on the base branch blocks every pull request, whatever it touches,
+  until it is removed or accepted;
+  [step 6](#record-reviewed-findings) says how.
+- **intent (intent-guard):** the paths the pull request changes.
+- **secrets-history (gitleaks):** the commits the pull request adds,
+  `<base>..HEAD`. A merge of the base into the branch is one of them, and
+  gitleaks reads all that the merge brought in, so a secret already on the
+  base can be reported again under the merge commit, even when
+  `.gitleaksignore` accepts the original commit. Rebasing instead of merging
+  avoids it.
+- **vulnerabilities (osv-scanner):** every tracked lockfile. With the policy
+  `conductor init` writes (`present-on-base: report`), advisories already on
+  the base branch are reported without blocking and only what the pull
+  request introduces blocks. Without that key every advisory blocks. A policy
+  written before conductor 0.9.0 has no such key.
 
 **Your test fixtures.** A first run often blocks on the repository's own
 tests: an invented package name in a fixture manifest, a sample key in a
@@ -211,7 +236,7 @@ change the action pin, see [Upgrading](upgrading.md).
 
 | Trigger | Stage | What runs | What it is judged by |
 | --- | --- | --- | --- |
-| `pull_request` | `ci` | Every enabled gate. The history scan reads only the pull request's own range. | The policy and every gate's control files on the base branch |
+| `pull_request` | `ci` | Every enabled gate. The history scan reads only the pull request's own range; the secrets gate reads the whole tree. | The policy and every gate's control files on the base branch |
 | `push` to main | `push` | The gates whose stage is `commit` or `push`: dependencies and secrets with the default policy. | The files in the pushed tree |
 | `schedule`, `workflow_dispatch` | `ci` | Every enabled gate, with no base: all of git history and every tracked lockfile. | The files in the checked-out tree |
 
@@ -508,7 +533,15 @@ What each one costs, briefly:
 - **vault-guard's baseline.** On a pull request vault-guard scans the whole
   head tree, so without a baseline a finding already on the default branch
   blocks every unrelated pull request. The pull request that adds the
-  baseline is itself red, for the reason above.
+  baseline is itself red, for the reason above. Two things do count on the
+  pull request that makes them: removing the secret, and a
+  `vault-guard: ignore-next-line` comment on the line above it. Put that
+  comment on its own line: editing the line that holds the secret makes the
+  history gate report it as new. The comment is part of the change being
+  judged, so a pull request can silence a vault-guard finding this way without
+  approval from the base branch, a critical one included. Review it like a
+  baseline entry: a clean run counts it only as a note, and `--verbose` names
+  the file and line.
 - **A key that was ever live must be rotated.** Recording it does not make
   it safe, and deleting the file does not remove it from history.
 
