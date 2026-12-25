@@ -326,7 +326,19 @@ without it. `conductor init --json` carries it in `notes`.
   them. `--verbose` also lists the lockfiles behind an osv-scanner line
   that groups one advisory across several ("lodash@4.17.20 2 lockfiles
   fix 4.17.21"). A gitleaks finding shows its short commit and the
-  fingerprint `.gitleaksignore` takes.
+  fingerprint `.gitleaksignore` takes. With or without `--verbose`, one
+  field in a gate's section (a message, a path, a package name, a rule id, a
+  line of its stderr) that is over 4,000 characters is cut there and ends
+  with `[truncated by conductor, N characters in total; ...]`. The notice
+  sends you to the SARIF report when that has the whole text, and otherwise
+  says to run the gate on its own: for a stderr line, a partial result, the
+  preview, the threshold, or most of a gate's own notes, for example. A
+  gate's text cannot be that notice byte for byte in a field that is cut
+  this way; the `gate said:` line, the lists of files on the facts line, the
+  finding lines at the top of the report and the proposed lines of
+  pull-request mode are not, so there it can. With `--verbose` a section
+  lists at most 200,000 findings and 200,000 lines of stderr, and says how
+  many more there are. A list on one line can still be long.
 - `--compact-on-refusal` shrinks the report to the version, the verdict and
   the refusal reason when the trust base was refused and no gate ran,
   instead of the full per-gate report. Built for the pull-request-comment
