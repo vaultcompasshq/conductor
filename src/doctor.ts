@@ -33,9 +33,7 @@ export type ToolState =
   /** Installed is a published release still inside doctor's own window. */
   | 'inside-window'
   | 'behind'
-  /** Newer than every published stable version. */
-  | 'ahead'
-  /** Installed is a prerelease newer than the published version, and not `ahead`. */
+  /** Installed is a prerelease newer than the published version. */
   | 'not-comparable'
   /** Installed is newer than the published version, and deprecated in the registry. */
   | 'deprecated'
@@ -343,8 +341,6 @@ function toolReport(installed: Installed, lookup: Lookup, repoRoot: string): Too
     const order = compareSemver(version, lookup.published.version);
     if (order <= 0) {
       state = order === 0 ? 'up-to-date' : 'behind';
-    } else if (compareSemver(version, lookup.newestOfAll) > 0) {
-      state = 'ahead';
     } else if (lookup.younger.some((each) => compareSemver(version, each) === 0)) {
       state = 'inside-window';
     } else if (isPrerelease(version)) {
@@ -491,7 +487,7 @@ function toolLine(report: ToolReport): string {
     const version = installed === null ? '' : ` ${installed}`;
     line = `${tool}${version}${where}: could not look up the published version: ${failure.detail}.`;
   } else {
-    const words = state === 'behind' ? 'behind' : state === 'ahead' ? 'ahead' : 'up to date';
+    const words = state === 'behind' ? 'behind' : 'up to date';
     line = `${tool} ${installed}${where}, published ${published}: ${words}.`;
   }
   if (insideWindow !== null && !(state === 'inside-window' && insideWindow.version === installed)) {

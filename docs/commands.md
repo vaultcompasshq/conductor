@@ -456,10 +456,10 @@ Published means on npm for at least 7 days: that is doctor's own window, not dep
   the `Date` of the answer is more than 24 hours from it. An answer with no
   readable `Date` is used as it is, and a clock that is wrong by less than a
   day moves the window by as much.
-- **`ahead`** is only for a version newer than every published stable one. An
-  installed release that is itself inside the 7 days is `inside-window`,
-  shown above.
-- **Any other installed version newer than the published one** is one of
+- **An installed release that is itself inside the 7 days** is
+  `inside-window`, shown above.
+- **Any other installed version newer than the published one**, also one
+  newer than everything on npm, is one of
   three, checked in this order. A prerelease is `not comparable`, and does not
   change the exit code. A version deprecated on npm is said to be deprecated,
   and exits 1; no command is printed, and the line says that the published
@@ -494,7 +494,7 @@ Published means on npm for at least 7 days: that is doctor's own window, not dep
     four in this order: conductor, dep-guard, vault-guard, intent-guard. Every
     key below is always present.
   - `tool`, `package`, and `state`: `up-to-date`, `inside-window` (installed
-    is a published release less than 7 days old), `behind`, `ahead`,
+    is a published release less than 7 days old), `behind`,
     `not-comparable` (a prerelease newer than the published version),
     `deprecated` (newer than the published version, and deprecated on npm),
     `not-installed`, `not-enabled` (the policy does not enable the gate; every
@@ -520,7 +520,7 @@ Published means on npm for at least 7 days: that is doctor's own window, not dep
     `git-could-not-tell`) and `detail`. `externalTools` is gitleaks, then
     osv-scanner, each with `tool`, `found`, and `version` or null.
 - **Exit codes**, over conductor and the enabled gates: 0 when every one is up
-  to date, inside the window, ahead or a prerelease that is `not-comparable`;
+  to date, inside the window or a prerelease that is `not-comparable`;
   1 when at least one is behind, deprecated or not installed; 2 when any is
   `could-not-look-up` or has a `failure`, when git did not say whether there
   is a repository, or when the command could not run (a policy file that does

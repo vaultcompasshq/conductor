@@ -5479,11 +5479,17 @@ upgrade command" and "takes a version exactly 7 days old, and not one a
 millisecond younger"). A deprecated version is never chosen either: "skips a
 deprecated version, both as the published one and as the one inside the
 window" in tests/doctor.test.ts. An installed release that is itself inside
-the window is its own state and never `ahead`: "says an installed release
+the window is its own state: "says an installed release
 still inside the window is inside it, never ahead, and exits 0" in
 tests/doctor.test.ts.
 
-NEWER THAN THE PUBLISHED VERSION IS NOT ONE CASE. Past `ahead` and
+NEWER THAN THE PUBLISHED VERSION IS NOT ONE CASE, AND NONE OF THEM IS A PLAIN
+PASS FOR A VERSION NPM DOES NOT LIST. There is no state for "ahead": a stable
+version newer than everything published is not on npm, so it cannot be
+checked and exits 2 like any other unlisted version ("says a stable version
+newer than everything published is not published, and exits 2" and "never
+passes a version newer than every published one as up to date" in
+tests/doctor.test.ts). Past
 `inside-window`, src/doctor.ts#toolReport asks in this order: a prerelease, by
 its own text, is `not-comparable` and leaves the exit code alone; a version
 the registry marks deprecated is `deprecated` and exits 1, with no command,

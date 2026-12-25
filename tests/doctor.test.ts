@@ -160,11 +160,25 @@ describe('the states', () => {
     expect(JSON.stringify(report)).not.toContain('latest');
   });
 
-  it('says ahead when the installed version is newer than the published one, and exits 0', async () => {
+  it('says a prerelease newer than everything published is not comparable, and exits 0', async () => {
     const report = await doctor({ conductor: { version: '1.1.0-rc.1', dir: tempDir() } });
     expect(report.exitCode).toBe(0);
-    expect(tool(report, 'conductor').state).toBe('ahead');
-    expect(line(report, 'conductor')).toBe('conductor 1.1.0-rc.1 (this command), published 1.0.0: ahead.');
+    expect(tool(report, 'conductor').state).toBe('not-comparable');
+    expect(line(report, 'conductor')).toBe(
+      'conductor 1.1.0-rc.1 (this command), published 1.0.0: not comparable, the installed version is a prerelease.'
+    );
+  });
+
+  it('says a stable version newer than everything published is not published, and exits 2', async () => {
+    const report = await doctor({ conductor: { version: '1.1.0', dir: tempDir() } });
+    expect(report.exitCode).toBe(2);
+    expect(tool(report, 'conductor')).toMatchObject({
+      state: 'could-not-look-up',
+      failure: { reason: 'installed-version-not-published' },
+    });
+    expect(line(report, 'conductor')).toBe(
+      'conductor 1.1.0 (this command): could not compare it with the published 1.0.0: it is newer, but it is not published.'
+    );
   });
 
   it('says a prerelease of the published version is behind it', async () => {
@@ -549,16 +563,20 @@ describe('published means at least 7 days old', () => {
     );
   });
 
-  it('says ahead only for a version newer than every published stable one', async () => {
+  it('never passes a version newer than every published one as up to date', async () => {
     const times = { '1.0.0': daysAgo(100), '1.1.0': daysAgo(30), '1.2.0': daysAgo(2) };
     const gone = { '1.1.0': 'broken' };
-    expect(tool(await conductorAt('1.3.0', times, gone), 'conductor').state).toBe('ahead');
-    for (const version of ['1.1.0', '1.1.5', '1.2.0-rc.1']) {
-      expect(tool(await conductorAt(version, times, gone), 'conductor').state).not.toBe('ahead');
-    }
+    const above = await conductorAt('1.3.0', times, gone);
+    expect(above.exitCode).toBe(2);
+    expect(tool(above, 'conductor')).toMatchObject({
+      state: 'could-not-look-up',
+      failure: { reason: 'installed-version-not-published' },
+    });
+    expect((await conductorAt('1.3.0-rc.1', times, gone)).exitCode).toBe(0);
+    expect(tool(await conductorAt('1.3.0-rc.1', times, gone), 'conductor').state).toBe('not-comparable');
   });
 
-  // Newer than the release compared with, and neither ahead nor a release inside the window.
+  // Newer than the release compared with, and not a release inside the window.
   const TIMES = { '1.0.0': daysAgo(100), '1.1.0': daysAgo(30), '1.2.0': daysAgo(2) };
   const LEAVES = " 1.2.0 was published less than 7 days ago and clears doctor's own window at 2026-12-29T12:00:00.000Z.";
 
@@ -937,7 +955,7 @@ describe('outside a git repository', () => {
       ['0.9.0', 'behind', 1],
       ['1.1.0', 'deprecated', 1],
       ['1.2.0', 'inside-window', 0],
-      ['1.3.0', 'ahead', 0],
+      ['1.3.0', 'could-not-look-up', 2],
       ['1.2.0-rc.1', 'not-comparable', 0],
       ['1.1.5', 'could-not-look-up', 2],
     ] as const) {
