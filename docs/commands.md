@@ -438,9 +438,12 @@ Published means on npm for at least 7 days: that is doctor's own window, not dep
 - **Any other installed version newer than the published one** is one of
   three, checked in this order. A prerelease is `not comparable`, and does not
   change the exit code. A version deprecated on npm is said to be deprecated,
-  and exits 1; no command is printed, because no newer version is old enough
-  to recommend. A version that is not published on npm could not be compared,
-  and exits 2.
+  and exits 1; no command is printed, and the line says that the published
+  version is older and is the newest release past doctor's own window that is
+  not deprecated. A version that is not published on npm could not be compared,
+  and exits 2. Prerelease versions are not checked for deprecation or for
+  being published, so an installed prerelease is reported by the prerelease
+  rule whatever the registry says about it.
 - **The upgrade command** names an exact version, never `latest`. For a copy
   in `node_modules/.bin` it is a devDependency command for the package
   manager whose lockfile is at the repository root. Otherwise it is the
@@ -484,7 +487,7 @@ Published means on npm for at least 7 days: that is doctor's own window, not dep
     `unreachable`, `bad-status`, `too-large`, `unexpected-body`,
     `invalid-version`, `missing-publish-time`,
     `clock-or-registry-time-wrong`, `no-version-old-enough`,
-    `installed-version-unreadable` or `installed-version-not-comparable`
+    `installed-version-unreadable` or `installed-version-not-published`
     (newer than the published version, and not published itself). A
     tool that is not installed and whose lookup failed is `not-installed` with a `failure`.
 - **Exit codes**, over conductor and the enabled gates: 0 when every one is up

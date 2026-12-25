@@ -60,7 +60,7 @@ export interface ToolReport {
   insideWindow: InsideWindow | null;
   upgradeCommand: string | null;
   failure: {
-    reason: LookupFailureReason | 'installed-version-unreadable' | 'installed-version-not-comparable';
+    reason: LookupFailureReason | 'installed-version-unreadable' | 'installed-version-not-published';
     detail: string;
   } | null;
 }
@@ -300,7 +300,7 @@ function toolReport(installed: Installed, lookup: Lookup, repoRoot: string): Too
     } else {
       // The registry does not list it, so it cannot be checked.
       state = 'could-not-look-up';
-      failure = { reason: 'installed-version-not-comparable', detail: 'it is newer, but it is not published' };
+      failure = { reason: 'installed-version-not-published', detail: 'it is newer, but it is not published' };
     }
   }
   return {
@@ -404,9 +404,10 @@ function toolLine(report: ToolReport): string {
     line = `${tool} ${installed}${where}, published ${published}: not comparable, the installed version is a prerelease.`;
   } else if (state === 'deprecated') {
     line =
-      `${tool} ${installed}${where}, published ${published}: the installed version is deprecated on npm, ` +
-      'and no newer version is old enough to recommend.';
-  } else if (failure?.reason === 'installed-version-not-comparable') {
+      `${tool} ${installed}${where}, published ${published}: the installed version is deprecated on npm. ` +
+      `${published} is older, and is the newest release past doctor's own ${MINIMUM_RELEASE_AGE_DAYS}-day window ` +
+      'that is not deprecated.';
+  } else if (failure?.reason === 'installed-version-not-published') {
     line = `${tool} ${installed}${where}: could not compare it with the published ${published}: ${failure.detail}.`;
   } else if (state === 'not-installed') {
     const why = source === 'policy' ? ` (${command} names no file)` : '';

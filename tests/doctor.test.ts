@@ -549,7 +549,7 @@ describe('published means at least 7 days old', () => {
     );
   });
 
-  it('says ahead only for a version newer than every published stable one, deprecated ones included', async () => {
+  it('says ahead only for a version newer than every published stable one', async () => {
     const times = { '1.0.0': daysAgo(100), '1.1.0': daysAgo(30), '1.2.0': daysAgo(2) };
     const gone = { '1.1.0': 'broken' };
     expect(tool(await conductorAt('1.3.0', times, gone), 'conductor').state).toBe('ahead');
@@ -590,12 +590,24 @@ describe('published means at least 7 days old', () => {
         failure: null,
       });
       expect(line(report, 'conductor')).toBe(
-        'conductor 1.1.0 (this command), published 1.0.0: the installed version is deprecated on npm, ' +
-          'and no newer version is old enough to recommend.' +
+        'conductor 1.1.0 (this command), published 1.0.0: the installed version is deprecated on npm. ' +
+          "1.0.0 is older, and is the newest release past doctor's own 7-day window that is not deprecated." +
           LEAVES
       );
       expect(renderDoctorText(report) + JSON.stringify(report)).not.toContain('HOSTILE');
     }
+  });
+
+  it('says the newest published version is deprecated, not ahead, when it is the installed one', async () => {
+    const report = await conductorAt('1.3.0', { '1.0.0': daysAgo(100), '1.3.0': daysAgo(30) }, { '1.3.0': 'broken' });
+    expect(report.exitCode).toBe(1);
+    expect(tool(report, 'conductor')).toMatchObject({
+      state: 'deprecated',
+      installed: '1.3.0',
+      published: '1.0.0',
+      upgradeCommand: null,
+      failure: null,
+    });
   });
 
   it('says a newer version that is not published could not be compared, and exits 2', async () => {
@@ -605,7 +617,7 @@ describe('published means at least 7 days old', () => {
       state: 'could-not-look-up',
       installed: '1.1.5',
       published: '1.0.0',
-      failure: { reason: 'installed-version-not-comparable' },
+      failure: { reason: 'installed-version-not-published' },
     });
     expect(line(report, 'conductor')).toBe(
       'conductor 1.1.5 (this command): could not compare it with the published 1.0.0: it is newer, but it is not published.' + LEAVES

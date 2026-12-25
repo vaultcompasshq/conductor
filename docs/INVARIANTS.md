@@ -5488,11 +5488,15 @@ NEWER THAN THE PUBLISHED VERSION IS NOT ONE CASE. Past `ahead` and
 its own text, is `not-comparable` and leaves the exit code alone; a version
 the registry marks deprecated is `deprecated` and exits 1, with no command,
 since nothing newer is old enough to name; a version the registry does not
-list cannot be checked and exits 2. Pinned by tests/doctor.test.ts ("says a
-newer prerelease is not comparable, and exits 0", "says a newer version that
-is deprecated is deprecated, whatever its age, and exits 1", "says a newer
-version that is not published could not be compared, and exits 2" and "exits 2
-over a deprecated version, and 1 over a prerelease").
+list cannot be checked and exits 2. Prerelease versions are not checked for
+deprecation or for being published, so an installed prerelease is reported by
+the prerelease rule whatever the registry says about it. Pinned by
+tests/doctor.test.ts ("says a newer prerelease is not comparable, and exits
+0", "says a newer version that is deprecated is deprecated, whatever its age,
+and exits 1", "says the newest published version is deprecated, not ahead,
+when it is the installed one", "says a newer version that is not published
+could not be compared, and exits 2" and "exits 2 over a deprecated version,
+and 1 over a prerelease").
 
 THE WINDOW DEPENDS ON THIS MACHINE'S CLOCK. A clock that is ahead would let a
 release out early, so a publish time later than now fails the lookup, and so
