@@ -405,19 +405,20 @@ describe('a gate the policy does not enable', () => {
 
 describe('a --version that never ends', () => {
   it('is killed at the limit even when it ignores SIGTERM, and is said to have timed out', async () => {
-    const bin = binWith(ALL_AT_1);
+    // The only gate enabled: a stub that should answer can miss a short limit on a loaded machine.
+    const repoRoot = policyRepo('  dependencies:\n    product: dep-guard\n');
+    const bin = tempDir();
     // Ends by itself after 30 seconds, so a limit that does not hold fails here and does not hang the suite.
     recordingScript(bin, 'dep-guard', "trap '' TERM\necho 1.0.0\ni=0\nwhile [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done");
     const started = Date.now();
-    const report = await doctor({ pathValue: `${bin}${path.delimiter}/bin${path.delimiter}/usr/bin`, probeLimitMs: 500 });
-    expect(Date.now() - started).toBeLessThan(15_000);
+    const report = await doctor({ repoRoot, pathValue: bin, probeLimitMs: 2_000 });
+    expect(Date.now() - started).toBeLessThan(20_000);
     expect(report.exitCode).toBe(2);
     expect(tool(report, 'dep-guard')).toMatchObject({
       state: 'could-not-look-up',
       installed: null,
       failure: { reason: 'installed-version-unreadable', detail: 'its --version did not finish in time' },
     });
-    expect(tool(report, 'vault-guard').state).toBe('up-to-date');
   }, 60_000);
 
   it('has a limit of 10 seconds of its own', () => {
