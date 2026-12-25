@@ -388,7 +388,161 @@ conductor run --format sarif --output conductor.sarif
 conductor run --advisory
 ```
 
+`conductor doctor` says whether the installed conductor, dep-guard,
+vault-guard and intent-guard are behind the published versions. It installs
+nothing, changes nothing and writes no file. It prints one line per tool, and
+a last line that says what the window is:
+
+```
+conductor 1.3.1 (this command), published 1.4.0: behind. Upgrade: npm install -g @vaultcompass/conductor@1.4.0
+dep-guard 0.23.1 (node_modules/.bin), published 0.23.1: up to date.
+vault-guard 1.15.5 (PATH): up to date with 1.15.5, a release inside doctor's own 7-day window; the newest release past it is 1.15.4.
+intent-guard (not enabled in the policy): installed version not checked.
+Published means on npm for at least 7 days: that is doctor's own window, not dep-guard's minAgeDays setting.
+```
+
+- **Installed** is the copy `conductor run` would start in this repository:
+  the `command` the policy names, else `node_modules/.bin`, else `PATH`. The
+  program of each enabled gate is **executed** with `--version`, and killed
+  if it has not finished within 10 seconds. For conductor it is the one you
+  just ran. It answers for a local run: the Action installs its own versions,
+  and a pull-request run does not look in `node_modules/.bin`.
+- **Outside a git repository** no policy file is read, not even one in the
+  current directory, and the first line says so:
+
+  ```
+  No policy was read: this directory is not inside a git repository. So no gate is known to be enabled.
+  ```
+
+  Inside or outside is as git sees it, so a `GIT_DIR` or `GIT_WORK_TREE` in
+  the environment that points git at a repository counts as inside, the same
+  as for `conductor run`.
+
+  dep-guard, vault-guard and intent-guard are looked up on `PATH` only, and
+  one that is found is compared as it is in a repository. One that is not
+  found is reported as not installed, which here does not change the exit
+  code. gitleaks and osv-scanner are listed too, as found on `PATH` (with the
+  version they print, when they print one) or not found. Their versions are
+  not compared with anything, and they never change the exit code. To find
+  that version, each one that is found is executed: `gitleaks version`,
+  `osv-scanner --version`.
+- **When git does not say whether there is a repository** (git is not
+  installed, git reports a refusal, a `.git` entry is in the directory or
+  above it and git still says it is not a repository, or the directory is a
+  bare repository or a `.git` directory), no policy file is read either. The
+  report is the one above with that reason on its first line, and the exit
+  code is 2: there may be a policy that was not read.
+- **A policy `command` that is not the gate itself** is asked only through
+  the script it runs. When the command has the gate's name, or its `args`
+  start with a script (`command: /usr/bin/node`, `args: [tools/gate/run.mjs,
+  scan]`), what that prints is taken as the gate's version. Any other command
+  is a wrapper (`pnpm exec dep-guard`, `node -r ./setup.js ...`, a renamed
+  gate program): its own version is not the gate's, so it is not started,
+  and the line says `could not look up the installed version`. A script that
+  is itself a wrapper is not recognised as one.
+- **A gate the policy does not enable**, or has no entry for, is, when there
+  is a repository root, listed and nothing more: it is not started, no
+  request is sent for it, and it does not count toward the exit code. In a
+  repository with no policy file, all three gates are checked.
+- **Published** is the newest version, prereleases and deprecated versions
+  left out, that has been on npm for at least 7 days. A newer version still
+  inside those 7 days is named with the time it clears them, and is never
+  what the command tells you to install.
+- **The 7 days are doctor's own window**, fixed, with no option to change it.
+  It is not dep-guard's `minAgeDays` setting: doctor does not read that
+  setting, and changing it does not change what doctor says.
+- **The 7 days are measured with this machine's clock.** The lookup fails
+  when a version was published later than that clock says it is now, or when
+  the `Date` of the answer is more than 24 hours from it. An answer with no
+  readable `Date` is used as it is, and a clock that is wrong by less than a
+  day moves the window by as much.
+- **An installed release that is itself inside the 7 days** is
+  `inside-window`, shown above.
+- **Any other installed version newer than the published one**, also one
+  newer than everything on npm, is one of
+  three, checked in this order. A prerelease is `not comparable`, and does not
+  change the exit code. A version deprecated on npm is said to be deprecated,
+  and exits 1; no command is printed, and the line says that the published
+  version is older and is the newest release past doctor's own window that is
+  not deprecated. A version that is not published on npm could not be compared,
+  and exits 2. Prerelease versions are not checked for deprecation or for
+  being published, so an installed prerelease is reported by the prerelease
+  rule whatever the registry says about it.
+- **The upgrade command** names an exact version, never `latest`. For a copy
+  in `node_modules/.bin` it is a devDependency command for the package
+  manager whose lockfile is at the repository root. Otherwise it is the
+  README's install command, `npm install -g` and the package, with the version
+  added; if you installed the tool globally another way, use that package
+  manager with the same version.
+- **The lookup** is one GET to `https://registry.npmjs.org` for conductor and
+  one for each enabled gate, by its fixed package name. conductor sets two
+  headers, `accept: application/json` and `user-agent: conductor`, and sends
+  no token; Node adds the transport headers of its own (`host`, `connection`,
+  `accept-encoding` and the like). conductor puts nothing about the
+  repository, the machine or the installed versions in it. It does not
+  go through npm or pnpm and reads no `.npmrc`, so a private registry or mirror configured
+  there is not consulted: where only a mirror can be reached, the lookup
+  fails and says so. No other conductor command makes this request.
+- **A failed lookup** is `could not look up`, with the reason, and never `up
+  to date`: no answer within 10 seconds, a connection or DNS failure, a
+  status other than 200, or an answer that is not the document expected. An
+  installed copy that does not print its version is reported the same way.
+  Each tool is judged alone.
+- `--format text|json`. The JSON is one line:
+  - `version` (1), `checkedAt`, `minimumReleaseAgeDays` (doctor's own window,
+    7, not dep-guard's `minAgeDays`), `exitCode`, and `tools`, always these
+    four in this order: conductor, dep-guard, vault-guard, intent-guard. Every
+    key below is always present.
+  - `tool`, `package`, and `state`: `up-to-date`, `inside-window` (installed
+    is a published release less than 7 days old), `behind`,
+    `not-comparable` (a prerelease newer than the published version),
+    `deprecated` (newer than the published version, and deprecated on npm),
+    `not-installed`, `not-enabled` (the policy does not enable the gate; every
+    key below is null) or `could-not-look-up`.
+  - `installed`, the version, or null. `source`: `node_modules`, `path`,
+    `policy`, `running` (the conductor you ran, when it is not in this
+    repository's `node_modules`), or null when nothing was found. `policy`
+    with `not-installed` means the policy's `command` names no file.
+  - `published` and `publishedAt`, or null when the lookup failed.
+  - `insideWindow`: `version`, `publishedAt` and `clearsAt` of the newest
+    version when it is still inside doctor's own window, else null.
+  - `upgradeCommand`, for `behind` and `not-installed`, else null.
+  - `failure`: `reason` and `detail`, or null. `reason` is `timed-out`,
+    `unreachable`, `bad-status`, `too-large`, `unexpected-body`,
+    `invalid-version`, `missing-publish-time`,
+    `clock-or-registry-time-wrong`, `no-version-old-enough`,
+    `installed-version-unreadable` or `installed-version-not-published`
+    (newer than the published version, and not published itself). A
+    tool that is not installed and whose lookup failed is `not-installed` with a `failure`.
+  - `policyNotRead` and `externalTools`, two more top-level keys, are there
+    only when no policy was read for want of a repository. `policyNotRead` is
+    `reason` (`not-a-git-repository`, `git-directory`, `git-not-found` or
+    `git-could-not-tell`) and `detail`. `externalTools` is gitleaks, then
+    osv-scanner, each with `tool`, `found`, and `version` or null.
+- **Exit codes**, over conductor and the enabled gates: 0 when every one is up
+  to date, inside the window or a prerelease that is `not-comparable`;
+  1 when at least one is behind, deprecated or not installed; 2 when any is
+  `could-not-look-up` or has a `failure`, when git did not say whether there
+  is a repository, or when the command could not run (a policy file that does
+  not parse, an unknown option or `--format`). 2 wins over 1, and 1 over 0.
+  Outside a git repository the codes are the same, over conductor and the
+  three gates, except that not installed alone is 0.
+
+Examples, the same ones `conductor doctor --help` prints:
+
+```
+# One line per tool. Exit 0: nothing to do. 1: one is behind, deprecated
+# or not installed. 2: a version could not be checked. Outside a git
+# repository no policy is read, and a gate not installed does not count.
+conductor doctor
+
+# The same facts as one line of JSON for a script.
+conductor doctor --format json
+```
+
 ### Exit codes
+
+These are the exit codes of `conductor run`.
 
 - **0** every enabled gate ran and none blocked.
 - **1** every enabled gate ran and at least one blocked.

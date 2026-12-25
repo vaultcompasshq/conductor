@@ -5425,6 +5425,157 @@ every gate line, byte for byte") and tests/path-fallback.test.ts ("writes
 the same step summary and the same comment lead with the note as without
 it").
 
+## Conductor's own registry lookup is in doctor, and nowhere else
+
+New with issue 185. `conductor doctor` compares the installed conductor and
+the three family gates with what npm has published. These rules hold it.
+
+ONLY DOCTOR LOOKS ANYTHING UP. `conductor run`, `conductor init` and the hook
+make no network request of conductor's own (a gate may make its own, as
+osv-scanner does). The request is made in one module
+(src/registry.ts#lookupPublished), imported by src/doctor.ts alone, which the
+CLI loads with an `import()` inside the doctor action
+(src/cli.ts#buildProgram) and never at the top of the file. Pinned from the
+parsed source by tests/doctor-import-graph.test.ts ("loads neither doctor.ts
+nor registry.ts with the CLI or from the run and init modules", "has one
+import() in the whole source, of doctor.js, inside the doctor command",
+"loads registry.ts from doctor.ts alone" and "imports no network module
+anywhere, and names a network global in the doctor command modules only", and
+"sees fetch and registry.ts in every spelling it claims to", which holds the
+check itself to `globalThis['fetch']` and to a path such as
+`../src/registry.js`), and on the build by tests/doctor.test.ts ("leaves run
+and init as they are with the lookup modules removed, and neither ever calls
+fetch"). What the source check cannot see: a program that is spawned and makes
+the request (curl, npm, a gate), a request made by a dependency (commander,
+ajv, yaml), and a name put together at run time (`globalThis['fe' + 'tch']`).
+
+PACKAGE NAMES ONLY. One GET for conductor and for each enabled gate, by its
+name in src/registry.ts#FAMILY_PACKAGES, to the public registry, with two
+fixed headers, no credentials and redirects refused. Each request is aborted
+once its answer has been read or given up on, and the body is read no further
+than the size cap: tests/doctor.test.ts ("aborts every request it is done
+with: answered, refused, or timed out" and "stops reading at the size cap,
+long before the end of the body"). It is not made through npm or pnpm, which
+would attach the user's token and follow a private registry's configuration, and no `.npmrc` is read.
+Pinned by tests/doctor.test.ts ("is one GET per package name, with two fixed
+headers and nothing else"), on what conductor hands to fetch; the headers
+Node's fetch adds by itself (host, connection and the like) are not pinned.
+
+NEVER A RELEASE INSIDE THE WINDOW. The published version compared with, and
+the only one an upgrade command names, is the newest that is at least
+src/registry.ts#MINIMUM_RELEASE_AGE_DAYS old, read from the publish times and
+never from a dist-tag. The command names that exact version, since a tag can
+move before it is run. The number is doctor's own window, a constant with no
+option. It is not dep-guard's `minAgeDays` setting, which doctor never reads,
+and the text report says so: tests/doctor.test.ts ("is a constant of 7 days,
+whatever minAgeDays a dep-guard config in the repository sets" and "says in
+the text report that the window is doctor's own and not dep-guard's
+minAgeDays"). The global install command is the README's with the version
+added: tests/doctor.test.ts ("is the README form for each package, with the
+exact version added"). The rule on versions is pinned by tests/doctor.test.ts ("compares
+with the newest version old enough, and names the newer one inside the window
+with the date it clears", "never names a version inside the window in an
+upgrade command" and "takes a version exactly 7 days old, and not one a
+millisecond younger"). A deprecated version is never chosen either: "skips a
+deprecated version, both as the published one and as the one inside the
+window" in tests/doctor.test.ts. An installed release that is itself inside
+the window is its own state: "says an installed release
+still inside the window is inside it, never ahead, and exits 0" in
+tests/doctor.test.ts.
+
+NEWER THAN THE PUBLISHED VERSION IS NOT ONE CASE, AND NONE OF THEM IS A PLAIN
+PASS FOR A VERSION NPM DOES NOT LIST. There is no state for "ahead": a stable
+version newer than everything published is not on npm, so it cannot be
+checked and exits 2 like any other unlisted version ("says a stable version
+newer than everything published is not published, and exits 2" and "never
+passes a version newer than every published one as up to date" in
+tests/doctor.test.ts). Past
+`inside-window`, src/doctor.ts#toolReport asks in this order: a prerelease, by
+its own text, is `not-comparable` and leaves the exit code alone; a version
+the registry marks deprecated is `deprecated` and exits 1, with no command,
+since nothing newer is old enough to name; a version the registry does not
+list cannot be checked and exits 2. Prerelease versions are not checked for
+deprecation or for being published, so an installed prerelease is reported by
+the prerelease rule whatever the registry says about it. Pinned by
+tests/doctor.test.ts ("says a newer prerelease is not comparable, and exits
+0", "says a newer version that is deprecated is deprecated, whatever its age,
+and exits 1", "says the newest published version is deprecated, not ahead,
+when it is the installed one", "says a newer version that is not published
+could not be compared, and exits 2" and "exits 2 over a deprecated version,
+and 1 over a prerelease").
+
+THE WINDOW DEPENDS ON THIS MACHINE'S CLOCK. A clock that is ahead would let a
+release out early, so a publish time later than now fails the lookup, and so
+does an answer whose `Date` header is more than 24 hours from the clock
+(src/registry.ts#refuseWrongClock). KNOWN-OPEN: when that header is missing or
+is no date, the lookup goes on, and a clock wrong by less than a day is not
+noticed. Pinned by the clock cases under tests/doctor.test.ts ("a failed
+lookup is never up to date") and by tests/doctor.test.ts ("goes on when the
+Date header is within a day of this clock, missing, or no date").
+
+ONLY WHAT A RUN WOULD START IS STARTED, AND ONLY THE GATE ANSWERS FOR THE GATE.
+Doctor executes the program of each gate the policy enables, with
+`--version`, and when it has a repository root, of no other gate
+(src/doctor.ts#installedGate), pinned by tests/doctor.test.ts ("is listed, not
+started, not looked up, and does not count toward the exit code"). It asks
+under its own 10 second limit, with SIGKILL at the end of it
+(src/doctor.ts#askVersion), and a run's limits are untouched:
+tests/doctor.test.ts ("is killed at the limit even when it ignores SIGTERM,
+and is said to have timed out"). A policy `command:` that is a wrapper
+answers `--version` for itself, so it is not asked and the version is unread
+(src/doctor.ts#probeAsksTheGate): tests/doctor.test.ts ("does not take the
+version of pnpm for the version of dep-guard, and does not start it" and
+"does not take the version of node for the version of vault-guard, with the
+preloaded file there or not"). KNOWN-OPEN: a script handed to an interpreter is
+taken at its word, so a script that is itself a wrapper is not noticed; and
+doctor reads the probe's output with its own copy of the few lines in
+src/gate-runner.ts#probeVersion, which nothing holds to each other.
+
+OUTSIDE A REPOSITORY NO POLICY IS READ, AND THE REPORT SAYS SO. With no
+repository root, doctor opens no policy file, looks gates up on PATH and never
+in `node_modules/.bin`, and prints first that no policy was read and why
+(src/doctor.ts#runDoctor, src/doctor.ts#renderDoctorText). No gate is then
+known to be enabled, so one that is not installed does not raise the exit
+code; every other state keeps the code it has in a repository. This is the one
+case where doctor also starts gitleaks and osv-scanner, for their version
+only: they are listed as found or not, with no judgement on the version and no
+effect on the exit code (src/doctor.ts#externalTool). Pinned by
+tests/doctor.test.ts ("the built command reads no policy file from a plain
+directory or its parent", "exits 0 with none of the five installed, and says
+so for each", "keeps the exit code of every state a found gate has inside a
+repository", "looks on PATH only, not in a node_modules/.bin of the directory"
+and "lists an external tool whose version cannot be read as found, and still
+exits 0"), and the report inside a repository gains nothing: "adds nothing to
+the report inside a repository, with a policy file or without one" in
+tests/doctor.test.ts.
+
+"NOT A GIT REPOSITORY" IS SAID ONLY WHEN GIT SAID IT AND NO `.git` IS THERE.
+The root comes from src/cli.ts#repoRoot, as for every command. That function
+has one answer for every refusal by git, so a refusal counts as outside a
+repository only when src/init.ts#workTreeAt reads git's own "searched every
+parent and found nothing" and src/git.ts#workTreeAbove finds no `.git` entry
+in the directory or above it (src/cli.ts#doctorPlace): git says the same words
+for a `.git` it cannot read. A bare repository or a `.git` directory, a
+missing git, and any other failure each get their own reason. No policy is
+read then either, and the exit code is 2, since there may be a policy that
+was not read. Pinned by tests/doctor.test.ts ("the built command never says
+not a repository when git did not say so: it reads no policy and exits 2" and
+"the built command says git could not tell for a .git entry git does not take
+for a repository").
+
+A FAILED LOOKUP IS NEVER UP TO DATE. Every way the lookup can go wrong is its
+own outcome with exit 2 (src/doctor.ts#exitCodeFor), for that tool alone.
+Text from the registry is untrusted: a version or a time is used only after it
+matched a strict shape, one that does not match fails the lookup, and nothing
+else from the answer is printed. Pinned by the cases under tests/doctor.test.ts
+("a failed lookup is never up to date"), and for an installed copy that
+prints no version by tests/doctor.test.ts ("says could not look up when the
+installed version cannot be read, never up to date").
+
+It reports and changes nothing: tests/doctor.test.ts ("prints the text
+report, exits 0, 1 and 2, asks for four names and writes nothing") compares
+the repository before and after.
+
 ## The clean-run summary line, and what it may not swallow
 
 A fully clean run prints one line rather than a screenful
@@ -6983,8 +7134,10 @@ Unreleased, issue #55. dep-guard, vault-guard and intent-guard each take a
 path or `--project`, so a script can point any of them at a repository
 without changing into it first; conductor took nothing, which forced a `cd`
 compound onto every scripted call. `--project <dir>` closes that on `init`
-and `run`, the only two commands that resolve a repository root, and it
-changes WHERE the repository is, never WHAT is trusted.
+and `run`, and it changes WHERE the repository is, never WHAT is trusted.
+`conductor doctor` (issue 185) has no `--project`: it resolves the root from
+the working directory with the same `repoRoot`, and where that finds none it
+reports without a policy (src/cli.ts#doctorPlace).
 
 OMITTING THE FLAG IS UNTOUCHED, ON BOTH COMMANDS, AND DELIBERATELY NOT
 ROUTED THROUGH THE NEW RESOLVER. A fix round found this the hard way:

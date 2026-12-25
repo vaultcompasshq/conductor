@@ -690,7 +690,7 @@ it.
 
 - From advisory to required, one page to follow in order: see [docs/adopter-runbook.md](docs/adopter-runbook.md).
 - The policy file: see [docs/policy-file.md](docs/policy-file.md).
-- Commands, exit codes and the verdict token: see [docs/commands.md](docs/commands.md).
+- Commands (`init`, `run` and `doctor`, which says when an installed version is behind the published one), exit codes and the verdict token: see [docs/commands.md](docs/commands.md).
 - Every rule id conductor writes, what it means and what to do: see [docs/rule-ids.md](docs/rule-ids.md).
 - The pull-request trust boundary: see [docs/pull-request-trust-boundary.md](docs/pull-request-trust-boundary.md).
 - Intent at a pull request: see [docs/intent-at-a-pull-request.md](docs/intent-at-a-pull-request.md).

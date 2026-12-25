@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// The umbrella's command-line entry point: two commands, "init" and "run".
+// The umbrella's command-line entry point: "init", "run" and "doctor".
 //
 // Nothing here decides anything. init.ts decides what to write, run.ts
-// decides what to run, exit-codes.ts decides the exit code, and this file
-// parses arguments and prints. That split is what lets every one of those
-// decisions be tested without a subprocess.
+// decides what to run, exit-codes.ts decides the exit code, doctor.ts
+// compares versions, and this file parses arguments and prints. That split
+// is what lets every one of those decisions be tested without a subprocess.
 
 import { Command, CommanderError } from 'commander';
 import {
@@ -42,6 +42,7 @@ import {
   renderInitHuman,
   renderRevertHuman,
   revertInit,
+  workTreeAt,
 } from './init.js';
 import { renderSarif } from './output-sarif.js';
 import {
@@ -134,6 +135,16 @@ function writeReportFile(target: string, what: string, body: string): void {
   }
 }
 
+/** What repoRoot throws. `why` is for doctor, which goes on without a root; every other command prints the message. */
+class NoRepoRootError extends Error {
+  constructor(
+    message: string,
+    readonly why: 'git-not-found' | 'git-directory' | 'git-refused' | 'git-did-not-run'
+  ) {
+    super(message);
+  }
+}
+
 /**
  * The working-tree root, or a thrown one-line diagnosis of why there is none.
  *
@@ -179,9 +190,10 @@ function repoRoot(cwd: string): string {
   {
     const err = result.error;
     if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-      throw new Error(
+      throw new NoRepoRootError(
         'git is not on PATH, so the repository root could not be found. Install git, or ' +
-          'run conductor from a shell that has it.'
+          'run conductor from a shell that has it.',
+        'git-not-found'
       );
     }
     if (err === undefined && typeof result.status === 'number') {
@@ -189,22 +201,53 @@ function repoRoot(cwd: string): string {
       // thing the reader has to check, and it is the directory they typed
       // the command in rather than anything internal to this tool.
       if (isGitDirectory(cwd)) {
-        throw new Error(
+        throw new NoRepoRootError(
           `${cwd} is a git directory, not a working tree. Point conductor at the repository's ` +
-            'working tree instead of at its .git directory.'
+            'working tree instead of at its .git directory.',
+          'git-directory'
         );
       }
-      throw new Error(
+      throw new NoRepoRootError(
         `not a git repository: ${cwd}. conductor anchors every gate at the working-tree ` +
-          'root, so run it inside a checkout.'
+          'root, so run it inside a checkout.',
+        'git-refused'
       );
     }
     // git is there and never got as far as an exit code: a permissions
     // problem, or a machine out of processes. Neither of the two sentences
     // above would be true, so this says what actually happened.
-    throw new Error(
-      `git could not be run to find the repository root: ${err?.message ?? 'it did not exit normally'}`
+    throw new NoRepoRootError(
+      `git could not be run to find the repository root: ${err?.message ?? 'it did not exit normally'}`,
+      'git-did-not-run'
     );
+  }
+}
+
+/**
+ * Where doctor runs: the repository root, or this directory and why there is
+ * no root. repoRoot decides, as for every command. It gives one answer for
+ * every refusal by git, a repository git will not read included, so a refusal
+ * is "not a git repository" here only when workTreeAt (src/init.ts) reads
+ * exactly that from git and no directory here or above holds a `.git` entry,
+ * and "could not tell" otherwise. git says the same words for a `.git` it
+ * cannot read as for none at all.
+ */
+function doctorPlace(cwd: string): {
+  repoRoot: string;
+  // PolicyNotReadReason, spelled out: this file imports nothing from doctor.ts, a type included.
+  policyNotRead?: 'not-a-git-repository' | 'git-directory' | 'git-not-found' | 'git-could-not-tell';
+} {
+  try {
+    return { repoRoot: repoRoot(cwd) };
+  } catch (err) {
+    if (!(err instanceof NoRepoRootError)) {
+      throw err;
+    }
+    if (err.why === 'git-not-found' || err.why === 'git-directory') {
+      return { repoRoot: cwd, policyNotRead: err.why };
+    }
+    const outside = err.why === 'git-refused' && workTreeAt(cwd) === 'outside' && workTreeAbove(cwd) === null;
+    return { repoRoot: cwd, policyNotRead: outside ? 'not-a-git-repository' : 'git-could-not-tell' };
   }
 }
 
@@ -331,6 +374,19 @@ const RUN_HELP_EXAMPLES = [
   '  # Report blocking findings without failing the run: exit 1 becomes exit 0.',
   '  # A gate that could not run still exits 2.',
   '  conductor run --advisory',
+].join('\n');
+
+/** The "Examples:" block under `conductor doctor --help`, on the same terms as INIT_HELP_EXAMPLES above. */
+const DOCTOR_HELP_EXAMPLES = [
+  '',
+  'Examples:',
+  '  # One line per tool. Exit 0: nothing to do. 1: one is behind, deprecated',
+  '  # or not installed. 2: a version could not be checked. Outside a git',
+  '  # repository no policy is read, and a gate not installed does not count.',
+  '  conductor doctor',
+  '',
+  '  # The same facts as one line of JSON for a script.',
+  '  conductor doctor --format json',
 ].join('\n');
 
 /**
@@ -1313,6 +1369,37 @@ export function buildProgram(): Command {
         if (gitShim !== null) {
           removeGitShim(gitShim);
         }
+      }
+    });
+
+  program
+    .command('doctor')
+    .description(
+      'Say whether conductor, dep-guard, vault-guard and intent-guard are behind the published versions. ' +
+        'The only command that asks the npm registry; it changes nothing.'
+    )
+    .option('--format <format>', 'output format: text or json', 'text')
+    .addHelpText('after', DOCTOR_HELP_EXAMPLES)
+    .exitOverride()
+    .action(async (options: { format: string }) => {
+      try {
+        if (options.format !== 'text' && options.format !== 'json') {
+          throw new Error(`--format must be "text" or "json", got "${options.format}".`);
+        }
+        const place = doctorPlace(process.cwd());
+        // LOADED HERE AND NOWHERE ELSE, never as an import at the top of this
+        // file: it is what reaches src/registry.ts, the one module that uses
+        // the network, and no other command may be able to (issue 185).
+        const { renderDoctorText, runDoctor } = await import('./doctor.js');
+        const report = await runDoctor({
+          ...place,
+          pathValue: process.env.PATH ?? '',
+          conductor: { version: pkg.version, dir: path.dirname(pkgPath) },
+        });
+        process.stdout.write(options.format === 'json' ? `${JSON.stringify(report)}\n` : renderDoctorText(report));
+        process.exitCode = report.exitCode;
+      } catch (err) {
+        process.exitCode = fail(`conductor: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 
