@@ -7396,6 +7396,50 @@ the hidden osv lines group several lockfiles" in the same file (audit
 2026-10-18 N2; counting entries instead of findings turned it red, and it
 was the only test to go red).
 
+A GATE SECTION BOUNDS ITSELF IN ONE PLACE, AND A CUT IS ALWAYS SAID. The
+longest printed field (src/section-caps.ts#FIELD_CHARS_MAX), the most rows a
+section lists under `--verbose` (src/section-caps.ts#SECTION_ROWS_MAX) and
+the words for both cuts (src/section-caps.ts#capField,
+src/section-caps.ts#moreNotShown) are in src/section-caps.ts and nowhere
+else. The section of a gate that ran and of one that could not
+(src/output-text.ts#gateSection), the partial results
+(src/output-text.ts#partialReportLines) and the preview's sections
+(src/output-text.ts#previewGateSection) all use them. Four things hold:
+
+- The cap comes before every cleaner, on the text as the gate gave it, so no
+  escape a cleaner writes is cut in half; and a cut goes through neither a
+  surrogate pair nor an escape sequence already in the text. Pinned by
+  tests/section-caps.test.ts ("escapes what is left of a cut message whole"),
+  tests/section-caps.test.ts ("is never cut through a surrogate pair") and
+  tests/section-caps.test.ts ("is never cut through %s").
+- The notice `[truncated by conductor, N characters in total; ...]` is
+  conductor's alone: its opening words in a gate's text get a space after the
+  bracket. Pinned by
+  tests/section-caps.test.ts ("that quotes the notice does not read as cut, and a cut one is still marked: %s").
+- It sends a reader to SARIF only where SARIF has the text, which is not so
+  for a stderr, a partial result or a preview. Pinned by
+  tests/section-caps.test.ts ("cuts a 2 MB message, and SARIF still has it whole"),
+  tests/section-caps.test.ts ("lists at most the row cap under --verbose, and does not send the reader to SARIF, which has none of them") and
+  tests/section-caps.test.ts ("cuts a 2 MB message and does not send the reader to SARIF, which has no preview finding").
+- Counts count findings, never rows, and the step summary reads a cut field as
+  it reads one of exactly the cap: the field it takes for one word (a rule id,
+  a package at its version) carries the notice joined with hyphens. Pinned by
+  tests/section-caps.test.ts ("counts every one of 5,000 findings whose fields are all too long"),
+  tests/section-caps.test.ts ("lists at most the row cap under --verbose, and counts the rest in the line the summary reads"),
+  tests/section-caps.test.ts ("is the same for a cut message, path or rule id of a reported finding"),
+  tests/section-caps.test.ts ("is the same for a cut package name or version of an osv-scanner advisory") and
+  tests/section-caps.test.ts ("takes nothing from a cut field that holds the lines it looks for").
+
+NOT claimed: that a section is small. The row cap is 200,000, because the
+tests of issue 297 (below) promise that many findings and stderr lines whole,
+so 5,000 ordinary findings still print in full. Also not capped here: the
+number of note lines and base-comparison lines, and the file lists on the
+facts line, which the summary counts or matches whole; the pull-request-mode
+block, whose lines the head block points at by number; and the size of the
+comment (scripts/lib/pr-comment.mjs#truncateReport) and of the summary
+(scripts/lib/summary.mjs#SUMMARY_LIMIT), which bound a whole document and not
+a field or a row.
+
 NO REPORT PUSHES A LIST WHOSE LENGTH THE INPUT DECIDES BY SPREADING IT
 (issue 297). A spread into a call passes each item as its own argument, and
 a call takes only so many (about 125,000 on Node 22): past that it throws

@@ -45,6 +45,7 @@ import { SPEC_DIR } from './intent-spec.js';
 import { POLICY_FILE_NAME, PRODUCT_FOR_ROLE } from './policy.js';
 import { oneLine, summaryField } from './escape.js';
 import { escapeNonAscii } from './policy-diff.js';
+import { SECTION_ROWS_MAX, type Whole, capField, capList, moreNotShown, whereWhole } from './section-caps.js';
 import { notCoveredClause } from './unread-manifests.js';
 import {
   type RunResult,
@@ -54,6 +55,11 @@ import {
   ranProposedPolicy,
 } from './run.js';
 
+/** A field cut to the cap, then escaped: in that order, so no escape is cut in half. */
+function escapedField(text: string, whole: Whole | null, options: { word?: boolean } = {}): string {
+  return escapeNonAscii(whole === null ? text : capField(text, whole, options));
+}
+
 // A file path in a finding is the head's choice on any pull-request run (a
 // file named with a right-to-left override in it), so in the text report,
 // and so in the pull-request comment, every path is printed with
@@ -61,15 +67,19 @@ import {
 // head's choice in the same way (a dependency named with line feeds in it,
 // audit 2026-12-08, M1) and is printed the same way. SARIF keeps the real
 // path and name: code scanning has to find the file.
-function subjectLabel(finding: Finding): string {
+//
+// `whole` is where the uncut text is when a field is over the cap
+// (capField, src/section-caps.ts); null for the head block, whose lines have
+// a shorter cap of their own (summaryField).
+function subjectLabel(finding: Finding, whole: Whole | null): string {
   const subject = finding.subject;
   switch (subject.kind) {
     case 'package':
-      return `${escapeNonAscii(subject.name)} (${escapeNonAscii(subject.manifest)})`;
+      return `${escapedField(subject.name, whole)} (${escapedField(subject.manifest, whole)})`;
     case 'location':
-      return `${escapeNonAscii(subject.file)}:${subject.line}:${subject.column}`;
+      return `${escapedField(subject.file, whole)}:${subject.line}:${subject.column}`;
     case 'paths':
-      return subject.paths.map(escapeNonAscii).join(', ');
+      return (whole === null ? subject.paths : capList(subject.paths, whole)).map(escapeNonAscii).join(', ');
     case 'contract':
       return subject.category === undefined ? 'intent contract' : `contract: ${subject.category}`;
     case 'none':
@@ -141,21 +151,30 @@ function groupRepeatedNames(entries: Finding[][]): Finding[][] {
 /** How many manifests a grouped entry names on its head line; --verbose lists them all under it. */
 const MANIFESTS_NAMED = 3;
 
+/**
+ * The manifests of a grouped entry as the gate gave them, one for each that
+ * reads differently once escaped. They are cut and escaped where they are
+ * printed, so two long paths with the same start still count as two.
+ */
 function manifestsOf(entry: Finding[]): string[] {
-  return [
-    ...new Set(entry.map((each) => (each.subject.kind === 'package' ? escapeNonAscii(each.subject.manifest) : ''))),
-  ];
+  const byPrinted = new Map<string, string>();
+  for (const each of entry) {
+    const manifest = each.subject.kind === 'package' ? each.subject.manifest : '';
+    byPrinted.set(escapeNonAscii(manifest), manifest);
+  }
+  return [...byPrinted.values()];
 }
 
 /** The head-line subject of a grouped entry: the name, the count, the first few manifests. */
-function repeatedSubject(entry: Finding[]): string {
+function repeatedSubject(entry: Finding[], whole: Whole): string {
   const subject = (entry[0] as Finding).subject;
-  const name = subject.kind === 'package' ? escapeNonAscii(subject.name) : '';
+  const name = subject.kind === 'package' ? escapedField(subject.name, whole) : '';
   const manifests = manifestsOf(entry);
+  const named = manifests.slice(0, MANIFESTS_NAMED).map((manifest) => escapedField(manifest, whole));
   const more = manifests.length - MANIFESTS_NAMED;
   return (
     `${name}  ${entry.length} findings in ${manifests.length} manifest${manifests.length === 1 ? '' : 's'} ` +
-    `(${manifests.slice(0, MANIFESTS_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''})`
+    `(${named.join(', ')}${more > 0 ? ` and ${more} more` : ''})`
   );
 }
 
@@ -165,18 +184,23 @@ function isDev(finding: Finding): boolean {
 }
 
 /** The osv-scanner head-line subject: package@installed, the lockfile or the count, the fix, dev. */
-function osvSubject(entry: Finding[]): string {
+function osvSubject(entry: Finding[], whole: Whole | null): string {
   const first = entry[0] as Finding;
+  const plain = (text: string, options: { word?: boolean } = {}): string =>
+    whole === null ? text : capField(text, whole, options);
   const name = first.subject.kind === 'package' ? first.subject.name : '';
   const installed = typeof first.details.version === 'string' ? first.details.version : '';
   const where =
     entry.length === 1 && first.subject.kind === 'package'
-      ? `(${escapeNonAscii(first.subject.manifest)})`
+      ? `(${escapedField(first.subject.manifest, whole)})`
       : `${entry.length} lockfiles`;
-  const fixed = typeof first.details.fixedVersion === 'string' ? `fix ${first.details.fixedVersion}` : 'no fix listed';
+  const fixed =
+    typeof first.details.fixedVersion === 'string' ? `fix ${plain(first.details.fixedVersion)}` : 'no fix listed';
   const dev = entry.filter(isDev).length;
   const devLabel = dev === 0 ? '' : dev === entry.length ? '  dev' : `  dev in ${dev} of ${entry.length}`;
-  return `${escapeNonAscii(name)}@${installed} ${where}  ${fixed}${devLabel}`;
+  // One word each: the summary's reader finds the package and its version by
+  // the spaces around them.
+  return `${escapedField(name, whole, { word: true })}@${plain(installed, { word: true })} ${where}  ${fixed}${devLabel}`;
 }
 
 /**
@@ -257,23 +281,23 @@ function shortCommit(value: unknown): string | null {
 }
 
 /** gitleaks' own identity for a finding: the commit it was seen in and its fingerprint. */
-function gitleaksLines(finding: Finding): string[] {
+function gitleaksLines(finding: Finding, whole: Whole): string[] {
   const commit = shortCommit(finding.details.commit);
   const parts = [
     ...(commit === null ? [] : [`commit ${commit}`]),
-    ...(finding.fingerprint === null ? [] : [`fingerprint ${finding.fingerprint.value}`]),
+    ...(finding.fingerprint === null ? [] : [`fingerprint ${capField(finding.fingerprint.value, whole)}`]),
   ];
   const alsoIn = Array.isArray(finding.details.alsoIn)
     ? finding.details.alsoIn.map(shortCommit).filter((value): value is string => value !== null)
     : [];
   if (alsoIn.length > 0) {
-    parts.push(`also in ${alsoIn.join(', ')}`);
+    parts.push(`also in ${capList(alsoIn, whole).join(', ')}`);
   }
   const lines = parts.length === 0 ? [] : [`      ${parts.join('  ')}`];
   const twins = finding.details.possiblySameSecretAs;
   if (Array.isArray(twins) && twins.length > 0) {
     lines.push(
-      `      possibly the same secret as ${twins.join(', ')} (same rule, file, columns and entropy; ` +
+      `      possibly the same secret as ${capList(twins.map(String), whole).join(', ')} (same rule, file, columns and entropy; ` +
         'a merge reports a moved line again)'
     );
   }
@@ -299,17 +323,29 @@ interface PartialWording {
   listFollows?: boolean;
 }
 
-function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean, partial: PartialWording = {}): string[] {
+/** `whole` says where a field over the cap is to be read whole (src/section-caps.ts). */
+function findingLines(
+  entry: Finding[],
+  verbose: boolean,
+  shortProblem: boolean,
+  whole: Whole,
+  partial: PartialWording = {}
+): string[] {
   const finding = entry[0] as Finding;
   const marker = partial.thresholdUnknown === true ? ' finding' : finding.blocking ? 'BLOCKING' : '  report';
   const severity = finding.severityIsDerived ? `${finding.severity}*` : finding.severity;
   const osv = finding.product === 'osv-scanner' && finding.subject.kind === 'package';
-  const subject = osv ? osvSubject(entry) : entry.length > 1 ? repeatedSubject(entry) : subjectLabel(finding);
+  const subject = osv
+    ? osvSubject(entry, whole)
+    : entry.length > 1
+      ? repeatedSubject(entry, whole)
+      : subjectLabel(finding, whole);
   // The vulnerabilities gate's base-comparison label, on a compared
   // pull-request run only: the label is set nowhere else.
   const baseline = finding.details.baseline;
   const label = baseline === 'introduced' || baseline === 'present-on-base' ? `  ${baseline}` : '';
-  const head = `  ${marker}  ${severity.padEnd(9)} ${finding.ruleId}${
+  // One word, because the summary's reader ends the rule id at a space.
+  const head = `  ${marker}  ${severity.padEnd(9)} ${capField(finding.ruleId, whole, { word: true })}${
     subject === '' ? '' : `  ${subject}`
   }${label}`;
   // A gate that could not run already printed its reason, and the gate's own
@@ -319,7 +355,7 @@ function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean,
   // The unparseable finding keeps the one sentence the section above does not
   // say: whose side the problem is on.
   const message = !shortProblem
-    ? finding.message
+    ? capField(finding.message, whole)
     : finding.ruleId === 'conductor/gate-output-unparseable'
       ? 'Nothing was verified by this gate; the reason is above. This is the umbrella being out of date with that gate, not a problem in your code.'
       : partial.listFollows === true
@@ -327,14 +363,15 @@ function findingLines(entry: Finding[], verbose: boolean, shortProblem: boolean,
         : 'Nothing was verified by this gate; the reason is above.';
   const lines = [head, `      ${message}`];
   if (finding.product === 'gitleaks') {
-    lines.push(...gitleaksLines(finding));
+    lines.push(...gitleaksLines(finding, whole));
   }
   if (verbose && entry.length > 1) {
+    const listed = (paths: string[]): string => capList(paths, whole).map(escapeNonAscii).join(', ');
     if (osv) {
-      const lockfiles = entry.map((each) => (each.subject.kind === 'package' ? escapeNonAscii(each.subject.manifest) : ''));
-      lines.push(`      lockfiles: ${lockfiles.join(', ')}`);
+      const lockfiles = entry.map((each) => (each.subject.kind === 'package' ? each.subject.manifest : ''));
+      lines.push(`      lockfiles: ${listed(lockfiles)}`);
     } else {
-      lines.push(`      manifests: ${manifestsOf(entry).join(', ')}`);
+      lines.push(`      manifests: ${listed(manifestsOf(entry))}`);
     }
   }
   return lines;
@@ -381,15 +418,17 @@ function partialReportLines(gate: GateOutcome, verbose: boolean): string[] {
     lines.push(`      manifests, as the gate counted them: ${counts.join(', ')}`);
   }
   const entries = groupRepeatedNames(findingEntries({ product: gate.product, findings: partial.findings }));
-  const shown = verbose ? entries : entries.slice(0, FINDINGS_SHOWN_PER_GATE);
+  const shown = entries.slice(0, verbose ? SECTION_ROWS_MAX : FINDINGS_SHOWN_PER_GATE);
   for (const entry of shown) {
-    for (const line of findingLines(entry, verbose, false, { thresholdUnknown })) {
+    // 'gate', never 'sarif': the SARIF log carries no partial result.
+    for (const line of findingLines(entry, verbose, false, 'gate', { thresholdUnknown })) {
       lines.push(`    ${line}`);
     }
   }
   const hidden = entries.slice(shown.length).reduce((total, entry) => total + entry.length, 0);
   if (hidden > 0) {
-    lines.push(`      ${hidden} more finding(s) in the partial results, not shown here: re-run with --verbose.`);
+    const where = verbose ? whereWhole('gate') : 're-run with --verbose.';
+    lines.push(`      ${moreNotShown(hidden, 'finding(s) in the partial results', where)}`);
   }
   return lines.map(cleanPreviewLine);
 }
@@ -400,9 +439,18 @@ function partialReportLines(gate: GateOutcome, verbose: boolean): string[] {
  * over an old lockfile printed six hundred lines on one repository, which
  * buries the verdict and every other gate. Findings past the cap are still
  * findings: they are counted in every number on the report, they are in the
- * SARIF log, --verbose prints them, and the exit code never reads this.
+ * SARIF log, --verbose prints them (up to SECTION_ROWS_MAX,
+ * src/section-caps.ts), and the exit code never reads this.
  */
 export const FINDINGS_SHOWN_PER_GATE = 20;
+
+/**
+ * The facts that are a list conductor composed (files, and the advisories
+ * osv-scanner.toml filtered). Printed whole: the summary's reader matches the
+ * end of each and counts the advisory ids in the last one, so a cut one would
+ * cost the run its summary, and a monorepo's list is long on an ordinary run.
+ */
+const LIST_FACTS = new Set(['lockfiles', 'not-scanned', 'suppressed-by-osv-scanner.toml']);
 
 /**
  * The base comparison under the vulnerabilities gate's threshold line: the
@@ -410,7 +458,7 @@ export const FINDINGS_SHOWN_PER_GATE = 20;
  * per lockfile the comparison was unavailable for. Nothing on a run with no
  * comparison.
  */
-function baseComparisonLines(gate: GateOutcome): string[] {
+function baseComparisonLines(gate: GateOutcome, whole: Whole): string[] {
   const comparison = gate.baseComparison;
   if (comparison === undefined) {
     return [];
@@ -420,7 +468,9 @@ function baseComparisonLines(gate: GateOutcome): string[] {
     `  base comparison  ${comparison.ref}  introduced ${comparison.introduced}  ` +
       `present-on-base ${comparison.presentOnBase}  present-on-base: ${meaning}`,
     ...comparison.unavailable.map(
-      (entry) => `  base comparison unavailable for ${entry.path}: ${entry.reason}; counted as introduced`
+      (entry) =>
+        `  base comparison unavailable for ${capField(entry.path, whole)}: ${capField(entry.reason, whole)}; ` +
+        'counted as introduced'
     ),
   ];
 }
@@ -438,7 +488,7 @@ function presentOnBaseReported(result: RunResult): number {
 }
 
 function header(gate: GateOutcome, verbose: boolean): string {
-  const version = gate.productVersion === null ? '(version unknown)' : gate.productVersion;
+  const version = gate.productVersion === null ? '(version unknown)' : capField(gate.productVersion, 'gate');
   // On the header line rather than only at the bottom of the section: a
   // reader scanning headers for the gate that refused their commit has to
   // be able to see, in the same glance, that this one did not.
@@ -581,7 +631,18 @@ function conventionLines(gate: GateOutcome): { under: string[]; chosenBy: string
   return { under, chosenBy };
 }
 
-function gateSection(gate: GateOutcome, verbose: boolean): string[] {
+/**
+ * One gate's section. Text of any length a gate printed is cut to one shared
+ * cap (src/section-caps.ts) before it is put in a line, and `whole` is where
+ * the notice on a cut field sends the reader: the SARIF log for a primary
+ * run, the gate itself for a preview, which SARIF does not carry.
+ *
+ * NOT CAPPED: the lists of files on the facts line and the NUMBER of note
+ * lines and base-comparison lines, because scripts/lib/summary.mjs reads or
+ * counts every one; and the lines conductor composes itself from its own
+ * words, the policy, refs and the names of files it opened.
+ */
+function gateSection(gate: GateOutcome, verbose: boolean, whole: Whole = 'sarif'): string[] {
   const lines: string[] = ['', header(gate, verbose)];
 
   // Directly under the header: what this gate's verdict does not cover
@@ -619,7 +680,7 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
     const convention = conventionLines(gate);
     lines.push(...convention.under);
     if (gate.intent?.note !== undefined) {
-      lines.push(`  note: ${gate.intent.note}`);
+      lines.push(`  note: ${capField(gate.intent.note, whole)}`);
     }
     if (verbose && convention.chosenBy !== null) {
       lines.push(convention.chosenBy);
@@ -627,7 +688,7 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
   }
 
   if (gate.couldNotRun !== null) {
-    lines.push(`    ${gate.couldNotRun.detail}`);
+    lines.push(`    ${capField(gate.couldNotRun.detail, whole)}`);
     if (gate.couldNotRun.gateSaid !== undefined) {
       lines.push(`    gate said: "${gate.couldNotRun.gateSaid}"`);
     }
@@ -637,8 +698,15 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
         // do with the stop; the line above is the reason.
         lines.push('    (printed by the gate before it was stopped; not the reason it stopped)');
       }
-      for (const line of gate.stderr.trim().split('\n')) {
-        lines.push(`    | ${cleanOutputLine(line)}`);
+      // 'gate': the SARIF log carries the first 2,000 characters of a stderr.
+      const printed = gate.stderr.trim().split('\n');
+      for (const line of printed.slice(0, SECTION_ROWS_MAX)) {
+        lines.push(`    | ${cleanOutputLine(capField(line, 'gate'))}`);
+      }
+      if (printed.length > SECTION_ROWS_MAX) {
+        // No "| " in front, which every line of the gate's own has.
+        const more = printed.length - SECTION_ROWS_MAX;
+        lines.push(`    ${moreNotShown(more, 'line(s) of what this gate printed', whereWhole('gate'))}`);
       }
     }
   }
@@ -648,17 +716,27 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
   // finding buries the one that just refused a commit. The cap keeps that
   // order, so what it rolls up is always the least severe.
   const entries = findingEntries(gate);
-  const shown = verbose ? entries : entries.slice(0, FINDINGS_SHOWN_PER_GATE);
+  const shown = entries.slice(0, verbose ? SECTION_ROWS_MAX : FINDINGS_SHOWN_PER_GATE);
   const listFollows = gate.partialReport !== undefined;
   for (const entry of shown) {
     const shortProblem = gate.couldNotRun !== null && isRepeatedProblem(entry[0] as Finding);
-    lines.push(...findingLines(entry, verbose, shortProblem, { listFollows }));
+    lines.push(...findingLines(entry, verbose, shortProblem, whole, { listFollows }));
   }
   const hidden = entries.slice(shown.length).reduce((total, entry) => total + entry.length, 0);
   if (hidden > 0) {
+    if (verbose) {
+      // The line under this one is matched whole by every released summary
+      // reader, so its words stay, and they tell a --verbose reader to pass
+      // --verbose. This one, indented as detail of the finding above it, says
+      // what that reader can do instead.
+      lines.push(`      --verbose lists at most ${SECTION_ROWS_MAX} rows in a section; for the rest, ${whereWhole(whole)}`);
+    }
     lines.push(
-      `  ${hidden} more finding(s) in this gate, not shown here: re-run with --verbose, or read the ` +
-        'SARIF report (--format sarif). They count toward everything on this report.'
+      `  ${moreNotShown(
+        hidden,
+        'finding(s) in this gate',
+        're-run with --verbose, or read the SARIF report (--format sarif). They count toward everything on this report.'
+      )}`
     );
   }
   appendAll(lines, partialReportLines(gate, verbose));
@@ -671,7 +749,9 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
 
   if (gate.couldNotRun === null) {
     const threshold =
-      gate.run.failOn === null ? 'threshold not reported' : `threshold ${gate.run.failOn}`;
+      gate.run.failOn === null
+        ? 'threshold not reported'
+        : `threshold ${capField(String(gate.run.failOn), whole, { word: true })}`;
     // "ignored 0" would state a fact the gate never stated for a gate that
     // drops ignored files before they reach its output, and it reads as
     // "nothing was ignored". The normalizer records which is which.
@@ -680,7 +760,7 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
         ? 'ignored not reported'
         : `ignored ${gate.run.ignored}`;
     lines.push(`  ${threshold}   suppressed ${gate.run.suppressed}   ${ignored}`);
-    appendAll(lines, baseComparisonLines(gate));
+    appendAll(lines, baseComparisonLines(gate, whole));
 
     // The gate's own run facts: what it scanned, with what, against what.
     // These were being collected and then dropped.
@@ -707,7 +787,7 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
           (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') &&
           value !== ''
       )
-      .map(([key, value]) => `${key} ${String(value)}`);
+      .map(([key, value]) => `${key} ${LIST_FACTS.has(key) ? String(value) : capField(String(value), whole)}`);
     if (facts.length > 0) {
       lines.push(`  ${facts.join('   ')}`);
     }
@@ -721,18 +801,18 @@ function gateSection(gate: GateOutcome, verbose: boolean): string[] {
       const skipReason = intentSkipReason(gate);
       lines.push(
         `  ${skipWording('no-contract').line}: ${
-          skipReason === null ? INTENT_NO_CONTRACT_FALLBACK : cleanOutputLine(skipReason)
+          skipReason === null ? INTENT_NO_CONTRACT_FALLBACK : cleanOutputLine(capField(skipReason, whole))
         }`
       );
     }
 
     for (const diagnostic of gate.run.diagnostics) {
-      lines.push(`  note ${diagnostic.code}: ${diagnostic.message}`);
+      lines.push(`  note ${capField(diagnostic.code, whole, { word: true })}: ${capField(diagnostic.message, whole)}`);
     }
   }
 
   for (const diagnostic of gate.diagnostics) {
-    lines.push(`  ! ${diagnostic.code}: ${diagnostic.message}`);
+    lines.push(`  ! ${diagnostic.code}: ${capField(diagnostic.message, whole)}`);
   }
 
   // Last in the section, so it is the line under the findings it explains.
@@ -1194,7 +1274,8 @@ export const PREVIEW_HEADER = 'Preview under the proposed rules (does not affect
  * a withheld gate that failed before it started as of one that ran.
  */
 function previewGateSection(gate: GateOutcome, verbose: boolean): string[] {
-  const section = gateSection(gate, verbose);
+  // 'gate': the SARIF log carries no finding or note of a preview gate.
+  const section = gateSection(gate, verbose, 'gate');
   if (gate.trustBase?.withheld !== PREVIEW_WITHHELD) {
     return section;
   }
@@ -1619,7 +1700,7 @@ function namedSubject(entry: Finding[]): string {
   const first = entry[0] as Finding;
   const subject = first.subject;
   if (first.product === 'osv-scanner' && subject.kind === 'package') {
-    return osvSubject(entry);
+    return osvSubject(entry, null);
   }
   switch (subject.kind) {
     case 'package': {
@@ -1633,7 +1714,7 @@ function namedSubject(entry: Finding[]): string {
       return `${subject.paths.slice(0, 3).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
     }
     default:
-      return subjectLabel(first);
+      return subjectLabel(first, null);
   }
 }
 
