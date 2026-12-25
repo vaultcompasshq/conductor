@@ -90,16 +90,78 @@ on four things:
   so it missed the shape that actually turns up, which is a scratch
   repository or a captured fixture carrying the path it was made in. Every
   one of the four roots takes the same rule: two or more segments under the
-  root is a finding, one is not, so naming a root in prose is fine. A URL
-  never is, however its path starts, because only a start of line,
-  whitespace, an equals sign or a quote may come before the leading slash.
+  root is a finding, one is not, so naming a root in prose is fine. The path
+  is found only when a start of line, whitespace, an equals sign, a quote, an
+  opening `[` or `(`, or a colon comes before the leading slash, or when it
+  follows the `file://` of a file URL with an empty host, as in a Node stack
+  trace. So an ordinary URL path is not a finding, because its slash follows
+  a host name or a port, but a home-style path after `=`, `:`, `(` or `[`
+  inside a URL is flagged; reword it. A Markdown link to a site path that
+  begins with one of the four roots counts too; write the whole URL instead.
+  Not found: a path whose first directory or user name under the root
+  contains `:`, `)` or `]`.
 - an em dash or an en dash. Prose and commit messages here are plain ASCII.
 
+A name written as two or three words is found from one entry, its words
+joined with nothing: an entry for `madeup` finds "Made Up", `made-up`,
+`made_up`, `madeUp` and `theMadeUpClient`. Not found: a name split across
+two lines, a name of four or more words, one whose words are joined by an
+escape (`Made%20Up`), one with other letters or digits fused to either side
+where no change of case parts them, uppercase included (`MadeUp2`,
+`madeups`, `xmadeup`, `XMadeUp`, `MADEUPX`; a capital after a lowercase
+letter or a digit does part them, so `xMadeUp` is found), a name with inner
+capitals buried in a longer camel-case identifier when the split breaks it
+into more words than a run joins (an entry for `madeupco` misses
+`theMaDeUpCoClient`), a one-word name that starts with a digit, and anything
+in a file that is not UTF-8 or ASCII text. Two ordinary words that happen to
+join into a blocked name are a finding too; reword or rename them.
+
+A tracked symbolic link is read as its target path. A tracked file that
+cannot be read (deleted in the working tree but still in the index, for
+example) is an error, exit 2: a commit would still publish it.
+
 To add a blocklist entry, hash the lowercased token with SHA-256 and paste
-the digest into `BANNED_HASHES`. Add it to every repository in the family
+the digest into `BANNED_HASHES`; for a name of two or three words, hash the
+words joined with nothing. Add it to every repository in the family
 in the same change: a blocklist that differs per repository protects the
 intersection and advertises the difference, which is the same as not
 protecting it at all.
+
+The blocklist is not a secret. Each entry is a plain SHA-256 of a short
+name, with nothing added to it, so anyone can hash a list of likely names
+and see which ones match. What the hashes do is keep the names themselves
+out of the text, so that reading or searching the repository does not show
+them. Do not count on a hash to hide a name from someone who is guessing,
+and do not write down anywhere public what an entry stands for.
+
+A commit message and a pull request description are as public as a file, and
+neither is a tracked file. Two more modes hold them to the same rules:
+
+    pnpm lint:commits                                        # commits on this branch that your origin/main does not have
+    node scripts/check-public-hygiene.mjs --commits <range>  # any git range; a single ref means all its history
+    node scripts/check-public-hygiene.mjs --text <file>      # any text file
+
+`--commits` reads each commit's message and the name and address of its
+author and committer. In a finding, line 1 is the author, line 2 the
+committer, and the message starts at line 3. `pnpm lint:commits` is not part
+of `pnpm lint`. Before you push, run `git fetch` and then
+`pnpm lint:commits`, and reword a flagged commit before it is pushed, because
+a pushed commit stays readable after it is replaced. Branch names, tag
+messages and the message GitHub writes for a squash merge are not read by
+any mode.
+
+Write a pull request's title to one file and its description to another, run
+`--text` on both before you open the pull request, and pass the description
+with `gh pr create --body-file <file>`. A description is checked before it
+is posted because an edited description keeps its earlier revisions. Do not
+name a repository, an organisation or a product that is not public in
+either, whether or not the blocklist knows it: the blocklist is a net, not
+the rule.
+
+Each command exits 0 when clean and 1 on a finding. It exits 2 when its
+arguments, the range or the file cannot be read, and when a range names no
+commits, so `pnpm lint:commits` exits 2 on a branch that adds nothing to
+`origin/main`.
 
 Two files are allowlisted from the path checks (an internal workspace path, a
 machine-specific absolute path), this one and the guard script itself, because

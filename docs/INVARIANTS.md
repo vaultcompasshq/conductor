@@ -6060,14 +6060,21 @@ constraint lives in scripts/check-public-hygiene.mjs and runs as
 
 The codename list is stored as SHA-256 digests of the lowercased tokens
 and never as plaintext, because a plaintext blocklist would itself leak
-the names it exists to hide. It is the UNION across the family rather than
-a per-repository subset, since a blocklist that differs per repository
-protects the intersection and advertises the difference.
+the names it exists to hide. It is meant to be the UNION across the family
+rather than a per-repository subset, since a blocklist that differs per
+repository protects the intersection and advertises the difference. The six
+entries dated 2026-12-25 came from a sibling repository's list; the other
+family repositories receive them in their own changes, so the lists may
+differ until those land. Every tracked file is checked, one under
+node_modules/ included.
 
-Three details of the matching are load-bearing. Tokens are extracted from
+Four details of the matching are load-bearing. Tokens are extracted from
 a copy with underscores and camelCase humps split apart, because `_` is a
 word character to a word boundary and a codename most plausibly appears as
-an identifier or an environment variable. The allowlist exempts a file's
+an identifier or an environment variable. Two and three neighbouring words
+joined with nothing are candidates too, taken over the text as written and
+over that split copy, so one entry finds a name in its usual spellings on
+one line (CONTRIBUTING.md lists what is not found). The allowlist exempts a file's
 CONTENTS from the two PATH rules only (an earlier revision of this entry, and
 the code, also exempted the token scan, so CONTRIBUTING.md could carry a
 blocked name; fixed). It never exempts the token scan, the file's NAME, or the
@@ -6075,10 +6082,17 @@ dash rule, since the name is visible on a public file tree either way. And
 the machine-path pattern requires two or more segments under any of four
 roots, the same rule for all four, after an earlier version used two for
 home directories and one for temporary ones and so flagged prose that
-merely named a root.
+merely named a root. It also reads a path that follows the `file://` of a
+file URL with an empty host, the form in a Node stack trace, while an
+ordinary URL path, whose slash follows a host name or a port, is not read.
 
-Pinned by scripts/tests/check-public-hygiene.test.mjs, 26 declarations and
-33 cases once the three `it.each` rows are expanded, including
+The guard fails closed: a tracked file it cannot read, a commit range that
+names no commits, and a git log it cannot parse each exit 2, never 0.
+
+Pinned by scripts/tests/check-public-hygiene.test.mjs, 43 declarations and
+71 cases once the nine `it.each` tables are expanded, including
+scripts/tests/check-public-hygiene.test.mjs ("checks a tracked file under node_modules like any other"), scripts/tests/check-public-hygiene.test.mjs ("--commits reads a committer who is not the author"),
+scripts/tests/check-public-hygiene.test.mjs ("flags a two-word or three-word name however it is spaced or cased, from one entry"), scripts/tests/check-public-hygiene.test.mjs ("exits 2 when a tracked file cannot be read, and still checks its name"),
 scripts/tests/check-public-hygiene.test.mjs ("flags a token whose hash is in the injected blocklist"), scripts/tests/check-public-hygiene.test.mjs ("catches a banned token embedded in a snake_case identifier"), scripts/tests/check-public-hygiene.test.mjs ("catches a banned token embedded in a SCREAMING_SNAKE_CASE env var"), scripts/tests/check-public-hygiene.test.mjs ("catches a banned token embedded in a camelCase identifier"), scripts/tests/check-public-hygiene.test.mjs ("skips only the path rules for allowlisted files: the dash rule and the token scan still apply"), scripts/tests/check-public-hygiene.test.mjs ("flags a blocked token in the body of an allowlisted file (C7)") and scripts/tests/check-public-hygiene.test.mjs ("passes on a URL whose path happens to start with a root directory name").
 
 Three honest limits. The blocklist is hashes, so nobody can audit its
@@ -6088,6 +6102,8 @@ working tree are out of scope by construction, which is correct while they
 stay untracked and silently wrong the moment one is added. And there is no
 tracked pre-commit hook in this repository running it, so the only
 enforcement is CI and whoever remembers to run `pnpm lint` before pushing.
+The commit-message and pull-request-text modes (`pnpm lint:commits` and
+`--text`) are not run by CI at all.
 
 ## Things that look like invariants and are not
 
