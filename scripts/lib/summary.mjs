@@ -388,6 +388,13 @@ export function parseFinding(line) {
   const after = first.endsWith(':') || space === -1 ? '' : rest.slice(space + 1);
   const rule = ruleToken.startsWith(product + '/') ? ruleToken.slice(product.length + 1) : ruleToken;
   const entry = { product, rule, file: null, line: null, subject: null };
+  // How many findings an osv-scanner line stands for: its lockfile count, or
+  // one for a line that names its single lockfile; null when the line shows
+  // neither (a subject cut short). Every other gate's line is one finding.
+  if (product === 'osv-scanner') {
+    const many = OSV_NAMED_MANY.exec(after);
+    entry.weight = many !== null ? Number(many[1]) : OSV_ONE.test(after) ? 1 : null;
+  }
   if (after === '') {
     return entry;
   }
@@ -566,6 +573,8 @@ const LOCATION = /^([^:]+):([0-9]{1,9}):[0-9]{1,9}$/;
 /** An osv-scanner subject: one lockfile, or a count of them (the line stands for that many findings). */
 const OSV_ONE = /^[^ ]+@[^ ]* \(/;
 const OSV_MANY = /^[^ ]+@[^ ]* ([0-9]{1,6}) lockfiles  /;
+/** The same count on a named-finding line of the head block, where runs of spaces are one. */
+const OSV_NAMED_MANY = /^[^ ]+@[^ ]* ([0-9]{1,6}) lockfiles (?:fix |no fix listed)/;
 /** dep-guard's own default threshold (failOn); another one is shown in its row. */
 const DEPENDENCIES_DEFAULT_THRESHOLD = 'medium';
 const THRESHOLD_LINE = /^  (threshold [^ ]+|threshold not reported)   suppressed ([0-9]+)   (?:ignored ([0-9]+)|ignored not reported)$/;
@@ -1359,10 +1368,13 @@ function foundCell(row, entries) {
       parts.push(row.reported + ' reported, not blocking' + named);
     }
   } else {
-    const shown = entries.slice(0, FINDINGS_PER_GATE).map(entryWords);
-    // Counted from the gate line, so N blocking, K named and M more add up.
-    const more = row.blocking - shown.length;
-    const named = shown.length === 0 ? '' : shown.join('; ') + (more > 0 ? '; and ' + more + ' more' : '');
+    const shown = entries.slice(0, FINDINGS_PER_GATE);
+    // Counted in findings from the gate line, so N blocking, those the named
+    // lines stand for and M more add up. A line that does not say how many it
+    // stands for is at least one, and then no M is given.
+    const more = row.blocking - shown.reduce((sum, entry) => sum + (entry.weight ?? 1), 0);
+    const rest = shown.some((entry) => entry.weight === null) ? '; see the full report' : '; and ' + more + ' more';
+    const named = shown.length === 0 ? '' : shown.map(entryWords).join('; ') + (more > 0 ? rest : '');
     const lead = row.blocking + ' blocking' + (row.enforced ? '' : ', not enforced');
     if (row.reported > 0) {
       parts.push(lead + ', ' + row.reported + ' more reported' + (named === '' ? '' : '; blocking: ' + named));

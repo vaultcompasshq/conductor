@@ -3645,8 +3645,9 @@ NOTHING was checked and this commit was not verified by any gate", also
 directly under another gate's `ok, exit 0` line, on a run where that gate
 had run. It now reads: a gate could not run, so this commit was NOT
 verified; what any other gate reported above stands, but is not a clean
-result; if there is a report above, it names the gate that could not run
-and says why; fix that before committing. As strong as before about the
+result; if there is a report above, it says why; fix that before committing.
+It does not promise the name of a gate, because a refusal or a policy error
+is exit 2 with no broken gate. As strong as before about the
 commit, and no claim about gates that ran. The 126 and 127 line keeps
 "NOTHING was checked": there conductor did not start, so it is true. The
 exit status is passed through as before. Changing the line changed the hook
@@ -7874,7 +7875,14 @@ Pinned by tests/summary-line.test.ts ("counts the findings the lines shown stand
 "never prints a first K of more than three digits, the shape the Action reads: it names fewer lines" and
 "is the count line alone, with no colon and no list, when nothing blocks").
 The summary's sentence is pinned by scripts/tests/summary.test.mjs
-("says the first K with the K of the count line, not the number of lines it read, so K and the rest add up"). The two
+("says the first K with the K of the count line, not the number of lines it read, so K and the rest add up").
+The summary's table cell for a blocked gate counts the same way: the findings
+its named lines stand for, plus "and M more", are the gate line's blocking
+count, and when a named line does not show how many it stands for the cell
+says "see the full report" instead of a number. Pinned by
+scripts/tests/summary.test.mjs
+("the findings named in a cell plus those left are the blocking count: %s" and
+"a named line that does not say how many findings it stands for: no number for what is left"). The two
 consumers do not take that on trust: each copies a finding line only into a
 code fence, only inside the block the count line opens, at most 25 of them,
 and replaces a line that holds a backtick or anything outside printable

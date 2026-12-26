@@ -2688,7 +2688,7 @@ describe('what the generated hook says about each exit code', () => {
     expect(lines[lines.length - 2]).toBe('conductor: gate secrets (vault-guard 1.15.5): ok, exit 0');
     expect(last).toBe(
       'conductor: a gate could not run, so this commit was NOT verified: what any other gate reported above stands, ' +
-        'but is not a clean result. If there is a report above, it names the gate that could not run and says why. ' +
+        'but is not a clean result. If there is a report above, it says why. ' +
         'Fix that before committing.'
     );
     expect(last).not.toMatch(/nothing was checked/i);

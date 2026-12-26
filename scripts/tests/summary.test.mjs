@@ -809,6 +809,40 @@ describe('the counts, each one checked', () => {
     expect(summary.lines).toContain('The report names the first 5 blocking findings; 2 more are in the full report.');
   });
 
+  // The table cell names three lines, and what is left is the blocking count
+  // less the findings those three stand for, not less the three lines.
+  const osvCell = (subjects, blocking, countLine) => {
+    const findings = subjects.map((subject, n) => `finding: BLOCKING osv-scanner osv-scanner/GHSA-${n + 1} ${subject}: m`);
+    const text = report({
+      token: `blocked (${blocking})`,
+      head: [VUL(`ran, exit 1, ${blocking} blocking`), countLine, ...findings, 'and 1 more blocking', nextStep('vulnerabilities', 'osv-scanner')],
+      gates: 1,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    return tableRows(summary.lines)[0].split(' | ')[2].replace(/ \|$/, '');
+  };
+  const two = (n) => `p${n}@1.0.0 2 lockfiles fix 1.0.1`;
+  const one = (n) => `p${n}@1.0.0 (pnpm-lock.yaml) fix 1.0.1`;
+  const named = (subjects) => subjects.map((subject, n) => `\`GHSA-${n + 1}\` in \`${subject}\``).join('; ');
+  const ten = (subject) => Array.from({ length: 10 }, (_, n) => subject(n + 1));
+
+  it.each([
+    ['14 advisories, each in 2 lockfiles', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', 22],
+    ['one lockfile each', ten(one), 14, 'findings: 14 (14 blocking), the first 10:', 11],
+    ['one and two lockfiles mixed', [two(1), one(2), two(3), two(4)], 9, 'findings: 9 (9 blocking), the first 7:', 4],
+    ['an older conductor, whose K counted the lines', ten(two), 28, 'findings: 28 (28 blocking), the first 10:', 22],
+  ])('the findings named in a cell plus those left are the blocking count: %s', (_name, subjects, blocking, countLine, left) => {
+    expect(osvCell(subjects, blocking, countLine)).toBe(`${blocking} blocking: ${named(subjects.slice(0, 3))}; and ${left} more`);
+  });
+
+  // A subject cut before its lockfile count does not say how many findings the
+  // line stands for, so the cell gives no number for what is left.
+  it('a named line that does not say how many findings it stands for: no number for what is left', () => {
+    const cut = `${'p'.repeat(150)}@1.0.0...`;
+    expect(osvCell([cut], 5, 'findings: 5 (5 blocking), the first 1:')).toBe(`5 blocking: ${named([cut])}; see the full report`);
+  });
+
   it('a proposal whose gate lines do not reach its count: no summary', () => {
     const text = report({
       token: 'proposal (2)',

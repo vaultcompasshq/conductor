@@ -702,7 +702,7 @@ elif [ "$conductor_status" -ne 0 ]; then
   # all is one of the shapes that reaches here. Sending somebody to read a
   # report that was never printed makes them hunt for output rather than for
   # the gate.
-  echo "conductor: a gate could not run, so this commit was NOT verified: what any other gate reported above stands, but is not a clean result. If there is a report above, it names the gate that could not run and says why. Fix that before committing." >&2
+  echo "conductor: a gate could not run, so this commit was NOT verified: what any other gate reported above stands, but is not a clean result. If there is a report above, it says why. Fix that before committing." >&2
 fi
 
 # Passed straight through. 1 means a gate blocked; 2 means a gate could not
