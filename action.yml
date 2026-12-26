@@ -901,14 +901,31 @@ runs:
         # the command line outranks all of those, so EVERY git call in this
         # step goes through this function, with a commit-graph file (which
         # also holds parents and trees no commit records) switched off too.
-        # The same two pins as src/git.ts#PINNED_GIT_CONFIG.
+        # The same pins as src/git.ts#PINNED_GIT_CONFIG.
         git() {
-          command git -c core.useReplaceRefs=false -c core.commitGraph=false "$@"
+          command git -c core.useReplaceRefs=false -c core.commitGraph=false -c safe.bareRepository=explicit "$@"
         }
         fail() {
           printf '::error::conductor: %s\n' "$1"
           exit 1
         }
+
+        # THE REPOSITORY IS THE ONE A .git ENTRY NAMES. git also accepts a
+        # directory of ordinary files with the right names, configuration
+        # included, and those can be committed. The third pin above stops that
+        # from git 2.38; this loop does not depend on the version. The same
+        # rule as src/git.ts#repositoryInFiles, before the first git call.
+        LOOK="$(pwd -P)"
+        while [ ! -e "$LOOK/.git" ] && [ ! -L "$LOOK/.git" ]; do
+          if { [ -e "$LOOK/HEAD" ] || [ -L "$LOOK/HEAD" ]; } &&
+            { [ -e "$LOOK/refs" ] || [ -L "$LOOK/refs" ] || [ -e "$LOOK/commondir" ] || [ -L "$LOOK/commondir" ] || [ -n "${GIT_COMMON_DIR:-}" ]; }; then
+            fail "working-directory, or a directory above it, holds HEAD and refs (or commondir), so git can read it as a repository of its own. A repository made of ordinary files can be part of the change being judged, so it is not used. Remove those files, or point working-directory at the root of the checkout. Nothing was checked."
+          fi
+          if [ "$LOOK" = "/" ] || [ "$LOOK" = "$(dirname "$LOOK")" ]; then
+            break
+          fi
+          LOOK="$(dirname "$LOOK")"
+        done
 
         # THE TOKEN IS MOVED OUT OF THE ENVIRONMENT FIRST. The step-level env
         # entry is exported to every process in this step, so every git call
@@ -1350,11 +1367,11 @@ runs:
         # and on the pull request comment (published below for the post
         # step). Nothing reads them for a decision, and a value that is not a
         # full commit id is dropped (checked below, in the C locale).
-        judged_commit_raw="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
-        judged_merge_of_raw="$(git rev-parse --verify --quiet 'HEAD^2^{commit}' 2>/dev/null || true)"
+        judged_commit_raw="$(git -c safe.bareRepository=explicit rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+        judged_merge_of_raw="$(git -c safe.bareRepository=explicit rev-parse --verify --quiet 'HEAD^2^{commit}' 2>/dev/null || true)"
         judged_pr_merge_raw=""
         if [ -z "$judged_merge_of_raw" ] && [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] && [[ "${GITHUB_REF:-}" =~ ^refs/pull/[0-9]+/merge$ ]]; then
-          judged_pr_merge_raw="$(git rev-parse --verify --quiet "refs/remotes/${GITHUB_REF#refs/}^{commit}" 2>/dev/null || true)"
+          judged_pr_merge_raw="$(git -c safe.bareRepository=explicit rev-parse --verify --quiet "refs/remotes/${GITHUB_REF#refs/}^{commit}" 2>/dev/null || true)"
         fi
 
         # Off PATH, which the install step put the runner temp on. Never

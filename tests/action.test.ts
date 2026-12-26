@@ -1373,13 +1373,30 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
         }
       );
 
-      it('gives every git call in the step both pins on its command line', () => {
+      it.each(['refs', 'commondir'])('makes no git call in a directory that holds HEAD and %s', (beside) => {
+        const moved = makeMovedBase();
+        const workdir = checkoutAt(moved, moved.m0);
+        const planted = path.join(workdir, 'planted', 'deeper');
+        mkdirSync(planted, { recursive: true });
+        // Links that lead nowhere count.
+        symlinkSync('nowhere', path.join(workdir, 'planted', 'HEAD'));
+        symlinkSync('nowhere', path.join(workdir, 'planted', beside));
+
+        const run = runFetchScript(planted, pullRequestEnv(moved));
+
+        expect(run.status).toBe(1);
+        expect(run.output).toContain('holds HEAD and refs (or commondir)');
+        expect(run.pinLog).toEqual([]);
+        expect(run.sha).toBeNull();
+      });
+
+      it('gives every git call in the step the pins on its command line', () => {
         const moved = makeMovedBase();
         const workdir = checkoutAt(moved, moved.m0);
         const run = runFetchScript(workdir, pullRequestEnv(moved));
         expect(run.pinLog.length).toBeGreaterThan(5);
         for (const call of run.pinLog) {
-          expect(call).toMatch(/^ -c core\.useReplaceRefs=false -c core\.commitGraph=false\|[a-z-]+$/);
+          expect(call).toMatch(/^ -c core\.useReplaceRefs=false -c core\.commitGraph=false -c safe\.bareRepository=explicit\|[a-z-]+$/);
         }
         expect(run.pinLog.map((call) => call.split('|')[1])).toEqual(
           expect.arrayContaining(['fetch', 'rev-list', 'merge-base', 'ls-tree', 'update-ref', 'rev-parse'])

@@ -8405,10 +8405,11 @@ configuration file, so of two entries for one key git takes the later, and
 this one wins over a caller's earlier core.useReplaceRefs=true in that
 channel and over the same key in a configuration file. It also sets
 GIT_CONFIG_PARAMETERS to the caller's value, one space, then
-core.useReplaceRefs=false and core.commitGraph=false. git reads that
-channel after the numbered entries, so those two pins win over a caller's
-true for either key in either channel, and over a file. When the caller's
-value is unset or the empty string, the two pins are the whole value and
+core.useReplaceRefs=false, core.commitGraph=false and
+safe.bareRepository=explicit. git reads that
+channel after the numbered entries, so those pins win over a caller's
+other value for the same key in either channel, and over a file. When the caller's
+value is unset or the empty string, the pins are the whole value and
 there is no leading space. The caller's value is not trimmed, parsed or
 repaired. Unset or empty counts as zero. A count git refuses is left
 exactly as it is and nothing is appended to the numbered entries; the
@@ -8438,8 +8439,8 @@ useReplaceRefs=true", "keeps an ordinary run blocked when
 GIT_CONFIG_PARAMETERS quotes the useReplaceRefs key and the value
 separately", "keeps an ordinary run blocked when a commit-graph record
 names the base tree for the middle commit", "with GIT_CONFIG_PARAMETERS
-unset, the value is the two pins and git reads both keys false", "with
-GIT_CONFIG_PARAMETERS empty, the value is the two pins and git reads both
+unset, the value is the pins and git reads both keys false", "with
+GIT_CONFIG_PARAMETERS empty, the value is the pins and git reads both
 keys false", "keeps a caller entry for user.name readable beside the
 pins", "reads %s as false when the caller set it true via %s", "appends
 the pins to %s GIT_CONFIG_PARAMETERS and git still refuses it", "is exit
@@ -8484,7 +8485,7 @@ GIT_CONFIG_COUNT, which the allowlist lets through", "reads the real base
 with the key in the repository own configuration", "reads the real base
 with the key in a global configuration found through HOME", "reads the real
 base policy on an ordinary run, when a replace ref swaps it for a weaker
-one") and in tests/action.test.ts ("gives every git call in the step both
+one") and in tests/action.test.ts ("gives every git call in the step the
 pins on its command line"). Mutation-checked: without the replace pin the
 first three go from exit 1 `blocked (1)` to exit 0 `proposal (1)` and the
 fourth from `blocked (1)` to `pass`; without it in the fetch step the step
@@ -8743,7 +8744,8 @@ else is. What was looked at, and where each stands:
    match that would not otherwise, which is the refusing direction.
    NOT tested.
  - `conductor init` and the repository's own lint script start git without
-   src/git.ts. Neither is a run and neither reads a trust base.
+   src/git.ts. Neither is a run and neither reads a trust base. init's own
+   calls carry one of the pins, safe.bareRepository=explicit.
 
 The common precondition of everything not closed above is write access to
 the git directory, to `HOME`, or to the job's environment before conductor
@@ -8756,3 +8758,37 @@ empty default name fails the equality too. That a proposal's findings are
 complete: a gate's own control files in the pull request are not applied,
 so a gate may report more or fewer findings once those land. That anything
 here reaches a caller who does not pass the flag.
+
+## The repository is the one a `.git` entry names
+
+**The rule.** git also accepts a directory that holds `HEAD`, `objects` and
+`refs`, or `HEAD` and a `commondir` file, as a repository, and reads the
+`config` beside them. Those can be ordinary committed files. `conductor run`
+and `conductor init` do not use one. Before the first git call that finds the
+root, every directory from the working directory or `--project` up to the
+nearest `.git` is checked, and one that holds `HEAD` with `refs` or
+`commondir` is exit 2 with its path (src/git.ts#repositoryInFiles). The
+Action's fetch step makes the same check on `working-directory` before its
+first git call (action.yml#runs.steps.fetch-base). A run from the root of a
+checkout, a linked worktree or a submodule meets a `.git` first and is not
+affected.
+
+**The second layer.** Every git call conductor makes, and the environment of
+every gate it starts, carries `safe.bareRepository=explicit`
+(src/git.ts#PINNED_GIT_CONFIG, src/git.ts#gateChildEnv). git reads it from
+2.38; the check above does not depend on the version.
+
+**Accepted cost.** A bare repository, and a directory that has a `HEAD` and a
+`refs` entry for another reason, cannot be the place conductor is run from.
+
+Pinned by tests/repository-in-files.test.ts ("stops every command (%s), names
+the directory, and runs nothing it configures", "is not read by a git call
+conductor or a gate makes, by the setting git has for it",
+"finds none in an ordinary subdirectory, a linked worktree or a submodule", "counts dangling links, and
+HEAD alone when GIT_COMMON_DIR is set") and tests/action.test.ts ("makes no git
+call in a directory that holds HEAD and %s").
+
+NOT claimed: a gate started without conductor, which has its own check or none
+depending on its version; an environment that sets `GIT_DIR`, which names the
+repository outright; the Action's gates step on a git older than 2.38 when the
+installed conductor is older than this check.
