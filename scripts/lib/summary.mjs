@@ -388,6 +388,13 @@ export function parseFinding(line) {
   const after = first.endsWith(':') || space === -1 ? '' : rest.slice(space + 1);
   const rule = ruleToken.startsWith(product + '/') ? ruleToken.slice(product.length + 1) : ruleToken;
   const entry = { product, rule, file: null, line: null, subject: null };
+  // How many findings an osv-scanner line stands for: its lockfile count, or
+  // one for a line that names its single lockfile; null when the line shows
+  // neither (a subject cut short). Every other gate's line is one finding.
+  if (product === 'osv-scanner') {
+    const many = OSV_NAMED_MANY.exec(after);
+    entry.weight = many !== null ? Number(many[1]) : OSV_ONE.test(after) ? 1 : null;
+  }
   if (after === '') {
     return entry;
   }
@@ -431,7 +438,10 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const SECTION_HEADER = new RegExp('^(' + ROLES.join('|') + ')  (dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner) [^ ].*$');
 const VERDICT_SENTENCE = /^verdict: exit ([0-2]), /;
 const PREVIEW_HEADER = 'Preview under the proposed rules (does not affect the verdict)';
-const FINDINGS_COUNT = /^(?:findings|would block once the policy is on the base): ([0-9]+) \(([0-9]+) blocking\)/;
+// The third group is K of ", the first K": how many blocking findings the
+// named lines stand for. A conductor before K counted findings printed the
+// number of lines there, which is what this reader counted itself.
+const FINDINGS_COUNT = /^(?:findings|would block once the policy is on the base): ([0-9]+) \(([0-9]+) blocking\)(?:, the first ([0-9]{1,3}):$)?/;
 const MORE = /^and ([0-9]+) more blocking$/;
 const TRUST_BASE_REFUSED = /^trust-base: (?:refused|not given on a pull-request job), no rules were read and no gate ran$/;
 const POINTER_PROPOSED = /; (?:0 proposed|([1-9][0-9]{0,6}) proposed, at report lines [0-9]+ to [0-9]+); verdict at report line [0-9]+$/;
@@ -563,6 +573,8 @@ const LOCATION = /^([^:]+):([0-9]{1,9}):[0-9]{1,9}$/;
 /** An osv-scanner subject: one lockfile, or a count of them (the line stands for that many findings). */
 const OSV_ONE = /^[^ ]+@[^ ]* \(/;
 const OSV_MANY = /^[^ ]+@[^ ]* ([0-9]{1,6}) lockfiles  /;
+/** The same count on a named-finding line of the head block, where runs of spaces are one. */
+const OSV_NAMED_MANY = /^[^ ]+@[^ ]* ([0-9]{1,6}) lockfiles (?:fix |no fix listed)/;
 /** dep-guard's own default threshold (failOn); another one is shown in its row. */
 const DEPENDENCIES_DEFAULT_THRESHOLD = 'medium';
 const THRESHOLD_LINE = /^  (threshold [^ ]+|threshold not reported)   suppressed ([0-9]+)   (?:ignored ([0-9]+)|ignored not reported)$/;
@@ -744,6 +756,8 @@ const FACT_VALUES = {
   'entries-raw': INTEGER,
   'entries-distinct': INTEGER,
   lockfiles: LISTED,
+  // Only on a run where two findings are one advisory under two ids (src/normalize.ts).
+  'distinct-advisories': INTEGER,
   'sources-with-findings': INTEGER,
   // A plain check, not a pattern built from the words.
   [OSV_TOML_FACT]: {
@@ -757,7 +771,7 @@ export const FACT_ORDER = {
   'vault-guard': ['filesScanned', 'patternsActive', 'placeholderSkips'],
   'intent-guard': ['contractFound', 'contractFrozen', 'driftOverall', 'driftAction', 'budgetAction'],
   gitleaks: ['entries-raw', 'entries-distinct'],
-  'osv-scanner': ['lockfiles', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
+  'osv-scanner': ['lockfiles', 'distinct-advisories', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
 };
 
 /** A facts line's `[part, key, value]` parts for this gate, or null for a line of another shape. */
@@ -1354,10 +1368,13 @@ function foundCell(row, entries) {
       parts.push(row.reported + ' reported, not blocking' + named);
     }
   } else {
-    const shown = entries.slice(0, FINDINGS_PER_GATE).map(entryWords);
-    // Counted from the gate line, so N blocking, K named and M more add up.
-    const more = row.blocking - shown.length;
-    const named = shown.length === 0 ? '' : shown.join('; ') + (more > 0 ? '; and ' + more + ' more' : '');
+    const shown = entries.slice(0, FINDINGS_PER_GATE);
+    // Counted in findings from the gate line, so N blocking, those the named
+    // lines stand for and M more add up. A line that does not say how many it
+    // stands for is at least one, and then no M is given.
+    const more = row.blocking - shown.reduce((sum, entry) => sum + (entry.weight ?? 1), 0);
+    const rest = shown.some((entry) => entry.weight === null) ? '; see the full report' : '; and ' + more + ' more';
+    const named = shown.length === 0 ? '' : shown.map(entryWords).join('; ') + (more > 0 ? rest : '');
     const lead = row.blocking + ' blocking' + (row.enforced ? '' : ', not enforced');
     if (row.reported > 0) {
       parts.push(lead + ', ' + row.reported + ' more reported' + (named === '' ? '' : '; blocking: ' + named));
@@ -1771,7 +1788,10 @@ function summaryLines(reportText, context) {
     ''
   );
   if (more > 0) {
-    out.push('The report names the first ' + (named + omitted) + ' blocking findings; ' + more + ' more ' + (more === 1 ? 'is' : 'are') + ' in the full report.', '');
+    // The report's own K when it prints one (it counts findings, so K and
+    // the more count add up to the blocking count); else the lines read.
+    const first = countLine !== null && countLine[3] !== undefined ? Number(countLine[3]) : named + omitted;
+    out.push('The report names the first ' + first + ' blocking findings; ' + more + ' more ' + (more === 1 ? 'is' : 'are') + ' in the full report.', '');
   }
   if (omitted > 0) {
     out.push(

@@ -1729,6 +1729,9 @@ export function runLevelLines(result: RunResult): string[] {
 /** How many findings the head block and the job log name before "and M more". */
 export const FINDINGS_NAMED = 10;
 
+/** The largest K of "the first K": three digits, the shape the Action and the comment poster read. */
+const FIRST_K_MAX = 999;
+
 /** The longest a named-finding line can be: its fixed words plus the four field caps below. */
 export const FINDING_LINE_MAX = 520;
 
@@ -1792,19 +1795,31 @@ export function findingSummaryLines(
   if (entries.length === 0) {
     return [];
   }
-  // T and B count FINDINGS, as every other count on the report does. K and M
-  // count the LINES below, which are entries: one osv advisory on one
-  // package is one line however many lockfiles carry it. K and M are always
-  // the same unit as each other.
+  // T, B, K AND M ALL COUNT FINDINGS, as every other count on the report
+  // does, so "the first K" and "and M more blocking" always add up to B. A
+  // line below is an entry: one osv advisory on one package is one line
+  // however many lockfiles carry it, and that line says "N lockfiles", so K
+  // is the blocking findings the lines shown stand for, not how many lines
+  // there are. Before this K and M counted lines and B counted findings, and
+  // a report said "536 blocking, the first 10" and "520 more" with nothing
+  // to say where the other six were (first-hour dry run, 2026-12-25).
   const total = entries.reduce((sum, entry) => sum + entry.length, 0);
   const blocking = entries.flat().filter((finding) => finding.blocking).length;
   const named = entries.filter((entry) => entry.some((finding) => finding.blocking));
   if (named.length === 0) {
     return [`${heading}: ${total} (0 blocking)`];
   }
-  const shown = named.slice(0, limit);
-  const more = named.length - shown.length;
-  const lines = [`${heading}: ${total} (${blocking} blocking)${more > 0 ? `, the first ${shown.length}` : ''}:`];
+  const standFor = (list: Finding[][]): number => list.flat().filter((finding) => finding.blocking).length;
+  let shown = named.slice(0, limit);
+  // K has at most three digits in the shape the Action reads. Lines that
+  // would stand for more name fewer entries, never a longer number; one
+  // entry is always named.
+  while (shown.length < named.length && shown.length > 1 && standFor(shown) > FIRST_K_MAX) {
+    shown = shown.slice(0, -1);
+  }
+  const firstK = standFor(shown);
+  const more = blocking - firstK;
+  const lines = [`${heading}: ${total} (${blocking} blocking)${more > 0 ? `, the first ${firstK}` : ''}:`];
   for (const entry of shown) {
     const first = entry[0] as Finding;
     const subject = summaryField(namedSubject(entry), 160);
@@ -2943,6 +2958,61 @@ export function nextStepLines(result: RunResult): string[] {
 }
 
 /**
+ * WHAT A RUN THAT COULD NOT RUN SAYS TO DO: on exit 2 as composed, one line
+ * per enforced gate that could not run, then one per enforced gate that
+ * blocked beside it. Before these an exit 2 report gave no next step at
+ * all, though the findings of the gates that did run still stand.
+ *
+ * NOT NEXT-STEP LINES AND NOT IN THE HEAD BLOCK. The head block of an exit
+ * 2 run stays without a next-step line (nextStepLines, and the readers in
+ * action.yml and scripts/lib hold that shape), and the body between the
+ * count line and the verdict sentence is a closed grammar to the summary
+ * reader. renderText prints these directly under the closing verdict
+ * sentence, where no reader takes a line by shape, and before the preview.
+ *
+ * THE GATE THAT COULD NOT RUN COMES FIRST, and no line says the rest of the
+ * run is clean: a gate that blocked is said to have reported blocking
+ * findings that stand, never that the run is otherwise anything. A closed
+ * shape all the same: a role, a product, a count, two flags `run` has and
+ * the one address, so nothing a gate or a pull request printed is in it.
+ *
+ * WORDS ONLY. It reads the exit code and the findings the run already has
+ * and changes neither. Nothing on a refused run: its refusal carries the
+ * fix, and no gate has a section to point at.
+ */
+export function couldNotRunStepLines(result: RunResult): string[] {
+  if (result.exitCode !== EXIT_COULD_NOT_RUN) {
+    return [];
+  }
+  const enforced = result.gates.filter((gate) => gate.enforce);
+  const broken = enforced.filter((gate) => gate.couldNotRun !== null);
+  if (broken.length === 0) {
+    return [];
+  }
+  return [
+    ...broken.map(
+      (gate) =>
+        `what to do: first, ${gate.role} (${gate.product}) could not run, and its section above says why. ` +
+        'Fix that and run the same command again: until it runs, nothing here is a clean result.'
+    ),
+    ...enforced
+      .filter((gate) => blockingCount(gate) > 0)
+      .map((gate) => {
+        const blocking = gate.findings.filter((finding) => finding.blocking).length;
+        const what =
+          blocking > 0
+            ? `reported ${blocking} blocking finding(s)`
+            : 'exited non-zero with no finding marked blocking';
+        return (
+          `what to do: then, ${gate.role} (${gate.product}) ${what}, and that stands whatever the gate that ` +
+          `could not run says once it runs. Full report: add --gate ${gate.role} --verbose to the same command. ` +
+          `Where to record a reviewed finding: ${NEXT_STEP_DOCS}`
+        );
+      }),
+  ];
+}
+
+/**
  * THE HEAD BLOCK: the version line, the verdict-token line directly under it
  * (the first line without a version), then the run-level fixed lines, then
  * one line per gate, then the named findings, then the pointer line
@@ -3098,6 +3168,14 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
   }
 
   lines.push('', verdict(result, Boolean(options.advisory)));
+  // The pointer line below names the verdict sentence by its index, so that
+  // is taken here, before the lines under it are added.
+  const verdictAt = lines.length - 1;
+  // What to do on a run that could not run, directly under the verdict
+  // sentence (couldNotRunStepLines says why there). Never on a refused run.
+  if (!refused) {
+    appendAll(lines, couldNotRunStepLines(result));
+  }
 
   // THE POINTER LINE, directly under the named findings: where the count
   // line, the proposed lines and the verdict sentence are in the finished
@@ -3127,7 +3205,7 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
             lineNumber(trustAt + trust.countAt),
             lineNumber(trustAt + trust.proposedAt),
             trust.proposed,
-            lineNumber(lines.length - 1)
+            lineNumber(verdictAt)
           ),
         ]),
     ...nextSteps,

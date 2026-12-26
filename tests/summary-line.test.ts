@@ -438,10 +438,10 @@ describe('the named findings (issue 144)', () => {
     expect(lines[3]).toBe('and 1 more blocking');
   });
 
-  // T and B count findings, K and M count lines. One advisory on one package
-  // is one line however many lockfiles carry it, so the two units differ here
-  // and K and M have to agree with each other, not with B.
-  it('counts the lines shown and the lines left in the same unit when an advisory spans lockfiles', () => {
+  // T, B, K and M all count findings. One advisory on one package is one
+  // line however many lockfiles carry it, and that line says how many, so K
+  // is the findings the lines shown stand for and K + M is always B.
+  it('counts the findings the lines shown stand for, so the first K and M more add up to the blocking count', () => {
     const advisory = (id: number, manifest: string, blocking = true): Finding =>
       finding({
         product: 'osv-scanner',
@@ -467,10 +467,72 @@ describe('the named findings (issue 144)', () => {
     expect(all[0]).toBe('findings: 14 (12 blocking):');
     expect(all).toHaveLength(5);
     const capped = findingSummaryLines(result([gate], 1), { limit: 3 });
-    expect(capped[0]).toBe('findings: 14 (12 blocking), the first 3:');
+    // 3 lines, each standing for 3 findings: the first 9, and the 3 of the line left.
+    expect(capped[0]).toBe('findings: 14 (12 blocking), the first 9:');
     expect(capped.slice(1, 4).every((line) => / 3 lockfiles /.test(line))).toBe(true);
-    // 3 lines shown and 1 line left make the 4 blocking lines: not 12 - 3.
-    expect(capped.slice(4)).toEqual(['and 1 more blocking']);
+    expect(capped.slice(4)).toEqual(['and 3 more blocking']);
+  });
+
+  // First-hour dry run, 2026-12-25: "findings: 548 (536 blocking), the first
+  // 10:" ended with "and 520 more blocking". 530 lines stood for 536 findings
+  // (six advisories each sat in two lockfiles) and nothing said so.
+  it('adds up on the shape the dry run met: 536 blocking in 530 lines, one of the ten shown in two lockfiles', () => {
+    const advisory = (id: number, manifest: string): Finding =>
+      finding({
+        product: 'osv-scanner',
+        ruleId: `osv-scanner/GHSA-${String(id).padStart(4, '0')}`,
+        message: 'advisory',
+        blocking: true,
+        subject: { kind: 'package', name: 'pkg', manifest },
+        details: { version: '1.0.0', fixedVersion: '1.0.1' },
+      });
+    const secret = (line: number): Finding =>
+      finding({ ruleId: 'vault-guard/aws-access', blocking: true, subject: { kind: 'location', file: 'a.js', line, column: 1 } });
+    const twice = new Set([4, 100, 200, 300, 400, 500]);
+    const vulnerabilities = outcome({
+      role: 'vulnerabilities',
+      product: 'osv-scanner',
+      exitCode: 1,
+      findings: Array.from({ length: 528 }, (_unused, id) => id).flatMap((id) =>
+        twice.has(id) ? [advisory(id, 'pnpm-lock.yaml'), advisory(id, 'yarn.lock')] : [advisory(id, 'pnpm-lock.yaml')]
+      ),
+    });
+    const secrets = outcome({ role: 'secrets', product: 'vault-guard', exitCode: 1, findings: [secret(1), secret(2)] });
+    const lines = findingSummaryLines(result([secrets, vulnerabilities], 1));
+    const header = /^findings: (\d+) \((\d+) blocking\), the first (\d+):$/.exec(lines[0] ?? '');
+    const more = /^and (\d+) more blocking$/.exec(lines.at(-1) ?? '');
+    expect(header?.[2]).toBe('536');
+    const shown = lines.slice(1, -1);
+    expect(shown).toHaveLength(10);
+    const stoodFor = shown.reduce((sum, line) => sum + Number(/ (\d+) lockfiles /.exec(line)?.[1] ?? 1), 0);
+    expect(stoodFor).toBe(11);
+    expect(Number(header?.[3])).toBe(stoodFor);
+    expect(Number(more?.[1])).toBe(525);
+    expect(Number(header?.[3]) + Number(more?.[1])).toBe(536);
+    // Both lines keep the closed shapes the Action reads.
+    expect(lines[0]).toMatch(/^(findings|would block once the policy is on the base): [0-9]{1,7} \([0-9]{1,7} blocking\)(, the first [0-9]{1,3})?:$/);
+    expect(lines.at(-1)).toMatch(/^and [0-9]{1,7} more blocking$/);
+  });
+
+  it('never prints a first K of more than three digits, the shape the Action reads: it names fewer lines', () => {
+    const wide = (id: number): Finding[] =>
+      Array.from({ length: 150 }, (_unused, at) =>
+        finding({
+          product: 'osv-scanner',
+          ruleId: `osv-scanner/GHSA-${id}`,
+          message: 'advisory',
+          blocking: true,
+          subject: { kind: 'package', name: 'pkg', manifest: `p${at}/package-lock.json` },
+          details: { version: '1.0.0', fixedVersion: '1.0.1' },
+        })
+      );
+    // Twelve advisories, each in 150 lockfiles: ten lines would stand for 1,500 findings.
+    const ids = Array.from({ length: 12 }, (_unused, id) => 10 + id);
+    const gate = outcome({ role: 'vulnerabilities', product: 'osv-scanner', exitCode: 1, findings: ids.flatMap(wide) });
+    const lines = findingSummaryLines(result([gate], 1));
+    expect(lines[0]).toBe('findings: 1800 (1800 blocking), the first 900:');
+    expect(lines.slice(1, -1)).toHaveLength(6);
+    expect(lines.at(-1)).toBe('and 900 more blocking');
   });
 
   it('names nothing on a clean run, and nothing for a gate that could not run', () => {

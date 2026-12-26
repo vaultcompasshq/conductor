@@ -1668,7 +1668,10 @@ summary is what it was before). Under the verdict
 line the summary carries the same rows the comment leads with: one line per
 gate (`ran`, `did not run`, `skipped` or `disabled`, as above), then the
 count of findings and the first ten that block, by gate, rule, place and
-reason, then `and N more blocking`. The job log prints the same finding
+reason, then `and N more blocking`. When the list is cut, the count after
+`the first` and N both count findings and add up to the blocking count; an
+osv-scanner line that says `2 lockfiles` is one line and two findings. The
+job log prints the same finding
 lines. So a run that blocked says what it
 caught without anybody opening the SARIF log, and a run where a gate could
 not run says which gate and why on the page a reviewer already looks at.

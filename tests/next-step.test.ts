@@ -561,3 +561,78 @@ describe('action.yml: the step summary of a blocked run', () => {
     expect(wrong.summary).not.toContain(count.trimStart());
   });
 });
+
+/**
+ * First-hour dry run, 2026-12-25: a run that exits 2 because one gate could
+ * not run printed no next step at all, though two other gates had blocking
+ * findings. The head block stays as it was (no next-step line on exit 2, the
+ * shape the Action's readers hold); the report says what to do under its
+ * closing verdict sentence instead, the gate that could not run first.
+ */
+describe('what a run that could not run says to do', () => {
+  const summaryPath: string = new URL('../scripts/lib/summary.mjs', import.meta.url).href;
+  const COULD_NOT_RUN_LINE =
+    'what to do: first, dependencies (dep-guard) could not run, and its section above says why. Fix that and run ' +
+    'the same command again: until it runs, nothing here is a clean result.';
+  const blockedLine = (count: string): string =>
+    `what to do: then, secrets (vault-guard) ${count}, and that stands whatever the gate that could not run ` +
+    'says once it runs. Full report: add --gate secrets --verbose to the same command. Where to record a ' +
+    `reviewed finding: ${DOCS}`;
+  const afterVerdict = (text: string): string[] => {
+    const lines = text.split('\n');
+    const at = lines.findIndex((line) => line.startsWith('verdict: '));
+    return lines.slice(at + 1).filter((line) => line !== '');
+  };
+
+  it('names the gate that could not run first, then the gate that blocked, under the verdict sentence', () => {
+    const run = runWith('missing', 'blocks');
+    expect(run.exitCode).toBe(2);
+    expect(verdictToken(run, false)).toBe('could-not-run');
+    const blocking = run.gates.find((gate) => gate.role === 'secrets')?.findings.filter((finding) => finding.blocking).length ?? 0;
+    expect(blocking).toBeGreaterThan(0);
+    for (const verbose of [false, true]) {
+      const text = renderText(run, { version: '9.9.9', verbose });
+      expect(text).toMatch(/^verdict: exit 2, a gate could not run \(dependencies\), so nothing here is a clean result\.$/m);
+      expect(afterVerdict(text)).toEqual([COULD_NOT_RUN_LINE, blockedLine(`reported ${blocking} blocking finding(s)`)]);
+      // The head block is as before: no next-step line on exit 2.
+      expect(text).not.toContain('next-step: ');
+      expect(text.split('\n').filter((line) => line.startsWith('what to do: '))).toHaveLength(2);
+    }
+  });
+
+  it('never words the rest of the run as clean, passed or otherwise fine', () => {
+    for (const line of afterVerdict(renderText(runWith('missing', 'blocks'), { version: '9.9.9' }))) {
+      expect(line).not.toMatch(/\b(otherwise|passed|pass|clean run|is clean|ok)\b/);
+    }
+  });
+
+  it('names only the gate that could not run when nothing else blocked', () => {
+    const run = runWith('missing', 'clean');
+    expect(run.exitCode).toBe(2);
+    expect(afterVerdict(renderText(run, { version: '9.9.9' }))).toEqual([COULD_NOT_RUN_LINE]);
+  });
+
+  it('prints none on a clean run or on a blocked run, whose next-step lines are in the head block', () => {
+    const clean = runWith('clean', 'clean');
+    expect(clean.exitCode).toBe(0);
+    expect(renderText(clean, { version: '9.9.9', verbose: true })).not.toContain('what to do: ');
+    const blocked = runWith('blocks', 'blocks');
+    expect(blocked.exitCode).toBe(1);
+    expect(renderText(blocked, { version: '9.9.9', verbose: true })).not.toContain('what to do: ');
+  });
+
+  it('leaves the exit code, the token and the head block as they were, and the summary still builds', async () => {
+    const run = runWith('missing', 'blocks');
+    const text = renderText(run, { version: '9.9.9' });
+    const head = text.split('\n').slice(0, text.split('\n').findIndex((line) => line.startsWith('conductor run: ')));
+    expect(head[1]).toBe('verdict-token: could-not-run');
+    expect(head.some((line) => line.startsWith('what to do: '))).toBe(false);
+    expect(run.exitCode).toBe(2);
+    const { buildSummary } = (await import(summaryPath)) as {
+      buildSummary: (text: string, context?: object) => { built: boolean; lines: string[]; reason?: string };
+    };
+    const summary = buildSummary(text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines[0]).toMatch(/could not run/);
+  });
+});

@@ -663,8 +663,10 @@ fi
 # One message per exit code, not one message for both. The comment below
 # says collapsing 2 into 1 would report findings never looked for, and a
 # single human-readable line saying "commit blocked" for both did exactly
-# that: exit 2 means a gate could not run, so nothing was checked, and
-# calling that a blocked commit describes a decision nobody made.
+# that: exit 2 means a gate could not run, so the commit is not verified,
+# and calling that a blocked commit describes a decision nobody made. The
+# exit 2 line does not say nothing was checked: another gate may have run,
+# and what it reported above stands, though never as a clean result.
 #
 # No line mentions a bypass flag. Every gate already has a recorded,
 # reviewable, scoped escape: an allow entry, an ignore path, a baseline, or
@@ -700,7 +702,7 @@ elif [ "$conductor_status" -ne 0 ]; then
   # all is one of the shapes that reaches here. Sending somebody to read a
   # report that was never printed makes them hunt for output rather than for
   # the gate.
-  echo "conductor: a gate could not run, so NOTHING was checked and this commit was not verified by any gate. If there is a report above, it names the gate and says why. Fix that before committing." >&2
+  echo "conductor: a gate could not run, so this commit was NOT verified: what any other gate reported above stands, but is not a clean result. If there is a report above, it says why. Fix that before committing." >&2
 fi
 
 # Passed straight through. 1 means a gate blocked; 2 means a gate could not
@@ -740,6 +742,10 @@ const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
   // the last body before the hook re-checked group write at commit (issue 269).
   // Compared with its four recorded lines emptied, as 1.2.1's is.
   '6f97dc3795538ef34afde3404506dce5a9ababcd3813e8479edd2fee9257d598',
+  // 1.2.3 through 1.4.0, with nothing recorded: tests/fixtures/hooks/conductor-1.4.0-pre-commit.sh,
+  // the last body before the exit 2 line stopped saying nothing was checked
+  // when another gate ran. Compared with its five recorded lines emptied.
+  '6723cb0d9ec5fdcf9ddd8474359bc4af27057fed36b75a8b7cd9e9ac6ec8352c',
 ]);
 
 type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir' | 'private_gid';
