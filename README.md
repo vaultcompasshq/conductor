@@ -188,8 +188,11 @@ gates run, because the log carries one run per gate. They are GitHub's, not
 conductor's, they are harmless, and they appear once.
 
 What each trigger runs. A pull request runs every gate at stage `ci`, and the
-history scan reads only that pull request's own range, so a pull request is
-judged on what it changes. A push to main runs at stage `push`: the
+history scan reads the commits the pull request adds. The secrets gate
+(vault-guard) reads the whole tree, so a secret still in a committed file on
+the base branch blocks a pull request that did not touch it, until it is
+removed or accepted; see [What a pull request is judged on](docs/adopter-runbook.md#what-a-pull-request-is-judged-on)
+for each gate. A push to main runs at stage `push`: the
 dependencies and secrets gates over the tree, and not the history scan or
 osv-scanner, which are named as deferred in the report. The daily schedule
 and a manual run have no base, so they run at stage `ci` over the whole of git
@@ -420,8 +423,10 @@ required.
    conductor. It still exits 1 and every finding still blocks; when the
    history or vulnerabilities gate blocks, the report adds an "existing
    findings" section saying how many predate the policy file, how many are in
-   files that are gone, and what to do. A pull request is judged only on its
-   own change.
+   files that are gone, and what to do. On a pull request the history gate
+   reads the commits it adds, but the secrets gate still reads the whole
+   tree; see
+   [What a pull request is judged on](docs/adopter-runbook.md#what-a-pull-request-is-judged-on).
 
    **`.git/hooks` is never part of a clone**, so a hook one checkout has does
    not follow a teammate's clone, or a fresh clone of your own: hooks are per
@@ -1306,19 +1311,17 @@ workflow, and its usual workaround: a job that always runs, regardless of
 what changed, and reports success or failure on its own rather than relying
 on the whole workflow being skipped or not.
 
-The coverage cost is real too, separately from the merge-blocking one. Every
-gate in the default policy reads the whole changed set, not a slice of it:
-gitleaks scans git history, so a secret can land in any file regardless of
-what kind of pull request carries it; vault-guard's own staged scan is the
-same, over whatever paths changed; dep-guard and osv-scanner only care about
-manifests and lockfiles, but they still need to see a pull request touch one
-to react to it; and intent-guard's drift and budget checks are evaluated
-against every changed path, not only source. A `paths:` filter keyed on
+The coverage cost is real too, separately from the merge-blocking one. The
+gates do not share one set of paths a filter could name: gitleaks scans the
+pull request's commits, and a secret can land in any file; vault-guard scans
+the whole tree, changed or not; intent-guard's drift and budget checks are
+evaluated against every changed path, not only source; only dep-guard and
+osv-scanner are limited to manifests and lockfiles. A `paths:` filter keyed on
 `package.json`, the lockfile, and your source globs is exactly right for
 dep-guard and osv-scanner and exactly wrong for the two secrets gates: it
 makes a docs-only pull request skip the whole job, gitleaks and vault-guard
 included, which means a secret pasted into a docs-only change, a comment, or
-a config file the filter did not list is never scanned at all. That is the
+a config file the filter did not list is not scanned on that pull request. That is the
 cost, plainly: fewer runs bought by turning off secrets scanning on the pull
 requests the filter excludes.
 
@@ -1615,8 +1618,8 @@ and the rest are in the report. When the installed gate is not the version the a
 pinned, the line prints both (`did not run (version-skew), the action pinned
 0.20.0`). When the vulnerabilities gate compared the pull request with the
 base branch, the comment leads with `new in this pull request: N
-(vulnerabilities gate; M already on the base)`; no other gate compares with
-the base, so the line is absent on a run where that comparison did not
+(vulnerabilities gate; M already on the base)`; no other gate reports such a
+split, so the line is absent on a run where that comparison did not
 happen. Inside the collapsed report the first line carries the version of
 conductor that produced it and the second the verdict token (see
 [The verdict token](docs/commands.md#the-verdict-token)). When the trust

@@ -122,20 +122,32 @@ describe('external gates at init (3.4b)', () => {
     shim(bin, 'gitleaks');
     const withGitleaks = renderInitHuman(init(gitRepo(), { pathValue: bin }));
     expect(withGitleaks).toContain(
-      'the first conductor run with no base judges all of git history; a pull request judges only its own change.'
+      'Note: a run with no base judges all of git history; on a pull request the secrets gate (vault-guard), when enabled,'
     );
     expect(withGitleaks).not.toContain('every lockfile');
     const both = tempDir();
     shim(both, 'gitleaks');
     shim(both, 'osv-scanner');
     expect(renderInitHuman(init(gitRepo(), { pathValue: both }))).toContain(
-      'judges all of git history and every lockfile; a pull request'
+      'judges all of git history and every lockfile; on a pull request'
     );
     const without = renderInitHuman(init(gitRepo()));
     expect(without).not.toContain('judges all of git history');
     const vaultBin = tempDir();
     shim(vaultBin, 'vault-guard');
     expect(renderInitHuman(init(gitRepo(), { pathValue: vaultBin }))).not.toContain('judges all of git history');
+  });
+
+  it('says on one line that the secrets gate reads the whole tree on a pull request', () => {
+    const bin = tempDir();
+    shim(bin, 'gitleaks');
+    const text = renderInitHuman(init(gitRepo(), { pathValue: bin }));
+    // vault-guard has no comparison with the base, so a secret that was there
+    // before the pull request blocks it. "only its own change" was false.
+    expect(text).toMatch(
+      /^Note: a run with no base .*the secrets gate \(vault-guard\), when enabled, reads the whole tree, so a secret already there blocks until removed or accepted\.$/m
+    );
+    expect(text).not.toContain('only its own change');
   });
 
   it('says the history gate will not run in a shallow checkout, only when gitleaks is detected', () => {
