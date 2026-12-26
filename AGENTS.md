@@ -61,10 +61,16 @@ compiled `dist/` output.
 - a machine-specific absolute path: a home directory (`/Users`, `/home`) or
   a temporary directory (`/var/folders`, `/private`) with two or more path
   segments under it.
-- a token whose SHA-256 hash matches the blocklist in
-  `scripts/check-public-hygiene.mjs`. The blocklist holds hashes only; the
-  internal product names it stands for are never written down in this
-  repository.
+- a token, or two or three neighbouring words joined with nothing, whose
+  SHA-256 hash matches the blocklist in `scripts/check-public-hygiene.mjs`.
+  The blocklist holds hashes only; the internal product names it stands for
+  are never written down in this repository.
+
+It exits 2 when a tracked file cannot be read. `pnpm lint:commits` holds the
+messages, authors and committers of this branch's commits to the same rules,
+and `node scripts/check-public-hygiene.mjs --text <file>` a pull request
+title or description. Neither is part of `pnpm lint`; run them before you
+push and before you open a pull request.
 
 `pnpm lint` also fails when `docs/INVARIANTS.md` cites a symbol or key path
 that a file under `src/`, `tests/`, `scripts/` or `action.yml` does not

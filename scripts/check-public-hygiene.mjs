@@ -5,9 +5,21 @@
 // codenames are never stored in this repo -- only hashes. To add an entry
 // locally, hash the lowercased token with SHA-256 and paste the digest into
 // BANNED_HASHES. See CONTRIBUTING.md, public repository hygiene section.
+//
+//   node scripts/check-public-hygiene.mjs                    tracked files
+//   node scripts/check-public-hygiene.mjs --commits <range>  commit messages,
+//                                                            authors, committers
+//   node scripts/check-public-hygiene.mjs --text <file>      any text file, such
+//                                                            as a pull request
+//                                                            title and body
+//
+// A commit message and a pull request description are as public as a file,
+// and neither is a tracked file. Exit 0 clean, 1 on a finding, 2 when the
+// arguments, the range or the file cannot be read, or the range names no
+// commits.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,12 +29,14 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 // The hashes travel between repositories without any of them ever writing
 // down the plaintext they stand for.
 //
-// This is the UNION across the family (dep-guard, vault-guard, intent-guard,
-// conductor), reconciled 2026-08-18 and carried here when this repository
-// adopted the guard. A blocklist that differs per repository protects the
-// intersection and advertises the difference, so all four carry the union
-// and a new entry is added to every repository in the same change.
-const BANNED_HASHES = new Set([
+// The list began as the UNION across the family (dep-guard, vault-guard,
+// intent-guard, conductor), reconciled 2026-08-18 and carried here when this
+// repository adopted the guard. A blocklist that differs per repository
+// protects the intersection and advertises the difference, so a new entry
+// belongs in every repository. The six dated 2026-12-25 below were carried
+// from a sibling repository's list; the other family repositories receive
+// them in their own changes, so the lists may differ until those land.
+export const BANNED_HASHES = new Set([
   'bcbff8a223bdb66059e43ae951a28ed12598c9e782fb65c58dabcd347f65cabe',
   'ec4e8dbcdbe500197bb27e769cee7864c0a4b4876a604998a23c80bbcc979d4c',
   '8bb4b7a9e837acadf49af332f3211a29f98e2239aa985825f1fe62cdf780c068',
@@ -36,6 +50,13 @@ const BANNED_HASHES = new Set([
   'd792a2b651ecea40434f60efb0435efcef8eb60aaefaa85f0660e718d074de76',
   '7f5f6e890b491a749b2a764e033c6b8d19fc0a0022697d391438dd11af101b95',
   'c3b53b09f7f132caa42bd4ddb8acd99972439acb571e9322fe9607135197154b',
+  // Added 2026-12-25, each as its words joined with nothing (see wordRuns).
+  '3ec900badc79b9f25cd59ea8ff598a059b0a420af487d5885996483dee900d1e',
+  '59635f0011d5a29e42b33c85636dbc3731ae7a677061f467d2027072f5cdf048',
+  '6447b51bcdc9771e8a0e85712368324e9b84883fe4e5f94f0dda70b6f6fb4357',
+  'd48252d877fa16da1a1147f81e45b653dcf9d00f72490770e4cbe63739f65ae9',
+  'ed7a79f651d7def2eb4df8655189f46f542fae1a10011b746cb15e2b27d3fbea',
+  '96fc40cc1841bb72e90ac5b0c66ec66c2233984d1984d631ab0405a7749b5d8a',
 ]);
 
 // Files exempt from the PATH checks only (internal workspace path, machine
@@ -68,17 +89,29 @@ const INTERNAL_PATH = /\/Users\/[^/\s]+\/(?:[^/\s]+\/)*[Pp]rojects\/[^/\s]+/;
 // comment beside it and CONTRIBUTING.md both said two. A guard that cannot
 // describe its own rule is a guard everybody allowlists.
 //
-// The lookbehind is what keeps a URL out of it: https://example.com/home/...
-// has a path that starts with a root directory name, and it is not a
-// filesystem path. Only a start of input, whitespace, an equals sign or a
-// quote may precede the leading slash. It is a LOOKBEHIND rather than a
+// The lookbehind is what keeps an ordinary URL path out of it:
+// https://example.com/home/... has a path that starts with a root directory
+// name, and it is not a filesystem path. Only a start of input, whitespace,
+// an equals sign, a quote, an opening "[" or "(", or a colon may precede the
+// leading slash, and the slash that begins a URL's path follows a host name
+// or a port. A home-style path after "=", ":", "(" or "[" further inside a
+// URL (a query value, say) IS flagged; reword it. The one other way in is a
+// file URL with an empty host, as Node prints in ES module stack traces:
+// there the slash follows "file://". It is a LOOKBEHIND rather than a
 // consumed character on purpose: consuming a preceding newline would report
 // a path at the start of a line as being on the line above it.
+//
+// The first segment also stops at a colon, "]" or ")". Each of those ends a
+// path in the places that put a "[", "(" or colon before one: without that,
+// a passwd line (a home directory, a colon, then the shell's path) and a
+// Markdown link whose text is a path would each read as two segments. The
+// cost: a directory or user name that contains one of those three
+// characters, as the first segment under the root, is not matched.
 const MACHINE_ROOTS = ['/Users', '/home', '/var/folders', '/private'];
 const MACHINE_PATH = new RegExp(
-  '(?<![^\\s=\'"`])' +
+  '(?:(?<![^\\s=\'"`[(:])|(?<=\\bfile://))' +
     `(?:${MACHINE_ROOTS.join('|')})` +
-    '/[^/\\s\'"`]+' +
+    '/[^/\\s\'"`:)\\]]+' +
     '/[^\\s\'"`]+'
 );
 
@@ -113,10 +146,39 @@ function splitCompoundWords(text) {
   return text.replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 }
 
+// A name written as two or three words ("Made Up") has no single token to
+// hash. Each run of two or three neighbouring words is a candidate too,
+// joined with nothing, so one entry for "madeup" finds "Made Up", "made-up",
+// "made_up", "madeUp", "MadeUp" and "madeup". Words are what is left after
+// every character that is not a letter or a digit is taken as a gap, and
+// the runs are taken twice: over the text as written, and over a copy split
+// at underscores and camelCase humps. The first finds a name whose words
+// have capitals inside them ("MaDe Up"), the second one buried in a longer
+// identifier ("theMadeUpClient").
+//
+// NOT found: a name split across two lines (the scan is line by line), a
+// name of four or more words, one whose words are joined by an escape
+// ("Made%20Up", a backslash-n in a string), and one with other letters or
+// digits fused to it ("MadeUp2").
+function wordRuns(text) {
+  const runs = [];
+  const split = splitCompoundWords(text);
+  for (const source of split === text ? [text] : [text, split]) {
+    const words = source.split(/[^A-Za-z0-9]+/).filter(Boolean);
+    for (let i = 0; i + 1 < words.length; i++) {
+      runs.push(`${words[i]}${words[i + 1]}`);
+      if (i + 2 < words.length) {
+        runs.push(`${words[i]}${words[i + 1]}${words[i + 2]}`);
+      }
+    }
+  }
+  return runs;
+}
+
 // Extracts every candidate token from a string: the hyphenated
 // \b-delimited tokens, the same extraction re-run over a
-// snake_case/camelCase-split copy of the text, and each individual word of
-// any hyphenated token.
+// snake_case/camelCase-split copy of the text, each individual word of
+// any hyphenated token, and each run of two or three neighbouring words.
 function extractTokens(text) {
   const tokens = new Set();
 
@@ -132,6 +194,9 @@ function extractTokens(text) {
         tokens.add(part);
       }
     }
+  }
+  for (const run of wordRuns(text)) {
+    tokens.add(run);
   }
 
   return tokens;
@@ -181,9 +246,11 @@ export function scanFile(rel, text, { allowlisted, bannedHashes = BANNED_HASHES 
   }
 
   for (const [lineNum, line] of lines.entries()) {
+    // One finding for a line, however many of its tokens match.
     for (const token of extractTokens(line)) {
       if (bannedHashes.has(hashToken(token))) {
         findings.push(`${rel}:${lineNum + 1}: blocked token (hash match)`);
+        break;
       }
     }
   }
@@ -191,38 +258,152 @@ export function scanFile(rel, text, { allowlisted, bannedHashes = BANNED_HASHES 
   return findings;
 }
 
+const USAGE = 'usage: check-public-hygiene.mjs [--commits <range>] [--text <file>]...';
+
+// Every commit in a git range: its message, and the name and address of its
+// author and committer, which are as public as the message. In a finding,
+// line 1 is the author, line 2 the committer, and the message starts at
+// line 3. A single ref is a range too: every commit reachable from it.
+//
+// The fields and the commits are separated by NUL (-z), the one byte a
+// commit cannot hold, so nothing a message contains can end its record
+// early and leave the rest unread. A log that is not four fields a commit
+// is an error, and so is a range with no commits in it: a check that read
+// nothing has not passed.
+export function scanCommits(range, { cwd = ROOT, bannedHashes = BANNED_HASHES } = {}) {
+  const log = execFileSync(
+    'git',
+    ['log', '-z', '--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B', range, '--'],
+    { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  const fields = log.split('\0');
+  if (fields.at(-1) === '') fields.pop();
+  if (fields.length === 0) {
+    throw new Error(`the range ${range} names no commits, so nothing was checked`);
+  }
+  if (
+    fields.length % 4 !== 0 ||
+    fields.some((field, index) => index % 4 === 0 && !/^[0-9a-f]{40,64}$/.test(field))
+  ) {
+    throw new Error(`git log for ${range} did not come back as four fields a commit`);
+  }
+  const findings = [];
+  for (let i = 0; i < fields.length; i += 4) {
+    const [sha, author, committer, message] = fields.slice(i, i + 4);
+    findings.push(
+      ...scanFile(`commit ${sha.slice(0, 12)}`, `${author}\n${committer}\n${message}`, {
+        allowlisted: false,
+        bannedHashes,
+      })
+    );
+  }
+  return { count: fields.length / 4, findings };
+}
+
+function parseArgs(argv) {
+  const modes = { commits: [], text: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const key = argv[i] === '--commits' ? 'commits' : argv[i] === '--text' ? 'text' : null;
+    const value = argv[i + 1];
+    // A value that starts with a dash would reach git as an option.
+    if (key === null || value === undefined || value === '' || value.startsWith('-')) {
+      throw new Error(USAGE);
+    }
+    modes[key].push(value);
+    i++;
+  }
+  return modes;
+}
+
+function report(findings, what, clean) {
+  if (findings.length > 0) {
+    for (const finding of findings) {
+      console.error(`x ${finding}`);
+    }
+    console.error(`\ncheck-public-hygiene: remove the flagged content from ${what}.`);
+    console.error('See CONTRIBUTING.md, public repository hygiene section.');
+    process.exit(1);
+  }
+  console.log(`check-public-hygiene: ${clean}`);
+}
+
 function main() {
+  let modes;
+  try {
+    modes = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exit(2);
+  }
+  if (modes.commits.length > 0 || modes.text.length > 0) {
+    const findings = [];
+    let commits = 0;
+    try {
+      for (const range of modes.commits) {
+        const scanned = scanCommits(range);
+        commits += scanned.count;
+        findings.push(...scanned.findings);
+      }
+      for (const name of modes.text) {
+        findings.push(
+          ...scanFile(`text ${path.basename(name)}`, readFileSync(name, 'utf8'), { allowlisted: false })
+        );
+      }
+    } catch (error) {
+      console.error(
+        `check-public-hygiene: could not read what was named: ${String(error.stderr || error.message).trim()}`
+      );
+      process.exit(2);
+    }
+    report(
+      findings,
+      'the commits (reword them before they are pushed) or the text',
+      `no blocked tokens, machine paths, or non-ASCII dashes in ${commits} commit(s) and ${modes.text.length} text file(s).`
+    );
+    return;
+  }
+
   const files = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'buffer' })
     .toString('utf8')
     .split('\0')
     .filter(Boolean);
 
   const allFindings = [];
+  const unreadable = [];
 
   for (const rel of files) {
-    if (rel.startsWith('node_modules/')) continue;
-
     const abs = path.join(ROOT, rel);
     let text;
     try {
-      text = readFileSync(abs, 'utf8');
-    } catch {
-      continue;
+      // A tracked symbolic link is its target path, which is what the
+      // repository stores and shows; the file it points at is not read.
+      text = lstatSync(abs).isSymbolicLink() ? readlinkSync(abs) : readFileSync(abs, 'utf8');
+    } catch (error) {
+      // A submodule is a directory here and has no text of its own. Anything
+      // else that cannot be read (deleted in the working tree but still in
+      // the index, no permission) is still published by a commit, so it is
+      // an error, not a pass. The name is checked either way.
+      if (error.code !== 'EISDIR') unreadable.push(rel);
+      text = '';
     }
 
     allFindings.push(...scanFile(rel, text, { allowlisted: ALLOWLIST.has(rel) }));
   }
 
-  if (allFindings.length > 0) {
+  if (unreadable.length > 0) {
     for (const finding of allFindings) {
       console.error(`x ${finding}`);
     }
-    console.error('\ncheck-public-hygiene: remove the flagged content from tracked files.');
-    console.error('See CONTRIBUTING.md, public repository hygiene section.');
-    process.exit(1);
+    console.error(
+      `check-public-hygiene: could not read ${unreadable.length} tracked file(s), so they were not checked: ${unreadable.join(', ')}`
+    );
+    process.exit(2);
   }
-
-  console.log('check-public-hygiene: no blocked tokens, machine paths, or non-ASCII dashes in tracked files.');
+  report(
+    allFindings,
+    'tracked files',
+    'no blocked tokens, machine paths, or non-ASCII dashes in tracked files.'
+  );
 }
 
 // realpath both sides before comparing: on macOS the OS temp dir (and other
