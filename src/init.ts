@@ -2687,9 +2687,10 @@ function finishPlan(
     // switched on. Words only: it changes no policy key and no verdict.
     if (detected.has('secrets-history')) {
       notes.push(
-        `Note: the first conductor run with no base judges all of git history${
+        `Note: a run with no base judges all of git history${
           detected.has('vulnerabilities') ? ' and every lockfile' : ''
-        }; a pull request judges only its own change.`
+        }; on a pull request the secrets gate (vault-guard), when enabled, reads the whole tree, ` +
+          `so a secret already there blocks until removed or accepted.`
       );
       if (gitOutput(root, ['rev-parse', '--is-shallow-repository']) === 'true') {
         notes.push(

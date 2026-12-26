@@ -1079,13 +1079,13 @@ describe('revert', () => {
   it('leaves the .guardrails directory when something else is in it', () => {
     const repo = gitRepo();
     init(repo);
-    writeFileSync(path.join(repo, '.guardrails', 'notes.txt'), 'somebody else put this here\n');
+    writeFileSync(path.join(repo, '.guardrails', 'theirs.txt'), 'somebody else put this here\n');
 
     const result = revertInit({ cwd: repo, pathValue: '' });
 
     // "Removes exactly what init wrote, and nothing else" includes the
     // directory: it is only ours while it holds only our files.
-    expect(existsSync(path.join(repo, '.guardrails', 'notes.txt'))).toBe(true);
+    expect(existsSync(path.join(repo, '.guardrails', 'theirs.txt'))).toBe(true);
 
     // And it says so. A directory the tool created and then left behind,
     // with no line about it, reads as something revert forgot rather than
