@@ -73,7 +73,8 @@ const POST_TOKEN = 'ghs_posttokenvalue';
  * not by reading the script and trusting the guard is reachable.
  */
 function runPrCommentScript(
-  extraEnv: Record<string, string>,
+  /** A value of undefined leaves that variable unset. */
+  extraEnv: Record<string, string | undefined>,
   {
     mktempFails = false,
     textReportBody,
@@ -489,6 +490,42 @@ describe('action.yml: the pr-comment step', () => {
       });
       expect(run.reportBody).toContain('attempted twice. bad sig');
       expect(run.reportBody).toMatch(outage);
+    });
+
+    it('a trust-base fetch failure says could not run, runs nothing, and does not blame the registry', () => {
+      const run = runPrCommentScript({
+        VALIDATE_OUTCOME: 'success',
+        INSTALL_OUTCOME: 'success',
+        VERIFICATION_OK: 'true',
+        FETCH_OUTCOME: 'failure',
+      });
+      expect(run.status).toBe(0);
+      expect(run.conductorRan).toBe(false);
+      expect(run.reportBody).toContain('Conductor could not run.');
+      expect(run.reportBody).toContain('no gate ran and nothing was checked on this pull request');
+      expect(run.reportBody).toContain('This is not a finding about this repository.');
+      expect(run.reportBody).toContain('"Fetch the trust base"');
+      expect(run.reportBody).not.toMatch(outage);
+      expect(steps.find((step) => step.id === 'pr-render')?.env?.['FETCH_OUTCOME']).toBe('${{ steps.fetch-base.outcome }}');
+    });
+
+    const notFailed: Array<[string, string | undefined]> = [
+      ['success', 'success'],
+      ['skipped', 'skipped'],
+      ['cancelled', 'cancelled'],
+      ['empty', ''],
+      ['unset', undefined],
+    ];
+    it.each(notFailed)('only a failed fetch says so: with the fetch outcome %s the comment is the report', (_, outcome) => {
+      const body = 'conductor 9.9.9\nverdict-token: pass\n';
+      const run = runPrCommentScript(
+        { VERIFICATION_OK: 'true', FETCH_OUTCOME: outcome },
+        { textReportBody: body },
+      );
+      expect(run.status).toBe(0);
+      expect(run.conductorRan).toBe(false);
+      expect(run.reportBody).toBe(body);
+      expect(run.reportBody).not.toContain('Conductor could not run');
     });
 
     it('an unknown state still runs nothing and does not blame the registry', () => {

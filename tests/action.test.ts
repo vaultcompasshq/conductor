@@ -564,6 +564,10 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     sha: string | null;
     /** The fetched tip, published only when the run moved past it. */
     baseTip: string | null;
+    /** Every verdict= line the step published. */
+    verdicts: string[];
+    /** What the step appended to the job summary. */
+    summary: string;
   } {
     const bin = tempDir();
     const fetchLogPath = path.join(tempDir(), 'git-fetch-calls.txt');
@@ -607,6 +611,8 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
 
     const githubOutput = path.join(tempDir(), 'github-output.txt');
     writeFileSync(githubOutput, '');
+    const githubSummary = path.join(tempDir(), 'github-summary.md');
+    writeFileSync(githubSummary, '');
 
     const result = spawnSync('bash', ['-c', fetchScript], {
       cwd: workdir,
@@ -614,6 +620,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       env: {
         PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
         GITHUB_OUTPUT: githubOutput,
+        GITHUB_STEP_SUMMARY: githubSummary,
         GITHUB_BASE_REF: 'main',
         GITHUB_SERVER_URL: `file://${serverFor.get(workdir) ?? '/nonexistent'}`,
         GITHUB_REPOSITORY: 'acme/widgets',
@@ -633,7 +640,17 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       pinLog: fileLines(pinLogPath),
       sha: shaLine === undefined ? null : shaLine.slice('sha='.length),
       baseTip: baseTipLine === undefined ? null : baseTipLine.slice('base-tip='.length),
+      verdicts: fileLines(githubOutput).filter((line) => line.startsWith('verdict=')),
+      summary: readFileSync(githubSummary, 'utf8'),
     };
+  }
+
+  /** A fetch step that stopped the run: failed, one verdict, one summary line, no commit id. */
+  function expectFetchCouldNotRun(run: ReturnType<typeof runFetchScript>, reason: string): void {
+    expect(run.status).toBeGreaterThan(0);
+    expect(run.sha).toBeNull();
+    expect(run.verdicts).toEqual(['verdict=could-not-run']);
+    expect(run.summary).toBe(`conductor verdict: could-not-run (the "Fetch the trust base" step failed: ${reason})\n\n`);
   }
 
   /**
@@ -942,6 +959,85 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     expect(run.status).not.toBe(0);
     expect(run.sha).toBeNull();
     expect(run.output).toMatch(/does not name the commit that was just fetched/);
+  });
+
+  describe('a fetch step that stops the run says could-not-run', () => {
+    it('a base branch that cannot be fetched: the branch name never reaches the summary', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir, { GITHUB_BASE_REF: 'no-such-`branch`' });
+      expect(run.output).toContain('no-such-`branch`');
+      expectFetchCouldNotRun(
+        run,
+        'the base branch could not be fetched, and the job needs permissions: contents: read to fetch it'
+      );
+      expect(run.tokenSeenBy).toEqual([]);
+    });
+
+    it('a stale private ref that cannot be removed', () => {
+      const { workdir } = makeShallowCheckout();
+      git(['update-ref', PRIVATE_REF, git(['rev-parse', 'HEAD'], workdir).trim()], workdir);
+      expectFetchCouldNotRun(
+        runFetchScript(workdir, {}, { failUpdateRef: true }),
+        'an earlier refs/conductor/trust-base in the checkout could not be removed'
+      );
+    });
+
+    it('a private ref that does not name the fetched commit', () => {
+      const { workdir } = makeShallowCheckout();
+      const crafted = git(['rev-parse', 'HEAD'], workdir).trim();
+      expectFetchCouldNotRun(
+        runFetchScript(workdir, {}, { afterFetch: `"$REAL_GIT" update-ref ${PRIVATE_REF} ${crafted}` }),
+        'refs/conductor/trust-base does not name the commit that was fetched'
+      );
+    });
+
+    it('a stop no message covers (an unbound variable)', () => {
+      const { workdir } = makeShallowCheckout();
+      // Bash reads an unset GITHUB_REPOSITORY only inside the fetch subshell,
+      // so the variable dropped here is the token's, read by the step itself.
+      const script = fetchScript.replace('fetch_token="$TRUST_BASE_TOKEN"', 'fetch_token="$NO_SUCH_VARIABLE"');
+      expect(script).not.toBe(fetchScript);
+      const output = path.join(tempDir(), 'output.txt');
+      const summary = path.join(tempDir(), 'summary.md');
+      writeFileSync(output, '');
+      writeFileSync(summary, '');
+      const result = spawnSync('/bin/bash', ['-c', script], {
+        cwd: workdir,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, TRUST_BASE_TOKEN: TOKEN },
+      });
+      expect(result.status).toBeGreaterThan(0);
+      expect(readFileSync(output, 'utf8')).toBe('verdict=could-not-run\n');
+      expect(readFileSync(summary, 'utf8')).toBe(
+        'conductor verdict: could-not-run (the "Fetch the trust base" step failed: it stopped before it finished, and the job log has the reason)\n\n'
+      );
+    });
+
+    it('a commit id that cannot be published: fails, with the summary line', () => {
+      const { workdir } = makeShallowCheckout();
+      const result = runFetchScript(workdir, { GITHUB_OUTPUT: tempDir() });
+      expect(result.status).toBeGreaterThan(0);
+      expect(result.summary).toBe(
+        'conductor verdict: could-not-run (the "Fetch the trust base" step failed: the trust base commit could not be recorded for the later steps)\n\n'
+      );
+    });
+
+    it('with both runner files unwritable: still fails, with its reason in the log', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir, {
+        GITHUB_REPOSITORY: 'acme/no-such-repo',
+        GITHUB_OUTPUT: tempDir(),
+        GITHUB_STEP_SUMMARY: tempDir(),
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toMatch(/::error::conductor: the base branch main could not be fetched/);
+    });
+
+    it('a fetch that finishes writes no verdict and no summary line', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir);
+      expect([run.status, run.verdicts, run.summary]).toEqual([0, [], '']);
+    });
   });
 
   it('no git call in the fetch step inherits the token: only the fetch subshell has it, as the extraheader (N6)', () => {
@@ -1591,6 +1687,18 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       expect(run.status).not.toBe(0);
       expect(run.sha).toBeNull();
       expect(resolves(PRIVATE_REF, workdir)).toBe(false);
+    });
+
+    it.each([
+      ['fails', 'exit 1', 'refs/conductor/trust-base could not be moved to the commit the merge ref was built from'],
+      ['does nothing', 'exit 0', 'refs/conductor/trust-base does not name the commit it was moved to'],
+    ])('a repoint that %s says could-not-run', (_name, shim, reason) => {
+      const moved = makeMovedBase();
+      const workdir = checkoutAt(moved, moved.m0);
+      const run = runFetchScript(workdir, pullRequestEnv(moved), {
+        shimLine: `if [ "$1" = "update-ref" ] && [ "$3" != "-d" ]; then ${shim}; fi`,
+      });
+      expectFetchCouldNotRun(run, reason);
     });
 
     describe('end to end, through the built CLI', () => {

@@ -1568,7 +1568,15 @@ detail line directly under a finding (or the clearing steps), indented
 deeper than it. Every gate note is
 in one of two closed lists, the notes listed under "Limits of this run" in
 their own words and the notes left in the full report, or there is no
-summary. The summary never says a run has no limits: with nothing to list
+summary. A note id that one gate gives more than once is one line there,
+with how many notes it stands for and their message
+(`- dependencies (dep-guard), note multiple-lockfiles, 4 times: ...`), and
+when the messages are not all the same it says that the one shown is the
+first (`4 times, the first: ...`). Two gates never share a line. Each note is
+still on its own line in the report under the summary, cut there only past
+4000 characters; the SARIF log has conductor's own notes and intent-guard's
+warning, not the other gate notes. At most ten lines are listed, and the line
+after them counts the notes left out. The summary never says a run has no limits: with nothing to list
 there is no Limits block, and it always ends with the sentence that it is a
 short reading of the report, which is the record.
 Text the pull request chose (a path, a package, a rule id, a note) is shown
@@ -1654,11 +1662,18 @@ line on the job summary, `conductor verdict: advisory-blocked (1)`, and as the
 Action's `verdict` output, spelled exactly as the report's second line spells
 it (`steps.conductor.outputs.verdict`). It is flattened to one line before it
 goes to either. It is a label for conductor's own exit decision, and the
-step's exit status is conductor's own in every state. When the gate packages
-could not be verified and no gate ran, the summary says
+step's exit status is conductor's own in every state. When a step before the
+gates fails, no gate runs, the job fails, the summary says
 `conductor verdict: could-not-run (<reason>)` and the output is
-`could-not-run`. The output is empty when the installed `conductor-version`
-predates the token.
+`could-not-run`. That covers a refused input, an npm that is missing or too
+old, a failed `npm install`, a failed signature audit and a base branch that
+could not be fetched, for example `conductor verdict: could-not-run (the
+"Install the gates outside the workspace" step failed: npm install of the
+gate packages failed, and the npm output is in the job log)`. On a run whose
+steps all started, the output is empty only when the installed
+`conductor-version` predates the token. It is also empty when the runner
+could not start a step at all (a `working-directory` that does not exist) or
+killed one before it could write; the job is not green then.
 
 **The job summary names the gates and the findings too.** It starts with
 the same short summary as the comment, rendered by the same code

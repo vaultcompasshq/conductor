@@ -29,6 +29,7 @@ import {
   buildSummary,
   commitLine,
   composeCommentBody,
+  foldNotes,
   gateRow,
   inert,
   parseFinding,
@@ -1253,8 +1254,157 @@ describe('notes and lines the summary lifts, each pinned', () => {
   });
 });
 
+/** The lines of the Limits block. */
+const limitsOf = (text, surface) => {
+  const { built, lines, reason } = buildSummary(text, { ...CONTEXT, surface });
+  expect([built, reason]).toEqual([true, undefined]);
+  const at = lines.indexOf('Limits of this run:');
+  return at < 0 ? [] : lines.slice(at + 2, lines.indexOf('', at + 2));
+};
+
+describe('a note id that repeats is one line under Limits', () => {
+  const DEP_HEADER = 'dependencies  dep-guard 0.23.0  exit 0  1ms';
+  const SEC_HEADER = 'secrets  vault-guard 1.15.3  exit 0  1ms';
+  const dep = (notes) => report({ token: 'pass', head: [DEP(CLEAN)], sections: [[DEP_HEADER, ...notes]], gates: 1 });
+
+  it('a singular note is what it always was, byte for byte', () => {
+    expect(limitsOf(dep(['  note lockfile-missing: no lockfile in a']))).toEqual([
+      '- dependencies (dep-guard), note lockfile-missing: `no lockfile in a`',
+    ]);
+  });
+
+  it('two ids interleaved: one line each, in the order each first appears, with its count and its first message', () => {
+    expect(
+      limitsOf(
+        dep([
+          '  note symlink-cycle: s1',
+          '  note lockfile-missing: m1',
+          '  note symlink-cycle: s2',
+          '  note audit-limits: only one',
+          '  note lockfile-missing: m2',
+          '  note symlink-cycle: s3',
+        ])
+      )
+    ).toEqual([
+      '- dependencies (dep-guard), note symlink-cycle, 3 times, the first: `s1`',
+      '- dependencies (dep-guard), note lockfile-missing, 2 times, the first: `m1`',
+      '- dependencies (dep-guard), note audit-limits: `only one`',
+    ]);
+  });
+
+  it('the same id with the same message is counted too, never dropped', () => {
+    expect(limitsOf(dep(['  note lockfile-missing: same', '  note lockfile-missing: same']))).toEqual([
+      '- dependencies (dep-guard), note lockfile-missing, 2 times: `same`',
+    ]);
+  });
+
+  it('two notes about two packages say that the message shown is the first', () => {
+    expect(
+      limitsOf(dep(['  note lockfile-missing: package left has no lockfile', '  note lockfile-missing: package right has no lockfile']))
+    ).toEqual(['- dependencies (dep-guard), note lockfile-missing, 2 times, the first: `package left has no lockfile`']);
+  });
+
+  it('one later message that differs is enough to say the first, wherever it comes', () => {
+    expect(limitsOf(dep(['  note audit-limits: a', '  note audit-limits: b', '  note audit-limits: a']))).toEqual([
+      '- dependencies (dep-guard), note audit-limits, 3 times, the first: `a`',
+    ]);
+  });
+
+  it('messages that differ only past the length bound are still different messages', () => {
+    const long = 'x'.repeat(500);
+    const [line] = limitsOf(dep([`  note audit-limits: ${long}a`, `  note audit-limits: ${long}b`]));
+    expect(line).toContain('note audit-limits, 2 times, the first: ');
+  });
+
+  it('one id under two gates is two lines, each with its own gate, count and first message', () => {
+    const text = report({
+      token: 'pass',
+      head: [DEP(CLEAN), SEC(CLEAN)],
+      sections: [
+        [DEP_HEADER, '  ! conductor/blocking-count-mismatch: from dep', '  ! conductor/blocking-count-mismatch: from dep again'],
+        [
+          SEC_HEADER,
+          '  ! conductor/blocking-count-mismatch: from sec',
+          '  ! conductor/blocking-count-mismatch: from sec',
+          '  ! conductor/blocking-count-mismatch: from sec',
+        ],
+      ],
+      gates: 2,
+    });
+    expect(limitsOf(text)).toEqual([
+      '- dependencies (dep-guard), note conductor/blocking-count-mismatch, 2 times, the first: `from dep`',
+      '- secrets (vault-guard), note conductor/blocking-count-mismatch, 3 times: `from sec`',
+    ]);
+  });
+
+  it('more than ten groups: ten lines, and the last line counts the notes left out, not the groups', () => {
+    const ids = LIFTED_NOTES.filter((entry) => entry.gate === 'dependencies').slice(0, 12).map((entry) => entry.id);
+    // Every id twice, so the two groups left out stand for four notes.
+    const lines = limitsOf(dep([...ids, ...ids].map((id, i) => `  note ${id}: m${i}`)));
+    expect(lines).toHaveLength(LIMITS_MAX + 1);
+    expect(lines.slice(0, LIMITS_MAX)).toEqual(
+      ids.slice(0, LIMITS_MAX).map((id, i) => `- dependencies (dep-guard), note ${id}, 2 times, the first: \`m${i}\``)
+    );
+    expect(lines[LIMITS_MAX]).toBe('- and 4 more in the full report: 4 about dependencies (dep-guard)');
+  });
+
+  it('an id two gates give takes a line under each, and the notes left out are counted under their own gate', () => {
+    const own = LIFTED_NOTES.filter((entry) => entry.gate === 'dependencies').slice(0, LIMITS_MAX).map((entry) => entry.id);
+    const shared = LIFTED_NOTES.filter((entry) => entry.gate === null).map((entry) => entry.id);
+    // dependencies: ten lines of its own. secrets: six lines of two notes each,
+    // under ids dependencies gives once too.
+    const lines = limitsOf(
+      report({
+        token: 'pass',
+        head: [DEP(CLEAN), SEC(CLEAN)],
+        sections: [
+          [DEP_HEADER, ...own.map((id) => `  note ${id}: x`), ...shared.slice(0, 6).map((id) => `  ! ${id}: a`)],
+          [SEC_HEADER, ...shared.slice(0, 6).flatMap((id) => [`  ! ${id}: b`, `  ! ${id}: b`])],
+        ],
+        gates: 2,
+      })
+    );
+    // Five lines of each are kept. Left out: eleven dependencies notes, and
+    // one secrets line that stands for two.
+    expect(lines).toEqual([
+      ...own.slice(0, 5).map((id) => `- dependencies (dep-guard), note ${id}: \`x\``),
+      ...shared.slice(0, 5).map((id) => `- secrets (vault-guard), note ${id}, 2 times: \`b\``),
+      '- and 13 more in the full report: 11 about dependencies (dep-guard), 2 about secrets (vault-guard)',
+    ]);
+  });
+
+  it('a first message over the length bound is cut as a singular one is, and hostile text stays inert', () => {
+    const long = '`@someone` <b>|' + 'x'.repeat(500);
+    const [alone] = limitsOf(dep([`  note audit-limits: ${long}`]));
+    const [folded] = limitsOf(dep([`  note audit-limits: ${long}`, '  note audit-limits: short']));
+    expect(folded).toBe(alone.replace('note audit-limits: ', 'note audit-limits, 2 times, the first: '));
+    expect(folded).toContain(inert(long, 400));
+  });
+
+  it('ids that differ only by case are different ids', () => {
+    const note = (id, message) => ({ group: 'g', text: `- g, note ${id}: ${message}`, note: { id, message, raw: message } });
+    const limits = [note('Same', '`a`'), note('same', '`b`'), note('Same', '`c`')];
+    expect(foldNotes(limits).map((entry) => entry.text)).toEqual(['- g, note Same, 2 times, the first: `a`', '- g, note same: `b`']);
+    // And the closed lists match an id's case too: the other case is unknown.
+    expect(buildSummary(dep(['  note Audit-Limits: x']), CONTEXT).reason).toBe('a note this does not know');
+  });
+
+  it('the comment and the step summary show the same lines, and the comment keeps every note in its full report', () => {
+    const notes = ['  note audit-limits: first', '  note audit-limits: second', '  note lockfile-missing: third'];
+    const text = dep(notes);
+    expect(limitsOf(text, 'comment')).toEqual(limitsOf(text, 'step-summary'));
+    const body = composeCommentBody(text, MARKER, CONTEXT, buildCommentBody);
+    expect(body).toContain('- dependencies (dep-guard), note audit-limits, 2 times, the first: `first`');
+    for (const line of notes) {
+      expect(body).toContain(line);
+    }
+  });
+});
+
 describe('the Limits cap keeps every gate in view', () => {
-  const notes = (n) => Array.from({ length: n }, (_, i) => `  note multiple-lockfiles: p${i}`);
+  // Distinct ids, so none folds: the cap counts lines.
+  const ids = LIFTED_NOTES.filter((entry) => entry.gate === 'dependencies').map((entry) => entry.id);
+  const notes = (n) => ids.slice(0, n).map((id, i) => `  note ${id}: p${i}`);
 
   it('every gate with a lifted note keeps one line before any gate gets a second, and the rest are named by gate', () => {
     const text = report({

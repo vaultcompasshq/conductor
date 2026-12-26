@@ -37,7 +37,11 @@ against the previous version is a major release:
 - **Action inputs and outputs.** The inputs declared in `action.yml` and the
   two outputs, `sarif` and `verdict`. The `verdict` output is one token from
   the closed set described under "The verdict token" in
-  [Commands](../commands.md).
+  [Commands](../commands.md). The promise covers a token that was written.
+  An empty `verdict` means no verdict was written, and which runs leave it
+  empty is not part of the surface: a minor release may write a token on a
+  run that left it empty before, and the CHANGELOG then says so as a change
+  in behaviour. A token is never taken away from a run that had one.
 - **Rule ids.** Every id in `src/rule-ids.ts` is a SARIF rule or notification
   id, or a diagnostic code, and consumers match on it. A value there never
   changes; a new id is added, never renamed in place.

@@ -152,10 +152,15 @@ outputs:
       it is published: a token that does not match it is replaced by
       could-not-run (non-zero exit) or unknown (exit 0, with no readable
       token or none consistent with the exit status). could-not-run also when
-      the gate packages could not be verified and so no gate ran. Empty when the installed conductor-version
-      predates the token (it has no --text-report), and when the run stopped
-      before the install step got as far as the audit.
-    value: ${{ steps.gates.outputs.verdict || steps.install.outputs.verdict }}
+      the validate, install or fetch step failed, so no gate ran: an input
+      that was refused, an npm that is missing or too old, an npm install or
+      signature audit that failed, or a base branch that could not be
+      fetched. On a run whose steps all started, empty means only that the
+      installed conductor-version predates the token (it has no
+      --text-report). It is also empty when the runner could not start a step
+      at all (a working-directory that does not exist) or killed one before
+      it could write, and the job is not green then.
+    value: ${{ steps.gates.outputs.verdict || steps.fetch-base.outputs.verdict || steps.install.outputs.verdict || steps.validate.outputs.verdict }}
 
 runs:
   using: composite
@@ -247,6 +252,55 @@ runs:
         TRUST_BASE: ${{ inputs.trust-base }}
       run: |
         set -eu
+        # A STEP THAT STOPS THE RUN SAYS SO. This step, the install step and
+        # the fetch step each run before any gate, and when one fails nothing
+        # after it can publish a verdict. So each writes its own on the way
+        # out: verdict=could-not-run, and one line on the job summary naming
+        # the step and the reason. The same text in all three but for the step
+        # name (tests/action-could-not-run.test.ts holds that), because
+        # composite steps share no shell functions.
+        #
+        # ON EVERY EXIT THAT IS NOT THE LAST LINE OF THE SCRIPT, which sets
+        # conductor_finished. Never decided from $?: bash 3.2 can enter an EXIT
+        # trap with status 0 after an unbound variable. For the same reason an
+        # unfinished step always leaves here non-zero, and otherwise with the
+        # status it had. An arithmetic expansion error at the top level does
+        # not end a bash script, so a script here must not rely on one to
+        # stop; none of these three has top-level arithmetic.
+        #
+        # THE REASON IS ALWAYS FIXED WORDS and, at most, input names from the
+        # closed set of four, set just before the command it describes. Never
+        # an input's value, a branch name or a tool's output: those are in the
+        # job log. The one exception is the failed signature audit, whose line
+        # carries npm's flattened reason as it always has.
+        #
+        # BUILTINS ONLY, so nothing here is looked up on PATH. A runner file
+        # that is unset or cannot be written costs its own line and nothing
+        # else: bash says so on stderr and the step still fails.
+        conductor_finished=0
+        conductor_stop_step='the "Validate the pinned versions" step failed: '
+        conductor_stop_reason='it stopped before it finished, and the job log has the reason'
+        conductor_on_exit() {
+          conductor_exit=$?
+          trap - EXIT
+          if [ "$conductor_finished" -eq 1 ]; then
+            exit "$conductor_exit"
+          fi
+          set +eu
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf 'verdict=could-not-run\n' >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'conductor verdict: could-not-run (%s%s)\n\n' "$conductor_stop_step" "$conductor_stop_reason" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$conductor_exit" -eq 0 ]; then
+            conductor_exit=1
+          fi
+          exit "$conductor_exit"
+        }
+        trap conductor_on_exit EXIT
+        # The names of the inputs refused below, for the reason.
+        conductor_refused=''
 
         # EXACT VERSIONS ONLY. Not a range, not a dist-tag, not "latest": the
         # version that judges a pull request has to be a decision written in
@@ -276,10 +330,12 @@ runs:
           value="${pair#*:}"
           if [[ ! "$value" =~ $SEMVER ]]; then
             echo "conductor: the ${name} input must be an exact version like 1.2.3, and was \"${value}\"." >&2
+            conductor_refused="${conductor_refused:+$conductor_refused, }$name"
             status=1
           fi
         done
         if [ "$status" -ne 0 ]; then
+          conductor_stop_reason="an input is not an exact version ($conductor_refused)"
           echo "A range, a dist-tag such as latest, a version with a leading zero such as 01.2.3, or anything else is refused. The versions that judge a pull request are pinned in the workflow file, so that the choice of program is a decision written down there and not one the registry makes on the morning of the run." >&2
           exit 1
         fi
@@ -406,6 +462,7 @@ runs:
           printf 'conductor: refused the %s input on this pull request: it asks for %s, which is older than %s.%s.%s, the version this action tag ships, and a pull request may not pin a gate backward. Fix: remove the input, or raise it to %s.%s.%s or later.\n' \
             "$1" "$2" "$3" "$4" "$5" "$3" "$4" "$5" >&2
           printf 'conductor: the line to write: %s: %s.%s.%s\n' "$1" "$3" "$4" "$5" >&2
+          conductor_refused="${conductor_refused:+$conductor_refused, }$1"
           pin_status=1
         }
 
@@ -436,6 +493,7 @@ runs:
           check_pin vault-guard-version "$VAULT_GUARD_VERSION" "$TAG_VAULT_GUARD_MAJOR" "$TAG_VAULT_GUARD_MINOR" "$TAG_VAULT_GUARD_PATCH"
           check_pin intent-guard-version "$INTENT_GUARD_VERSION" "$TAG_INTENT_GUARD_MAJOR" "$TAG_INTENT_GUARD_MINOR" "$TAG_INTENT_GUARD_PATCH"
           if [ "$pin_status" -ne 0 ]; then
+            conductor_stop_reason="on a pull request an input may not name a version older than the one this action tag ships ($conductor_refused)"
             echo "On a same-repo pull_request event GitHub runs the workflow file from the pull request head, so on that event this file belongs to the pull request. An older gate here would let a change choose the rules it is judged by." >&2
             echo "REMOVE the input and this cannot happen: the default is the version this action tag ships. Pinning FORWARD is still accepted on a pull request, on the assumption that a newer gate is at least as strict; the rule does not bound how far forward you pin." >&2
             exit 1
@@ -496,10 +554,13 @@ runs:
         # for .github/workflows, exactly as the backward-pin rule above
         # already says, and nothing in this step can substitute for it.
         if [ -n "${GITHUB_BASE_REF:-}" ] && [ -n "${TRUST_BASE:-}" ]; then
+          conductor_stop_reason='the trust-base input may not be set on a pull request'
           echo "conductor: the trust-base input may not be set on a pull_request or pull_request_target event. It was set to \"${TRUST_BASE}\"." >&2
           echo "On pull_request the workflow file is the pull request's own; on pull_request_target it is the base branch's own. Either way pull-request mode already derives the trust base itself. REMOVE the input: the action fetches the base branch and derives its commit itself." >&2
           exit 1
         fi
+        # The last line, always: nothing above it may say the step finished.
+        conductor_finished=1
 
     # UNCONDITIONAL, on push and on pull_request alike, so there is one code
     # path. A conditional install would mean the action behaves one way on the
@@ -533,6 +594,34 @@ runs:
         AUDIT_RETRY_DELAY_SECONDS: '5'
       run: |
         set -eu
+        # A step that stops the run says so: see the validate step, which has
+        # the reasons for this block. Builtins only, so it is safe before the
+        # PATH below is rebuilt. An arithmetic expansion error at the top level
+        # does not end a bash script, so a script here must not rely on one to
+        # stop; none of these three has top-level arithmetic.
+        conductor_finished=0
+        conductor_stop_step='the "Install the gates outside the workspace" step failed: '
+        conductor_stop_reason='it stopped before it finished, and the job log has the reason'
+        conductor_on_exit() {
+          conductor_exit=$?
+          trap - EXIT
+          if [ "$conductor_finished" -eq 1 ]; then
+            exit "$conductor_exit"
+          fi
+          set +eu
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf 'verdict=could-not-run\n' >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'conductor verdict: could-not-run (%s%s)\n\n' "$conductor_stop_step" "$conductor_stop_reason" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$conductor_exit" -eq 0 ]; then
+            conductor_exit=1
+          fi
+          exit "$conductor_exit"
+        }
+        trap conductor_on_exit EXIT
+
         # THE GATE PREFIX OFF THIS STEP'S OWN PATH, before any command runs.
         # A second use of this action in one job (a monorepo running it per
         # package) installs into the same prefix, and the first use's
@@ -553,6 +642,7 @@ runs:
         done
         PATH="$conductor_clean_path"
         hash -r
+        conductor_stop_reason='the install directory could not be made'
         mkdir -p "$npm_config_prefix"
 
         # THE VERIFICATION BELOW NEEDS A RECENT npm, AND SAYS SOMETHING
@@ -615,6 +705,7 @@ runs:
         # output with no version in it at all yields the empty string and is
         # refused below. `|| true` because grep exits 1 on no match and this
         # runs under `set -e`.
+        conductor_stop_reason='the version of npm could not be read'
         NPM_VERSION="$(npm --version 2>/dev/null | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
         if [ -z "$NPM_VERSION" ]; then
           printf '::error::conductor: could not read an npm version to check. Refusing rather than assuming the client can verify signatures.\n'
@@ -645,6 +736,7 @@ runs:
         fi
 
         if [ "$NPM_OK" -ne 1 ]; then
+          conductor_stop_reason='npm is older than 10.5.2, the first version that can verify the gate packages'
           printf '::error::conductor: npm %s cannot verify package signatures. This action needs npm 10.5.2 or newer; below that, npm reports valid packages as tampered with because its own bundled keys are stale.\n' "$NPM_VERSION"
           printf '::error::Pin a Node release that carries a newer npm and meets the engines field of conductor (node >=22): 22.1.0 or later. A bare major is not enough, because Node 22.0.0 ships npm 10.5.1. Or pin vaultcompasshq/conductor@v0.4.0, which does not verify.\n'
           exit 1
@@ -668,6 +760,7 @@ runs:
         # third-party binary and this action has no input for either. A
         # policy that enables one of them on a runner without it gets
         # could-not-run, with the install step named in the report.
+        conductor_stop_reason='npm install of the gate packages failed, and the npm output is in the job log'
         npm install -g --ignore-scripts \
           "@vaultcompass/conductor@$CONDUCTOR_VERSION" \
           "@vaultcompass/dep-guard@$DEP_GUARD_VERSION" \
@@ -688,6 +781,7 @@ runs:
         # ones are the four gates. The single-package version of this step
         # shipped in vault-guard without the manifest and recorded the short
         # count as evidence that it worked.
+        conductor_stop_reason='the manifest the signature audit reads could not be written'
         printf '{"name":"conductor-action-verify","private":true,"dependencies":{"@vaultcompass/conductor":"%s","@vaultcompass/dep-guard":"%s","@vaultcompass/vault-guard":"%s","@vaultcompass/intent-guard":"%s"}}\n' \
           "$CONDUCTOR_VERSION" "$DEP_GUARD_VERSION" "$VAULT_GUARD_VERSION" "$INTENT_GUARD_VERSION" \
           > "$npm_config_prefix/lib/package.json"
@@ -739,6 +833,7 @@ runs:
         # retry would only lengthen a real outage and give a bad tree more
         # chances to look clean. `verification-ok` is still written only after an audit has
         # actually passed. See issue #81.
+        conductor_stop_reason='the signature audit of the gate packages did not complete'
         audit_status=0
         audit_out="$( ( cd "$npm_config_prefix/lib" && npm audit signatures ) 2>&1 )" || audit_status=$?
         # CARRIAGE RETURNS STRIPPED from the raw print, both attempts (issue
@@ -770,15 +865,17 @@ runs:
           # choose, but the flattening is presented here as the control and
           # should actually be one.
           audit_reason="attempted twice, $AUDIT_RETRY_DELAY_SECONDS seconds apart. $(printf '%s' "$audit_out" | tr '\n\r\t' '   ' | sed 's/  */ /g')"
-          printf 'verification-failed=true\n' >> "$GITHUB_OUTPUT"
-          printf 'verification-reason=%s\n' "$audit_reason" >> "$GITHUB_OUTPUT"
-          # The verdict for a run whose gates never ran: could-not-run, with
-          # the reason on the job summary. The gates step does not run after
-          # this step fails, so this is the only place either can be said.
-          # The reason is the flattened one above.
-          printf 'verdict=could-not-run\n' >> "$GITHUB_OUTPUT"
-          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            printf 'conductor verdict: could-not-run (%s)\n\n' "$audit_reason" >> "$GITHUB_STEP_SUMMARY"
+          # The verdict and the summary line are written once, on the way out,
+          # by conductor_on_exit. This line carries the flattened reason above
+          # and no step name, the same bytes it had before the other failures
+          # had a line at all.
+          conductor_stop_step=''
+          conductor_stop_reason="$audit_reason"
+          # Neither write may end the step before the ::error:: below, which
+          # is where the reason is said when the outputs cannot be written.
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf 'verification-failed=true\n' >> "$GITHUB_OUTPUT" || :
+            printf 'verification-reason=%s\n' "$audit_reason" >> "$GITHUB_OUTPUT" || :
           fi
           # WORDED AS WHAT FAILED, THEN WHAT TO DO. What failed: the npm
           # signature audit (`npm audit signatures`) over the installed tree,
@@ -816,6 +913,7 @@ runs:
         # install puts its shims in <prefix>/bin. On Windows npm puts them in
         # the prefix directory itself, so this line would put an empty
         # directory on PATH and every gate would then be reported missing.
+        conductor_stop_reason='the verified install could not be recorded for the later steps'
         printf '%s\n' "$npm_config_prefix/bin" >> "$GITHUB_PATH"
         # ACCEPT ONLY IF PROVABLY OK, not refuse if bad. The npm floor above
         # says why, and says it was learned the hard way: a refuse-if-bad
@@ -828,6 +926,8 @@ runs:
         # Keyed on a "did it fail" flag instead, all of those would leave the
         # comment step running an umbrella that was never verified at all.
         printf 'verification-ok=true\n' >> "$GITHUB_OUTPUT"
+        # The last line, always: nothing above it may say the step finished.
+        conductor_finished=1
 
     # FETCH THE TRUST BASE, IN ITS OWN STEP. It is one of exactly TWO steps
     # whose env carries a token (the other is "Post the report", which holds
@@ -888,6 +988,34 @@ runs:
         CONDUCTOR_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         set -euo pipefail
+        # A step that stops the run says so: see the validate step, which has
+        # the reasons for this block. Builtins only, so it starts no process
+        # that could inherit the token. An arithmetic expansion error at the top
+        # level does not end a bash script, so a script here must not rely on
+        # one to stop; none of these three has top-level arithmetic.
+        conductor_finished=0
+        conductor_stop_step='the "Fetch the trust base" step failed: '
+        conductor_stop_reason='it stopped before it finished, and the job log has the reason'
+        conductor_on_exit() {
+          conductor_exit=$?
+          trap - EXIT
+          if [ "$conductor_finished" -eq 1 ]; then
+            exit "$conductor_exit"
+          fi
+          set +eu
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf 'verdict=could-not-run\n' >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'conductor verdict: could-not-run (%s%s)\n\n' "$conductor_stop_step" "$conductor_stop_reason" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$conductor_exit" -eq 0 ]; then
+            conductor_exit=1
+          fi
+          exit "$conductor_exit"
+        }
+        trap conductor_on_exit EXIT
+
         # EVERY READ BELOW SEES THE COMMITS' OWN OBJECTS, the same as every git
         # call the CLI makes (src/git.ts). The repoint decision reads trees and parents, and a
         # replace ref or a graft would answer those for another commit. A shallow boundary is not a graft file.
@@ -905,7 +1033,10 @@ runs:
         git() {
           command git -c core.useReplaceRefs=false -c core.commitGraph=false "$@"
         }
+        # $1 is the message for the log. $2 is the reason on the job summary:
+        # fixed words, since $1 can hold a branch name or a ref's value.
         fail() {
+          conductor_stop_reason="$2"
           printf '::error::conductor: %s\n' "$1"
           exit 1
         }
@@ -930,7 +1061,8 @@ runs:
           git update-ref --no-deref -d refs/conductor/trust-base >/dev/null 2>&1 || true
           if git symbolic-ref -q refs/conductor/trust-base >/dev/null 2>&1 \
             || git show-ref --verify --quiet refs/conductor/trust-base; then
-            fail "a refs/conductor/trust-base already exists in this checkout and could not be removed (a lock file or a permissions problem), so it cannot be trusted. Nothing was checked."
+            fail "a refs/conductor/trust-base already exists in this checkout and could not be removed (a lock file or a permissions problem), so it cannot be trusted. Nothing was checked." \
+              'an earlier refs/conductor/trust-base in the checkout could not be removed'
           fi
         fi
 
@@ -962,7 +1094,8 @@ runs:
         ) || fetch_ok=0
         if [ "$fetch_ok" -ne 1 ]; then
           git update-ref --no-deref -d refs/conductor/trust-base >/dev/null 2>&1 || true
-          fail "the base branch ${GITHUB_BASE_REF} could not be fetched into refs/conductor/trust-base, so there is no trust base, no gate was run and nothing was checked. Fix: give this job permissions: contents: read so github.token can read this repository. A network failure or a base branch that no longer exists gives the same result, so if the permission is already there, check the base branch and re-run."
+          fail "the base branch ${GITHUB_BASE_REF} could not be fetched into refs/conductor/trust-base, so there is no trust base, no gate was run and nothing was checked. Fix: give this job permissions: contents: read so github.token can read this repository. A network failure or a base branch that no longer exists gives the same result, so if the permission is already there, check the base branch and re-run." \
+            'the base branch could not be fetched, and the job needs permissions: contents: read to fetch it'
         fi
 
         # The fetched commit, as a full object id, read from the ref the
@@ -974,7 +1107,8 @@ runs:
         sha_shape='^[0-9a-f]{40}([0-9a-f]{24})?$'
         if ! [[ "$ref_sha" =~ $sha_shape ]] || [ "$ref_sha" != "$fetch_head_sha" ]; then
           git update-ref --no-deref -d refs/conductor/trust-base >/dev/null 2>&1 || true
-          fail "refs/conductor/trust-base does not name the commit that was just fetched (ref: '${ref_sha}', fetched: '${fetch_head_sha}'), so something else wrote it. Nothing was checked."
+          fail "refs/conductor/trust-base does not name the commit that was just fetched (ref: '${ref_sha}', fetched: '${fetch_head_sha}'), so something else wrote it. Nothing was checked." \
+            'refs/conductor/trust-base does not name the commit that was fetched'
         fi
 
         # THE BASE BRANCH MOVED TO THIS MERGE REF'S OWN TREE (issue 159). The
@@ -1045,16 +1179,19 @@ runs:
           first_parent="${parent_ids[1]}"
         }
 
+        conductor_stop_reason='the trust base commit could not be recorded for the later steps'
         published_sha="$ref_sha"
         if first_parent_can_judge; then
           if ! git update-ref --no-deref refs/conductor/trust-base "$first_parent" >/dev/null 2>&1; then
             git update-ref --no-deref -d refs/conductor/trust-base >/dev/null 2>&1 || true
-            fail "refs/conductor/trust-base could not be moved to ${first_parent}, the commit this run's merge ref was built from (a lock file or a permissions problem), so there is no trust base. Nothing was checked."
+            fail "refs/conductor/trust-base could not be moved to ${first_parent}, the commit this run's merge ref was built from (a lock file or a permissions problem), so there is no trust base. Nothing was checked." \
+              'refs/conductor/trust-base could not be moved to the commit the merge ref was built from'
           fi
           repointed_sha="$(git show-ref --verify --hash refs/conductor/trust-base 2>/dev/null || true)"
           if [ "$repointed_sha" != "$first_parent" ]; then
             git update-ref --no-deref -d refs/conductor/trust-base >/dev/null 2>&1 || true
-            fail "refs/conductor/trust-base does not name ${first_parent} after it was moved there (ref: '${repointed_sha}'), so something else wrote it. Nothing was checked."
+            fail "refs/conductor/trust-base does not name ${first_parent} after it was moved there (ref: '${repointed_sha}'), so something else wrote it. Nothing was checked." \
+              'refs/conductor/trust-base does not name the commit it was moved to'
           fi
           published_sha="$first_parent"
           # For the report only: the CLI prints it and decides nothing from it.
@@ -1062,6 +1199,8 @@ runs:
           printf '::notice::conductor: the base branch moved past the merge ref this run is on, to %s, which has the same tree. This run is judged against %s, the commit the merge ref was built from.\n' "$ref_sha" "$first_parent"
         fi
         printf 'sha=%s\n' "$published_sha" >> "$GITHUB_OUTPUT"
+        # The last line, always: nothing above it may say the step finished.
+        conductor_finished=1
 
     - name: Run the gates
       id: gates
@@ -2164,6 +2303,8 @@ runs:
         TRUST_BASE_SHA: ${{ steps.fetch-base.outputs.sha }}
         VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
         INSTALL_OUTCOME: ${{ steps.install.outcome }}
+        # A failed fetch stops the run before the gates step.
+        FETCH_OUTCOME: ${{ steps.fetch-base.outcome }}
         # From the gates step: the text report its own run wrote (empty when
         # the step never got that far), and report-fallback when the installed
         # conductor is too old to write one. See the note in the script.
@@ -2268,15 +2409,16 @@ runs:
         # a compromise; the common cause is a transient outage and the comment
         # has to say so, or it escalates a hiccup into an incident.
         #
-        # FOUR BRANCHES, in this order:
+        # FIVE BRANCHES, in this order:
         #   1. not verified: the note above, and conductor is never run.
-        #   2. verified and the gates step wrote a non-empty text report: post
+        #   2. verified, and the fetch step failed: the gates step never ran.
+        #      Say that conductor could not run, and run nothing.
+        #   3. verified and the gates step wrote a non-empty text report: post
         #      that file, byte for byte, and run nothing.
-        #   3. verified, and the gates step flagged an old conductor: the
+        #   4. verified, and the gates step flagged an old conductor: the
         #      fallback render run.
-        #   4. verified, but there is no report: the run did not get as far as
-        #      writing one (the fetch step failed and the gates never ran, or
-        #      conductor died before it wrote one). Say that, rather than post
+        #   5. verified, but there is no report: the run did not get as far as
+        #      writing one (conductor died first). Say that, rather than post
         #      an empty comment or a stale one; the gates step removes any
         #      previous file before it runs.
         #
@@ -2302,6 +2444,11 @@ runs:
               printf '%s\n' 'The job log has the failing step.'
             fi
           } > "$REPORT_FILE"
+        elif [ "${FETCH_OUTCOME:-}" = "failure" ]; then
+          {
+            printf '%s\n\n' 'Conductor could not run. The base branch the rules are read from could not be prepared, so no gate ran and nothing was checked on this pull request. This is not a finding about this repository.'
+            printf '%s\n' 'The output of the "Fetch the trust base" step in the job log says why. A job without permissions: contents: read is one cause.'
+          } > "$REPORT_FILE"
         elif [ -n "${TEXT_REPORT:-}" ] && [ -s "$TEXT_REPORT" ]; then
           # The mktemp file above is unused on this branch: delete it.
           rm -f "$REPORT_FILE"
@@ -2323,7 +2470,7 @@ runs:
             "$CONDUCTOR_BIN" "${ARGS[@]}" || true
         else
           {
-            printf '%s\n\n' 'Conductor did not produce a report on this run, so there is nothing to show here. The run stopped before a report was written (for example the trust base could not be fetched, or an earlier step failed). This is not a finding about this repository.'
+            printf '%s\n\n' 'Conductor did not produce a report on this run, so there is nothing to show here. The run stopped before a report was written. This is not a finding about this repository.'
             printf '%s\n' 'The job log has the failing step.'
           } > "$REPORT_FILE"
         fi
