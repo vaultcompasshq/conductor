@@ -325,7 +325,13 @@ without it. `conductor init --json` carries it in `notes`.
   many more there are; every count, the verdict and SARIF include all of
   them. `--verbose` also lists the lockfiles behind an osv-scanner line
   that groups one advisory across several ("lodash@4.17.20 2 lockfiles
-  fix 4.17.21"). A gitleaks finding shows its short commit and the
+  fix 4.17.21"). osv-scanner lists one advisory under each database's id
+  (a GHSA id and a GO or RUSTSEC id that name each other as aliases), and
+  each id is a finding of its own, with its own rule id; when that happens
+  the gate's facts line carries `distinct-advisories N`, how many advisories
+  the findings are once such ids are counted together, per package, version
+  and lockfile. It is a count only: every finding and every other count is
+  left as it is. A gitleaks finding shows its short commit and the
   fingerprint `.gitleaksignore` takes. With or without `--verbose`, one
   field in a gate's section (a message, a path, a package name, a rule id, a
   line of its stderr) that is over 4,000 characters is cut there and ends
@@ -704,7 +710,11 @@ gate, `gate <role> (<product> <version>): ran, exit N, M blocking` or `did
 not run (<reason>)` or `skipped (<why>)` or `disabled (enabled: false)`,
 then `findings: T (B blocking)` and under it the first ten findings that
 block, by name, each starting `finding: BLOCKING `, then `and N more
-blocking` (when none blocks the count line stands alone). Each field of a
+blocking` (when none blocks the count line stands alone). When the list is
+cut the count line ends `, the first K:`, and K and N both count findings,
+so K and N add up to B: an osv-scanner line that says `2 lockfiles` is one
+line and two findings, so K can be above the number of lines (ten lines,
+`the first 11`). Each field of a
 `finding: BLOCKING` line (product, rule, place, message) is one line of
 printable ASCII, capped in length with a `...` marker: a backtick prints
 as a plain apostrophe (since 1.2.2, issue 262; before, as the six
@@ -745,7 +755,15 @@ pointing at the SARIF log (and, on a pull request event, the pull request
 comment) for the full report, since a workflow cannot add flags to the
 command the Action ran.
 They are words only: a gate that is not
-enforced, and a run that could not run, have none.
+enforced, and a run that could not run, have none. A run that could not run
+(exit 2, not a refused one) says what to do under its closing verdict
+sentence instead, outside the head block: first one line per enforced gate
+that could not run,
+`what to do: first, <role> (<product>) could not run, and its section above says why. Fix that and run the same command again: until it runs, nothing here is a clean result.`,
+then one per enforced gate that blocked beside it,
+`what to do: then, <role> (<product>) reported N blocking finding(s), and that stands whatever the gate that could not run says once it runs. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
+No line there says the rest of the run is clean. The "existing findings"
+section is still printed on exit 1 only.
 Last of all, after the pointer line and the next-step lines when there are
 any, come the `nothing-scanned:` lines when a gate ran clean and scanned
 nothing (above); a blocked run can carry both, when one gate blocked and

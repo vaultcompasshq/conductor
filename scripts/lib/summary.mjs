@@ -431,7 +431,10 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const SECTION_HEADER = new RegExp('^(' + ROLES.join('|') + ')  (dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner) [^ ].*$');
 const VERDICT_SENTENCE = /^verdict: exit ([0-2]), /;
 const PREVIEW_HEADER = 'Preview under the proposed rules (does not affect the verdict)';
-const FINDINGS_COUNT = /^(?:findings|would block once the policy is on the base): ([0-9]+) \(([0-9]+) blocking\)/;
+// The third group is K of ", the first K": how many blocking findings the
+// named lines stand for. A conductor before K counted findings printed the
+// number of lines there, which is what this reader counted itself.
+const FINDINGS_COUNT = /^(?:findings|would block once the policy is on the base): ([0-9]+) \(([0-9]+) blocking\)(?:, the first ([0-9]{1,3}):$)?/;
 const MORE = /^and ([0-9]+) more blocking$/;
 const TRUST_BASE_REFUSED = /^trust-base: (?:refused|not given on a pull-request job), no rules were read and no gate ran$/;
 const POINTER_PROPOSED = /; (?:0 proposed|([1-9][0-9]{0,6}) proposed, at report lines [0-9]+ to [0-9]+); verdict at report line [0-9]+$/;
@@ -744,6 +747,8 @@ const FACT_VALUES = {
   'entries-raw': INTEGER,
   'entries-distinct': INTEGER,
   lockfiles: LISTED,
+  // Only on a run where two findings are one advisory under two ids (src/normalize.ts).
+  'distinct-advisories': INTEGER,
   'sources-with-findings': INTEGER,
   // A plain check, not a pattern built from the words.
   [OSV_TOML_FACT]: {
@@ -757,7 +762,7 @@ export const FACT_ORDER = {
   'vault-guard': ['filesScanned', 'patternsActive', 'placeholderSkips'],
   'intent-guard': ['contractFound', 'contractFrozen', 'driftOverall', 'driftAction', 'budgetAction'],
   gitleaks: ['entries-raw', 'entries-distinct'],
-  'osv-scanner': ['lockfiles', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
+  'osv-scanner': ['lockfiles', 'distinct-advisories', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
 };
 
 /** A facts line's `[part, key, value]` parts for this gate, or null for a line of another shape. */
@@ -1771,7 +1776,10 @@ function summaryLines(reportText, context) {
     ''
   );
   if (more > 0) {
-    out.push('The report names the first ' + (named + omitted) + ' blocking findings; ' + more + ' more ' + (more === 1 ? 'is' : 'are') + ' in the full report.', '');
+    // The report's own K when it prints one (it counts findings, so K and
+    // the more count add up to the blocking count); else the lines read.
+    const first = countLine !== null && countLine[3] !== undefined ? Number(countLine[3]) : named + omitted;
+    out.push('The report names the first ' + first + ' blocking findings; ' + more + ' more ' + (more === 1 ? 'is' : 'are') + ' in the full report.', '');
   }
   if (omitted > 0) {
     out.push(

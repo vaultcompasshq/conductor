@@ -795,6 +795,20 @@ describe('the counts, each one checked', () => {
     expect(summary.lines).toContain('The report names the first 4 blocking findings; 1 more is in the full report.');
   });
 
+  // K counts findings, and a named line can stand for more than one (an
+  // osv-scanner advisory in two lockfiles), so K can be above the lines read.
+  it('says the first K with the K of the count line, not the number of lines it read, so K and the rest add up', () => {
+    const findings = [1, 2, 3, 4].map((n) => `finding: BLOCKING vault-guard vault-guard/r${n} f${n}.js:${n}: m`);
+    const text = report({
+      token: 'blocked (7)',
+      head: [SEC('ran, exit 1, 7 blocking'), 'findings: 7 (7 blocking), the first 5:', ...findings, 'and 2 more blocking', nextStep('secrets', 'vault-guard')],
+      gates: 1,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines).toContain('The report names the first 5 blocking findings; 2 more are in the full report.');
+  });
+
   it('a proposal whose gate lines do not reach its count: no summary', () => {
     const text = report({
       token: 'proposal (2)',

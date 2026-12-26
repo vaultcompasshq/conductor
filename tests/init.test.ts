@@ -2650,15 +2650,48 @@ describe('what the generated hook says about each exit code', () => {
     expect(output).toMatch(/\.guardrails\.yaml/);
   });
 
-  it('says nothing was checked on exit 2, rather than calling it a blocked commit', () => {
-    // Exit 2 means a gate could not run, so nothing was looked at. Calling
-    // that "commit blocked" reports findings that were never looked for,
-    // which is the exact confusion the exit-code split exists to prevent.
+  it('says the commit was not verified on exit 2, rather than calling it a blocked commit', () => {
+    // Exit 2 means a gate could not run, so the commit is not verified.
+    // Calling that "commit blocked" reports a decision no gate made, which
+    // is the exact confusion the exit-code split exists to prevent.
     const output = hookOutput(2);
 
     expect(output).toMatch(/conductor: a gate could not run/);
-    expect(output).toMatch(/NOTHING was checked/);
+    expect(output).toMatch(/this commit was NOT verified/);
     expect(output).not.toMatch(/blocked/);
+  });
+
+  // First-hour dry run, 2026-12-25: one gate could not run and another ran
+  // and passed, and the hook's last line said NOTHING was checked directly
+  // under that gate's "ok, exit 0" line.
+  it('never says nothing was checked on exit 2 under a gate that ran, and never calls what ran clean', () => {
+    const repo = gitRepo();
+    init(repo);
+    const bin = tempDir();
+    shim(
+      bin,
+      'conductor',
+      '#!/bin/sh\n' +
+        'echo "conductor: gate dependencies (dep-guard 0.23.1): could-not-run (gate-error), exit 2" >&2\n' +
+        'echo "conductor: gate secrets (vault-guard 1.15.5): ok, exit 0" >&2\n' +
+        'exit 2\n'
+    );
+    const run = spawnSync(path.join(repo, '.git', 'hooks', 'pre-commit'), [], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: childEnv(`${bin}${path.delimiter}${process.env.PATH ?? ''}`),
+    });
+    const lines = `${run.stderr ?? ''}`.trim().split('\n');
+    const last = lines[lines.length - 1] ?? '';
+
+    expect(run.status).toBe(2);
+    expect(lines[lines.length - 2]).toBe('conductor: gate secrets (vault-guard 1.15.5): ok, exit 0');
+    expect(last).toBe(
+      'conductor: a gate could not run, so this commit was NOT verified: what any other gate reported above stands, ' +
+        'but is not a clean result. If there is a report above, it names the gate that could not run and says why. ' +
+        'Fix that before committing.'
+    );
+    expect(last).not.toMatch(/nothing was checked/i);
   });
 
   it('does not promise a report above that a crash never printed', () => {
@@ -7615,6 +7648,103 @@ describe('re-init over the hook body 1.2.2 actually shipped', () => {
     ['a line appended', `${V122_RECORDED}echo edited\n`],
     ['a command after a recorded value', V122_RECORDED.replace("'/opt/probe/g/bin'", "'/opt/probe/g/bin'; touch pwned")],
   ])('still refuses a 1.2.2 hook somebody edited with %s, with no manifest', (_label, text) => {
+    expect(init(hookWith(text)).conflicts[0]?.reason).toBe('changed-since-init');
+  });
+});
+
+/**
+ * The hook body 1.2.3 through 1.4.0 shipped with nothing recorded, byte for
+ * byte: renderHook(null) as the v1.4.0 source has it (src/init.ts does not
+ * differ between the v1.2.3 and v1.4.0 tags), the last body before the exit
+ * 2 line stopped saying nothing was checked. Recognised the same way as
+ * 1.2.2's, with its five recorded lines emptied, so a hook an installed
+ * 1.4.0 wrote is updated in place and reverted exactly as before.
+ */
+describe('re-init over the hook body 1.4.0 actually shipped', () => {
+  const V140_HOOK = readFileSync(path.join(HOOK_FIXTURES, 'conductor-1.4.0-pre-commit.sh'), 'utf8');
+  const V140_RECORDED = V140_HOOK.replace("conductor_node=''", "conductor_node='/opt/probe/n/node'")
+    .replace("conductor_entry=''", "conductor_entry='/opt/probe/g/lib/cli.js'")
+    .replace("conductor_bin=''", "conductor_bin='/opt/probe/repo/node_modules/.bin'")
+    .replace("conductor_command_dir=''", "conductor_command_dir='/opt/probe/g/bin'")
+    .replace("conductor_private_gid=''", "conductor_private_gid='1000'");
+  const digest = (content: string): string => createHash('sha256').update(content).digest('hex');
+
+  function hookWith(text: string): string {
+    const repo = gitRepo();
+    mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+    writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), text, { mode: 0o755 });
+    return repo;
+  }
+
+  it('is the previous body, not the current one, and carries the marker and the old exit 2 line', () => {
+    expect(V140_HOOK).not.toBe(renderHook(null));
+    expect(V140_RECORDED).not.toBe(V140_HOOK);
+    expect(V140_HOOK).toMatch(new RegExp(MANAGED_HOOK_MARKER));
+    expect(V140_HOOK).toContain('so NOTHING was checked and this commit was not verified by any gate');
+    expect(renderHook(null)).not.toContain('so NOTHING was checked and this commit');
+    expect(digest(V140_HOOK)).toBe('6723cb0d9ec5fdcf9ddd8474359bc4af27057fed36b75a8b7cd9e9ac6ec8352c');
+  });
+
+  it.each([
+    ['nothing recorded', V140_HOOK],
+    ['a recorded runtime, command directory and private gid', V140_RECORDED],
+  ])('updates a 1.4.0 hook with %s and no manifest in place, rather than refusing it as edited', (_label, text) => {
+    const repo = hookWith(text);
+
+    const result = init(repo);
+
+    expect(result.ok).toBe(true);
+    expect(result.conflicts).toEqual([]);
+    expect(result.actions.find((action) => action.path.endsWith('pre-commit'))?.detail).toMatch(/older conductor/);
+    expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toBe(renderHook(null));
+  });
+
+  /** A repository as 1.4.0 left it: its hook on disk, its digest in the manifest. */
+  function repoFrom140(): string {
+    const repo = gitRepo();
+    init(repo);
+    writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), V140_RECORDED);
+    const manifest = JSON.parse(readFileSync(path.join(repo, MANIFEST_RELATIVE_PATH), 'utf8')) as {
+      files: { kind: string; sha256: string }[];
+    };
+    for (const file of manifest.files) {
+      if (file.kind === 'hook') {
+        file.sha256 = digest(V140_RECORDED);
+      }
+    }
+    writeFileSync(path.join(repo, MANIFEST_RELATIVE_PATH), `${JSON.stringify(manifest, null, 2)}\n`);
+    return repo;
+  }
+
+  it('updates a 1.4.0 hook the manifest records, and a revert then removes the new one', () => {
+    const repo = repoFrom140();
+
+    const result = init(repo);
+
+    expect(result.ok).toBe(true);
+    expect(result.conflicts).toEqual([]);
+    expect(result.actions.find((action) => action.path.endsWith('pre-commit'))?.detail).toMatch(/older conductor/);
+    expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toBe(renderHook(null));
+
+    const reverted = revertInit({ cwd: repo, pathValue: '' });
+
+    expect(reverted.ok).toBe(true);
+    expect(existsSync(path.join(repo, '.git', 'hooks', 'pre-commit'))).toBe(false);
+  });
+
+  it('reverts a 1.4.0 hook the manifest records without re-running init first', () => {
+    const repo = repoFrom140();
+
+    const reverted = revertInit({ cwd: repo, pathValue: '' });
+
+    expect(reverted.ok).toBe(true);
+    expect(existsSync(path.join(repo, '.git', 'hooks', 'pre-commit'))).toBe(false);
+  });
+
+  it.each([
+    ['a line appended', `${V140_RECORDED}echo edited\n`],
+    ['a command after a recorded value', V140_RECORDED.replace("'/opt/probe/g/bin'", "'/opt/probe/g/bin'; touch pwned")],
+  ])('still refuses a 1.4.0 hook somebody edited with %s, with no manifest', (_label, text) => {
     expect(init(hookWith(text)).conflicts[0]?.reason).toBe('changed-since-init');
   });
 });

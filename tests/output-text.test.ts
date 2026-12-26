@@ -573,9 +573,16 @@ describe('a gate that could not run', () => {
   });
 
   it('makes the verdict say a gate could not run, not that the code is clean', () => {
-    const last = text.trimEnd().split('\n').pop() as string;
-    expect(last).toMatch(/could not run/);
-    expect(last).toMatch(/exit 2/);
+    // The verdict sentence, then what to do about the gate that could not
+    // run: the last line of an exit 2 report is that, not the verdict.
+    const lines = text.trimEnd().split('\n');
+    const verdictLine = lines.find((line) => line.startsWith('verdict: ')) as string;
+    expect(verdictLine).toMatch(/could not run/);
+    expect(verdictLine).toMatch(/exit 2/);
+    expect(lines.slice(lines.indexOf(verdictLine) + 1)).toEqual([
+      'what to do: first, intent (intent-guard) could not run, and its section above says why. Fix that and run ' +
+        'the same command again: until it runs, nothing here is a clean result.',
+    ]);
   });
 });
 
@@ -999,7 +1006,11 @@ describe('the verdict when enforced and unenforced gates are mixed', () => {
     // failed, and listing it among the reasons sends somebody to install a
     // gate that would not have changed the answer.
     const text = renderText(result([brokenGate('secrets', true), brokenGate('intent', false)], 2));
-    const last = text.trimEnd().split('\n').pop() as string;
+    const last = text.split('\n').find((line) => line.startsWith('verdict: ')) as string;
+    // What to do, under the verdict, names only the enforced gate too.
+    expect(text.split('\n').filter((line) => line.startsWith('what to do: '))).toEqual([
+      expect.stringMatching(/^what to do: first, secrets \(vault-guard\) could not run/),
+    ]);
 
     expect(last).toMatch(/exit 2/);
     // The parenthesised list is the reason. Exactly one gate is in it.
@@ -1009,7 +1020,7 @@ describe('the verdict when enforced and unenforced gates are mixed', () => {
 
   it('still mentions the unenforced gate, as something that is not the reason', () => {
     const text = renderText(result([brokenGate('secrets', true), brokenGate('intent', false)], 2));
-    const last = text.trimEnd().split('\n').pop() as string;
+    const last = text.split('\n').find((line) => line.startsWith('verdict: ')) as string;
 
     expect(last).toMatch(/intent could not run/);
     expect(last).toMatch(/that is not why/);
