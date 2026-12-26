@@ -8773,6 +8773,14 @@ first git call (action.yml#runs.steps.fetch-base). A run from the root of a
 checkout, a linked worktree or a submodule meets a `.git` first and is not
 affected.
 
+**The pull request is what is checked out.** On a pull request the same step
+then requires the event's head commit to be HEAD, a parent HEAD records, or an
+ancestor of HEAD, and fails before it fetches anything otherwise. The value from
+the event can only stop the step, never choose a commit. Pinned by
+tests/action.test.ts ("publishes nothing when the checkout does not contain the
+pull request", "takes a checkout of the head, of a commit on top of it, and a
+shallow one of the merge").
+
 **The second layer.** Every git call conductor makes, and the environment of
 every gate it starts, carries `safe.bareRepository=explicit`
 (src/git.ts#PINNED_GIT_CONFIG, src/git.ts#gateChildEnv). git reads it from

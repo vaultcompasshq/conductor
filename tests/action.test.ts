@@ -342,7 +342,7 @@ describe('action.yml enters pull-request mode', () => {
     //
     // The one permitted reader is the fetch step, issue 159: it takes each of
     // the two under one name. The second half of this test proves only that the
-    // env values appear nowhere but in those two comparison lines, not that the
+    // env values appear nowhere but in those comparison lines, not that the
     // step writes or publishes the right commit: a first_parent assigned from
     // $head or from the second parent passes here. The issue 159 behavior tests
     // below, which assert the published id and the private ref, cover that.
@@ -361,6 +361,12 @@ describe('action.yml enters pull-request mode', () => {
 
     const uses = script.split('\n').filter((line) => COMPARED_ONLY.some((name) => line.includes(name)));
     expect(uses.map((line) => line.trim())).toEqual([
+      // The checkout has to contain the pull request: these can only stop the step.
+      'if [ -n "${CONDUCTOR_PR_HEAD_SHA:-}" ]; then',
+      'if [ "$head_id" = "$CONDUCTOR_PR_HEAD_SHA" ]; then has_head=1; fi',
+      'if [ "$line" = "parent $CONDUCTOR_PR_HEAD_SHA" ]; then has_head=1; fi',
+      'if [ "$has_head" -ne 1 ] && ! git merge-base --is-ancestor "$CONDUCTOR_PR_HEAD_SHA" "$head_id" >/dev/null 2>&1; then',
+      expect.stringMatching(/^fail "the checked-out commit does not contain this pull request /),
       '[ "$head" = "${CONDUCTOR_RUN_SHA:-}" ] || return 1',
       '[ "${parent_ids[2]}" = "${CONDUCTOR_PR_HEAD_SHA:-}" ] || return 1',
     ]);
@@ -1209,7 +1215,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
 
     it('keeps the tip when HEAD has one parent', () => {
       const moved = makeMovedBase({ landing: 'squash' });
-      const one = commitWithTipTree(moved, [moved.b0]);
+      const one = commitWithTipTree(moved, [moved.h]);
       const workdir = checkoutAt(moved, one);
       expectKeptTip(runFetchScript(workdir, pullRequestEnv(moved, one)), workdir, moved);
     });
@@ -1232,7 +1238,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     it('keeps the tip when the second parent is not the pull request head', () => {
       const moved = makeMovedBase();
       const workdir = checkoutAt(moved, moved.m0);
-      const run = runFetchScript(workdir, { ...pullRequestEnv(moved), CONDUCTOR_PR_HEAD_SHA: moved.side });
+      const run = runFetchScript(workdir, { ...pullRequestEnv(moved), CONDUCTOR_PR_HEAD_SHA: moved.b0 });
       expectKeptTip(run, workdir, moved);
     });
 
@@ -1388,6 +1394,38 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
         expect(run.output).toContain('holds HEAD and refs (or commondir)');
         expect(run.pinLog).toEqual([]);
         expect(run.sha).toBeNull();
+      });
+
+      it('publishes nothing when the checkout does not contain the pull request', () => {
+        // The default checkout on pull_request_target, with main moved since.
+        const moved = makeMovedBase({ landing: 'squash' });
+        for (const sha of [moved.b0, moved.side, moved.tip]) {
+          const workdir = checkoutAt({ ...moved, m0: moved.m0 }, moved.b0);
+          if (sha !== moved.b0) {
+            git(['fetch', '--quiet', moved.seed, sha === moved.tip ? 'main' : moved.side], workdir);
+            git(['checkout', '--quiet', '--detach', sha], workdir);
+          }
+          const run = runFetchScript(workdir, pullRequestEnv(moved));
+          expect(run.status).toBe(1);
+          expect(run.output).toContain('does not contain this pull request');
+          expect(run.sha).toBeNull();
+          expect(run.fetchLog).toEqual([]);
+          expect(run.tokenSeenBy).toEqual([]);
+        }
+      });
+
+      it('takes a checkout of the head, of a commit on top of it, and a shallow one of the merge', () => {
+        const moved = makeMovedBase({ landing: 'squash' });
+        for (const [sha, depth] of [[moved.h, undefined], [moved.m0, undefined], [moved.m0, 1]] as const) {
+          const run = runFetchScript(checkoutAt(moved, sha, depth), pullRequestEnv(moved));
+          expect(run.output).not.toContain('does not contain this pull request');
+          expect(run.sha).not.toBeNull();
+        }
+        const onTop = checkoutAt(moved, moved.h);
+        write(onTop, 'more.txt', 'more\n');
+        git(['add', '-A'], onTop);
+        git(['commit', '--quiet', '-m', 'on top'], onTop);
+        expect(runFetchScript(onTop, pullRequestEnv(moved)).sha).toBe(moved.tip);
       });
 
       it('gives every git call in the step the pins on its command line', () => {

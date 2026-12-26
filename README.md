@@ -831,6 +831,17 @@ names the value that was given and the fix, which is to remove the input: the
 action already derives the private `refs/conductor/trust-base` itself on that
 event.
 
+**The pull request has to be what is checked out.** The fetch step fails, before
+any gate runs, when the checked-out commit does not contain the pull request's
+head commit. The default checkout on `pull_request_target` is the base branch,
+and a run over that says nothing about the change. On `pull_request` the default
+checkout is the right one.
+
+**Retargeting a pull request does not run the check again.** GitHub starts a
+`pull_request` workflow on a change of base branch only when its `types` list
+`edited`. Add it if your branches have different rules:
+`types: [opened, synchronize, reopened, edited]`.
+
 There is deliberately **no input that turns pull-request mode off**.
 Base-ref judging is the floor rather than a knob, and on a `pull_request`
 event the workflow file itself runs from the pull request's own ref, so an

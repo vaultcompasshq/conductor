@@ -910,6 +910,14 @@ runs:
           exit 1
         }
 
+        # THE TOKEN IS MOVED OUT OF THE ENVIRONMENT FIRST. The step-level env
+        # entry is exported to every process in this step, so every git call
+        # below (and any hook one triggers) would inherit it. It is copied into
+        # a plain, NON-EXPORTED shell variable and unset, and the variable is
+        # read only inside the fetch subshell, where it becomes the extraheader.
+        fetch_token="$TRUST_BASE_TOKEN"
+        unset TRUST_BASE_TOKEN
+
         # THE REPOSITORY IS THE ONE A .git ENTRY NAMES. git also accepts a
         # directory of ordinary files with the right names, configuration
         # included, and those can be committed. The third pin above stops that
@@ -927,13 +935,27 @@ runs:
           LOOK="$(dirname "$LOOK")"
         done
 
-        # THE TOKEN IS MOVED OUT OF THE ENVIRONMENT FIRST. The step-level env
-        # entry is exported to every process in this step, so every git call
-        # below (and any hook one triggers) would inherit it. It is copied into
-        # a plain, NON-EXPORTED shell variable and unset, and the variable is
-        # read only inside the fetch subshell, where it becomes the extraheader.
-        fetch_token="$TRUST_BASE_TOKEN"
-        unset TRUST_BASE_TOKEN
+        # THE PULL REQUEST HAS TO BE WHAT IS CHECKED OUT. On
+        # pull_request_target the default checkout is the base branch, and
+        # `ref: main` gives the same on pull_request: when that branch has
+        # moved since, its trees differ and the CLI's own refusal of a base that
+        # equals HEAD does not see it, so every gate would judge a tree without
+        # the change and pass. The head is HEAD, a parent HEAD records (read
+        # from the commit itself, so a shallow clone answers too), or an
+        # ancestor of it.
+        if [ -n "${CONDUCTOR_PR_HEAD_SHA:-}" ]; then
+          head_id="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+          head_text="$(git cat-file commit "$head_id" 2>/dev/null || true)"
+          has_head=0
+          if [ "$head_id" = "$CONDUCTOR_PR_HEAD_SHA" ]; then has_head=1; fi
+          while IFS= read -r line; do
+            if [ -z "$line" ]; then break; fi
+            if [ "$line" = "parent $CONDUCTOR_PR_HEAD_SHA" ]; then has_head=1; fi
+          done <<< "$head_text"
+          if [ "$has_head" -ne 1 ] && ! git merge-base --is-ancestor "$CONDUCTOR_PR_HEAD_SHA" "$head_id" >/dev/null 2>&1; then
+            fail "the checked-out commit does not contain this pull request (its head is ${CONDUCTOR_PR_HEAD_SHA}), so the gates would judge a tree without the change. Check out the pull request's merge or head commit (the default of actions/checkout on pull_request). Nothing was checked."
+          fi
+        fi
 
         # Never leave a stale private ref standing, and never swallow the
         # failure to remove one. A SYMBOLIC ref at this name counts, live or
