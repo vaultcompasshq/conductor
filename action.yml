@@ -64,22 +64,23 @@ inputs:
       range would hand that decision to whatever the registry served on the
       morning of the run. The pin is only as protected as the workflow file
       is; see the note above the install step.
-    default: 1.4.0
+    default: 1.5.0
   dep-guard-version:
     description: >-
       The exact version of the dependency gate this action installs. Same
-      rule as conductor-version.
-    default: 0.23.1
+      rule as conductor-version. A value below 0.24.0 is refused on every
+      event.
+    default: 0.24.0
   vault-guard-version:
     description: >-
       The exact version of the secrets gate this action installs. Same rule
-      as conductor-version.
-    default: 1.15.5
+      as conductor-version. A value below 1.16.0 is refused on every event.
+    default: 1.16.0
   intent-guard-version:
     description: >-
       The exact version of the intent gate this action installs. Same rule as
-      conductor-version.
-    default: 1.13.1
+      conductor-version. A value below 1.14.0 is refused on every event.
+    default: 1.14.0
   pr-comment:
     description: >-
       Set to exactly "true" to post conductor's own text report as a pull
@@ -327,8 +328,11 @@ runs:
         # THE TESTED VERSIONS THIS TAG SHIPS, and they move with the pins
         # above. One constant serving both is how raising one silently raises
         # the other. As of this tag dep-guard shows the difference: its constant
-        # here is 0.23.1, floor 0.10.1; vault-guard 1.15.5, floor 1.9.1;
-        # intent-guard 1.13.1, floor 1.8.1. Raising a constant need not raise one.
+        # here is 0.24.0, floor 0.10.1; vault-guard 1.16.0, floor 1.9.1;
+        # intent-guard 1.14.0, floor 1.8.1. Raising a constant need not raise one.
+        # (The FLOOR constants below the TAG ones are a third thing again: what
+        # this action installs on ANY event. See the check after the
+        # pull-request rule.)
         #
         # COMPARED AGAINST THESE HARDCODED CONSTANTS, never against anything
         # derived from an input. An input looks identical whether the consumer
@@ -346,17 +350,32 @@ runs:
         # read-only token, no secrets), and a test holds it to being the only
         # one.
         TAG_CONDUCTOR_MAJOR=1
-        TAG_CONDUCTOR_MINOR=4
+        TAG_CONDUCTOR_MINOR=5
         TAG_CONDUCTOR_PATCH=0
         TAG_DEP_GUARD_MAJOR=0
-        TAG_DEP_GUARD_MINOR=23
-        TAG_DEP_GUARD_PATCH=1
+        TAG_DEP_GUARD_MINOR=24
+        TAG_DEP_GUARD_PATCH=0
         TAG_VAULT_GUARD_MAJOR=1
-        TAG_VAULT_GUARD_MINOR=15
-        TAG_VAULT_GUARD_PATCH=5
+        TAG_VAULT_GUARD_MINOR=16
+        TAG_VAULT_GUARD_PATCH=0
         TAG_INTENT_GUARD_MAJOR=1
-        TAG_INTENT_GUARD_MINOR=13
-        TAG_INTENT_GUARD_PATCH=1
+        TAG_INTENT_GUARD_MINOR=14
+        TAG_INTENT_GUARD_PATCH=0
+        # THE OLDEST GATE THIS ACTION INSTALLS, ON ANY EVENT. Separate from the
+        # TAG constants above even though, as of this tag, each holds the same
+        # number: a later tag that ships a newer gate raises its TAG constant
+        # and leaves the floor where it is, unless that release too is one an
+        # older gate must not stand in for. The check that reads these comes
+        # after the pull-request rule and says why they exist.
+        FLOOR_DEP_GUARD_MAJOR=0
+        FLOOR_DEP_GUARD_MINOR=24
+        FLOOR_DEP_GUARD_PATCH=0
+        FLOOR_VAULT_GUARD_MAJOR=1
+        FLOOR_VAULT_GUARD_MINOR=16
+        FLOOR_VAULT_GUARD_PATCH=0
+        FLOOR_INTENT_GUARD_MAJOR=1
+        FLOOR_INTENT_GUARD_MINOR=14
+        FLOOR_INTENT_GUARD_PATCH=0
 
         # ONE COMPARISON, CALLED FOUR TIMES. Four hand-written copies would be
         # four places for one to drift into a weaker shape, on a check where
@@ -440,6 +459,46 @@ runs:
             echo "REMOVE the input and this cannot happen: the default is the version this action tag ships. Pinning FORWARD is still accepted on a pull request, on the assumption that a newer gate is at least as strict; the rule does not bound how far forward you pin." >&2
             exit 1
           fi
+        fi
+
+        # A THIRD CHECK, ON EVERY EVENT: none of the three gate inputs may ask
+        # for a gate older than its FLOOR constant.
+        #
+        # WHY. The rule above holds on a pull request only. On a push, a
+        # schedule or a merge queue an input could still install any published
+        # gate, and a push to an unprotected branch runs a workflow file its
+        # own author wrote. As of this tag each floor is the first release of
+        # its gate that carries the checks this tag relies on (each gate's own
+        # changelog says which), and an older gate chosen through an input
+        # would run without them. So it is refused here and never installed.
+        # Each gate's own Action refuses the same versions on every event.
+        #
+        # AFTER THE PULL-REQUEST RULE, so that on a pull request a backward pin
+        # gets that rule's message. A test holds each floor at or below its TAG
+        # constant: the default always clears the floor, and nothing the rule
+        # above accepts is below it.
+        #
+        # THE THREE GATES ONLY. conductor-version has no floor: off a pull
+        # request the shape check is still its only version gate.
+        #
+        # THE SAME COMPARISON, pin_not_backward, so this too accepts only what
+        # is provably new enough: a comparison that errors leaves pin_ok at 0
+        # and the input is refused.
+        check_floor() {
+          if pin_not_backward "$2" "$3" "$4" "$5"; then
+            return 0
+          fi
+          printf 'conductor: refused the %s input: it asks for %s, and this action installs no %s older than %s.%s.%s, on any event. %s.%s.%s is the first release with the checks this action tag relies on, and an older gate chosen through the input would run without them. Fix: remove the input, since the default is the version this action tag ships, or raise it to %s.%s.%s or later.\n' \
+            "$1" "$2" "${1%-version}" "$3" "$4" "$5" "$3" "$4" "$5" "$3" "$4" "$5" >&2
+          printf 'conductor: the line to write: %s: %s.%s.%s\n' "$1" "$3" "$4" "$5" >&2
+          floor_status=1
+        }
+        floor_status=0
+        check_floor dep-guard-version "$DEP_GUARD_VERSION" "$FLOOR_DEP_GUARD_MAJOR" "$FLOOR_DEP_GUARD_MINOR" "$FLOOR_DEP_GUARD_PATCH"
+        check_floor vault-guard-version "$VAULT_GUARD_VERSION" "$FLOOR_VAULT_GUARD_MAJOR" "$FLOOR_VAULT_GUARD_MINOR" "$FLOOR_VAULT_GUARD_PATCH"
+        check_floor intent-guard-version "$INTENT_GUARD_VERSION" "$FLOOR_INTENT_GUARD_MAJOR" "$FLOOR_INTENT_GUARD_MINOR" "$FLOOR_INTENT_GUARD_PATCH"
+        if [ "$floor_status" -ne 0 ]; then
+          exit 1
         fi
 
         # ON A PULL REQUEST, AN EXPLICIT trust-base INPUT IS REFUSED OUTRIGHT

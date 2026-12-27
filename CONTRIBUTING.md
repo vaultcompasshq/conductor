@@ -245,6 +245,13 @@ Move them with the default (a test asserts each pair agrees), and re-derive
 the published-versions-below counts stated in the step's comments, in
 `tests/action.test.ts` and in `docs/INVARIANTS.md` from `npm view <package>
 versions`, since a moved floor puts one more published version below it.
+The `FLOOR_DEP_GUARD_*`, `FLOOR_VAULT_GUARD_*` and `FLOOR_INTENT_GUARD_*`
+constants in the same step are a third clock: the oldest gate the Action
+installs on any event. A gate default move does not raise them. Raise one
+only when the new gate release carries a check an older gate must not be
+allowed to run without, never above its tag constant (a test holds that),
+and say so in the CHANGELOG section, in README.md, docs/upgrading.md,
+docs/limits.md and docs/INVARIANTS.md, which name the numbers.
 Such a bump ships as an action-only tag: the `package.json` version stays put, and the
 CHANGELOG section for the tag has to say what the newer gate changes for an
 adopter who took the default, including anything it stops blocking.

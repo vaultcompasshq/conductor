@@ -2169,10 +2169,10 @@ describe('action.yml installs the gates without trusting them first', () => {
     // the install; they are not what makes the check cover the right thing.
     // Naming a package that is not installed is the quiet case: the audit
     // skips it and still exits 0.
-    expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.15.5');
-    expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.13.1');
-    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.4.0');
-    expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.23.1');
+    expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.16.0');
+    expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.14.0');
+    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.5.0');
+    expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.24.0');
   });
 
   it('carries a version override into the manifest as well as the install', () => {
@@ -2204,10 +2204,10 @@ describe('action.yml installs the gates outside the tree', () => {
     for (const input of VERSION_INPUTS) {
       expect(String(action.inputs?.[input]?.default ?? '')).toMatch(/^\d+\.\d+\.\d+$/);
     }
-    expect(action.inputs?.['conductor-version']?.default).toBe('1.4.0');
-    expect(action.inputs?.['dep-guard-version']?.default).toBe('0.23.1');
-    expect(action.inputs?.['vault-guard-version']?.default).toBe('1.15.5');
-    expect(action.inputs?.['intent-guard-version']?.default).toBe('1.13.1');
+    expect(action.inputs?.['conductor-version']?.default).toBe('1.5.0');
+    expect(action.inputs?.['dep-guard-version']?.default).toBe('0.24.0');
+    expect(action.inputs?.['vault-guard-version']?.default).toBe('1.16.0');
+    expect(action.inputs?.['intent-guard-version']?.default).toBe('1.14.0');
   });
 
   it('accepts an exact version', () => {
@@ -2251,10 +2251,10 @@ describe('action.yml installs the gates outside the tree', () => {
       'install',
       '-g',
       '--ignore-scripts',
-      '@vaultcompass/conductor@1.4.0',
-      '@vaultcompass/dep-guard@0.23.1',
-      '@vaultcompass/vault-guard@1.15.5',
-      '@vaultcompass/intent-guard@1.13.1',
+      '@vaultcompass/conductor@1.5.0',
+      '@vaultcompass/dep-guard@0.24.0',
+      '@vaultcompass/vault-guard@1.16.0',
+      '@vaultcompass/intent-guard@1.14.0',
       'audit',
       'signatures',
     ]);
@@ -2558,6 +2558,13 @@ function tagVersion(prefix: string): string {
  * constant has since moved to 1.15.5, which puts 1.15.4 below it too: counted
  * again on 2026-12-23, 38 conductor below 1.4.0, 34 dep-guard below 0.23.1, 46
  * vault-guard below 1.15.5 and 23 intent-guard below 1.13.1, 141 pins in all.
+ * All four constants have since moved, to conductor 1.5.0, dep-guard 0.24.0,
+ * vault-guard 1.16.0 and intent-guard 1.14.0: counted again on 2026-12-27,
+ * before those three gate releases were on the registry, 39 conductor below
+ * 1.5.0, 35 dep-guard below 0.24.0, 47 vault-guard below 1.16.0 and 24
+ * intent-guard below 1.14.0, every version published of each, 145 pins in all.
+ * Since that tag the three gate inputs also have a floor on every event; see
+ * the describe block after this one.
  *
  * Each value here is a version somebody could really have pinned, not a number
  * invented to be low. A raised constant leaves them valid, since they only have
@@ -2640,11 +2647,13 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       expect(run.stderr).toContain(asked);
       expect(run.stderr).toContain(shipped);
       expect(run.stderr).toContain('REMOVE the input');
-      // And only on a pull request. The same published pin is accepted with
-      // GITHUB_BASE_REF unset, which is the SCOPE of the rule rather than a
-      // claim that a push run is safe.
+      // And THIS RULE only on a pull request, which is its SCOPE rather than
+      // a claim that a push run is safe. With GITHUB_BASE_REF unset the
+      // conductor pin is accepted; a gate pin this old is refused there too,
+      // by the every-event floor and in its words, not this rule's.
       const push = runValidate({ [VERSION_VARS[input]]: asked }, {});
-      expect([input, asked, push.status]).toEqual([input, asked, 0]);
+      expect([input, asked, push.status]).toEqual([input, asked, input === 'conductor-version' ? 0 : 1]);
+      expect(push.stderr).not.toContain('REMOVE the input');
     }
   });
 
@@ -2689,12 +2698,12 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // pin_not_backward's third arm: pin_major == tag_major, pin_minor ==
     // tag_minor, and pin_patch below tag_patch. Every case above this one
     // drives the major or minor comparison. As of this tag the TAG constants
-    // are 1.4.0 (conductor), 0.23.1 (dep-guard), 1.15.5 (vault-guard) and
-    // 1.13.1 (intent-guard). Only an input whose shipped patch is above 0 has a
-    // lower patch to refuse on the UNMODIFIED step, and as of this tag three
-    // do: dep-guard (0.23.0), vault-guard (1.15.4) and intent-guard (1.13.0),
-    // all real published versions, while conductor ships patch 0, so for it
-    // the arm is reachable only on a copy. For all four it is
+    // are 1.5.0 (conductor), 0.24.0 (dep-guard), 1.16.0 (vault-guard) and
+    // 1.14.0 (intent-guard). Only an input whose shipped patch is above 0 has a
+    // lower patch to refuse on the UNMODIFIED step, and as of this tag none
+    // does: all four ship patch 0, so the arm is reachable only on a copy
+    // (at the tag before, dep-guard 0.23.0, vault-guard 1.15.4 and
+    // intent-guard 1.13.0 drove it on the shipped step). For all four it is
     // driven on the same step with one constant's patch advanced by one (the shipped version itself is
     // the lower patch), the way the minor arm is driven in the cases above,
     // and any input that does ship a patch above 0 is also driven on the
@@ -2733,10 +2742,14 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       const push = runValidateScript(scriptWithFutureTag(TAG_CONSTANTS[input]), {}, {});
       expect([input, push.status]).toEqual([input, 0]);
     }
-    expect(runValidate({ INTENT_GUARD_VERSION: '1.4.0' }, {}).status).toBe(0);
+    // On the unmodified step, a real pin below the tag: conductor's, since
+    // the three gate inputs have a floor of their own on every event (the
+    // describe block after this one) and a low gate pin is refused there.
+    expect(runValidate({ CONDUCTOR_VERSION: PUBLISHED_BELOW['conductor-version'] }, {}).status).toBe(0);
     // An empty value is what Actions itself sets outside a pull request, and it
     // has to read the same as unset or every push build goes red.
-    expect(runValidate({ INTENT_GUARD_VERSION: '1.4.0' }, { GITHUB_BASE_REF: '' }).status).toBe(0);
+    expect(runValidate({ CONDUCTOR_VERSION: PUBLISHED_BELOW['conductor-version'] }, { GITHUB_BASE_REF: '' }).status).toBe(0);
+    expect(runValidate({}, { GITHUB_BASE_REF: '' }).status).toBe(0);
   });
 
   it('accepts the four versions this tag actually ships, on a pull request', () => {
@@ -2756,25 +2769,25 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // bounded.
     //
     // The `.100.` values are the ones a lexicographic comparison gets wrong
-    // against this tag's constants: `1.100.0` sorts BELOW `1.13.1` as text and
-    // above it as a version (and `0.100.0` below `0.23.1`), and refusing them
+    // against this tag's constants: `1.100.0` sorts BELOW `1.14.0` as text and
+    // above it as a version (and `0.100.0` below `0.24.0`), and refusing them
     // would refuse the very direction this rule leaves open. The versions the
     // previous tag shipped, which this list carried then, are below this tag's
     // constants and are refused in the case after this one.
     const forward: Array<[string, string]> = [
-      ['INTENT_GUARD_VERSION', '1.13.1'],
       ['INTENT_GUARD_VERSION', '1.14.0'],
+      ['INTENT_GUARD_VERSION', '1.15.0'],
       ['INTENT_GUARD_VERSION', '1.100.0'],
       ['INTENT_GUARD_VERSION', '2.0.0'],
       ['INTENT_GUARD_VERSION', '10.0.0'],
-      ['DEP_GUARD_VERSION', '0.23.1'],
       ['DEP_GUARD_VERSION', '0.24.0'],
+      ['DEP_GUARD_VERSION', '0.25.0'],
       ['DEP_GUARD_VERSION', '0.100.0'],
-      ['VAULT_GUARD_VERSION', '1.15.5'],
       ['VAULT_GUARD_VERSION', '1.16.0'],
-      ['CONDUCTOR_VERSION', '1.4.0'],
-      ['CONDUCTOR_VERSION', '1.4.1'],
+      ['VAULT_GUARD_VERSION', '1.17.0'],
       ['CONDUCTOR_VERSION', '1.5.0'],
+      ['CONDUCTOR_VERSION', '1.5.1'],
+      ['CONDUCTOR_VERSION', '1.6.0'],
       ['CONDUCTOR_VERSION', '2.0.0'],
     ];
     for (const [variable, value] of forward) {
@@ -2812,21 +2825,29 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       ['conductor-version', '1.3.0'],
       ['conductor-version', '1.3.1'],
       ['conductor-version', '1.3.2'],
+      ['conductor-version', '1.4.0'],
+      ['conductor-version', '1.4.1'],
       ['dep-guard-version', '0.21.0'],
       ['dep-guard-version', '0.22.0'],
       ['dep-guard-version', '0.22.1'],
       ['dep-guard-version', '0.22.2'],
       ['dep-guard-version', '0.23.0'],
+      ['dep-guard-version', '0.23.1'],
+      ['dep-guard-version', '0.23.2'],
       ['vault-guard-version', '1.13.6'],
       ['vault-guard-version', '1.14.0'],
       ['vault-guard-version', '1.15.0'],
       ['vault-guard-version', '1.15.2'],
       ['vault-guard-version', '1.15.3'],
       ['vault-guard-version', '1.15.4'],
+      ['vault-guard-version', '1.15.5'],
+      ['vault-guard-version', '1.15.6'],
       ['intent-guard-version', '1.10.6'],
       ['intent-guard-version', '1.11.0'],
       ['intent-guard-version', '1.12.0'],
       ['intent-guard-version', '1.13.0'],
+      ['intent-guard-version', '1.13.1'],
+      ['intent-guard-version', '1.13.2'],
     ];
     for (const [input, asked] of previous) {
       const shipped = tagVersion(TAG_CONSTANTS[input]);
@@ -2836,9 +2857,12 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       expect(run.stderr).toContain(`it asks for ${asked}, which is older than ${shipped}`);
       expect(run.stderr).toContain('REMOVE the input');
       // The scope of the rule, as in the cases above: off a pull request the
-      // same pin is accepted.
+      // same conductor pin is accepted. Every gate version here is below that
+      // gate's every-event floor as well, so off a pull request it is refused
+      // by the floor, in the floor's words.
       const push = runValidate({ [VERSION_VARS[input]]: asked }, {});
-      expect([input, asked, push.status]).toEqual([input, asked, 0]);
+      expect([input, asked, push.status]).toEqual([input, asked, input === 'conductor-version' ? 0 : 1]);
+      expect(push.stderr).not.toContain('REMOVE the input');
     }
   });
 
@@ -2904,6 +2928,232 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     expect(code.slice(0, gateAt)).not.toMatch(/^\s*check_pin /m);
     // Compared component by component, never as text.
     expect(code).not.toMatch(/"\$pin_value" *[<>]/);
+  });
+});
+
+/**
+ * The every-event floor for the three gate inputs.
+ *
+ * The backward-pin rule above holds on a pull request only. Off one, a gate
+ * version input could install any published gate, and each floor here is the
+ * first release of its gate with the checks this tag relies on: an older gate
+ * chosen through an input would run without them. So the validate step
+ * refuses such an input on every event, before anything is installed.
+ *
+ * FLOOR_* are their own constants in the step, read out of it here the way the
+ * TAG ones are. conductor-version has none.
+ */
+const FLOOR_CONSTANTS = {
+  'dep-guard-version': 'FLOOR_DEP_GUARD',
+  'vault-guard-version': 'FLOOR_VAULT_GUARD',
+  'intent-guard-version': 'FLOOR_INTENT_GUARD',
+} as const;
+const FLOORED_INPUTS = Object.keys(FLOOR_CONSTANTS) as Array<keyof typeof FLOOR_CONSTANTS>;
+
+/**
+ * Real published versions below each floor: the old one PUBLISHED_BELOW
+ * carries, and the newest on the registry of 2026-12-27, which is the default
+ * of the tag before this one and the pin most likely to be left behind.
+ */
+const PUBLISHED_BELOW_FLOOR: Record<keyof typeof FLOOR_CONSTANTS, string[]> = {
+  'dep-guard-version': [PUBLISHED_BELOW['dep-guard-version'], '0.23.1'],
+  'vault-guard-version': [PUBLISHED_BELOW['vault-guard-version'], '1.15.5'],
+  'intent-guard-version': [PUBLISHED_BELOW['intent-guard-version'], '1.13.1'],
+};
+
+/** Events that are not a pull request: GITHUB_BASE_REF unset, and set empty as Actions sets it. */
+const OFF_PULL_REQUEST: Array<Record<string, string>> = [{}, { GITHUB_BASE_REF: '' }];
+
+function numericParts(version: string): number[] {
+  return version.split('.').map(Number);
+}
+
+function atLeast(version: string, floor: string): boolean {
+  const [a, b] = [numericParts(version), numericParts(floor)];
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] > b[index];
+  }
+  return true;
+}
+
+describe('action.yml refuses a gate input below its floor on every event', () => {
+  it('holds the three floors at the first gate releases with the checks this tag relies on', () => {
+    // The numbers, written down once: moving a floor is a decision, and this
+    // is where it shows up in review.
+    expect(tagVersion('FLOOR_DEP_GUARD')).toBe('0.24.0');
+    expect(tagVersion('FLOOR_VAULT_GUARD')).toBe('1.16.0');
+    expect(tagVersion('FLOOR_INTENT_GUARD')).toBe('1.14.0');
+  });
+
+  it('keeps each floor at or below its tag constant, so the default clears it', () => {
+    // A floor above what the tag ships would refuse the default on every run.
+    // And with the floor at or below the tag constant, nothing the
+    // pull-request rule accepts is below the floor.
+    for (const input of FLOORED_INPUTS) {
+      const floor = tagVersion(FLOOR_CONSTANTS[input]);
+      const shipped = tagVersion(TAG_CONSTANTS[input]);
+      expect([input, floor, shipped, atLeast(shipped, floor)]).toEqual([input, floor, shipped, true]);
+    }
+    for (const event of [...OFF_PULL_REQUEST, { GITHUB_BASE_REF: 'main' }]) {
+      expect(runValidate({}, event).status).toBe(0);
+    }
+  });
+
+  it('refuses a real published gate version below the floor when the run is not a pull request', () => {
+    for (const input of FLOORED_INPUTS) {
+      const floor = tagVersion(FLOOR_CONSTANTS[input]);
+      for (const asked of PUBLISHED_BELOW_FLOOR[input]) {
+        expect([input, asked, atLeast(asked, floor)]).toEqual([input, asked, false]);
+        for (const event of OFF_PULL_REQUEST) {
+          const run = runValidate({ [VERSION_VARS[input]]: asked }, event);
+          expect([input, asked, run.status]).toEqual([input, asked, 1]);
+          // The input by name, both numbers, that it holds on any event, why,
+          // and both remedies.
+          expect(run.stderr).toContain('refused the ' + input + ' input: it asks for ' + asked);
+          expect(run.stderr).toContain('older than ' + floor + ', on any event');
+          expect(run.stderr).toContain('would run without them');
+          expect(run.stderr).toContain('remove the input');
+          expect(run.stderr).toContain('or raise it to ' + floor + ' or later');
+          expect(run.stderr).toContain('the line to write: ' + input + ': ' + floor);
+          // Not the pull-request rule's words: this is not a pull request.
+          expect(run.stderr).not.toContain('on this pull request');
+        }
+      }
+    }
+  });
+
+  it('leaves a pull request to the backward-pin rule, which answers first', () => {
+    // On a pull request the same pin is refused by the rule above, in its
+    // words, and the step exits there: one refusal for one input, not two.
+    for (const input of FLOORED_INPUTS) {
+      for (const asked of PUBLISHED_BELOW_FLOOR[input]) {
+        const run = runValidate({ [VERSION_VARS[input]]: asked }, { GITHUB_BASE_REF: 'main' });
+        expect([input, asked, run.status]).toEqual([input, asked, 1]);
+        expect(run.stderr).toContain('on this pull request');
+        expect(run.stderr).not.toContain('on any event');
+      }
+    }
+  });
+
+  it('accepts the floor itself and anything above it, ordered numerically', () => {
+    // .100. is the value a comparison as text gets wrong: 0.100.0 sorts below
+    // 0.24.0 as a string.
+    for (const input of FLOORED_INPUTS) {
+      const prefix = FLOOR_CONSTANTS[input];
+      const [major, minor, patch] = [tagPart(prefix, 'MAJOR'), tagPart(prefix, 'MINOR'), tagPart(prefix, 'PATCH')];
+      const accepted = [
+        major + '.' + minor + '.' + patch,
+        major + '.' + minor + '.' + (Number(patch) + 1),
+        major + '.' + (Number(minor) + 1) + '.0',
+        major + '.100.0',
+        Number(major) + 1 + '.0.0',
+      ];
+      for (const asked of accepted) {
+        for (const event of OFF_PULL_REQUEST) {
+          const run = runValidate({ [VERSION_VARS[input]]: asked }, event);
+          expect([input, asked, run.status, run.stderr]).toEqual([input, asked, 0, '']);
+        }
+      }
+    }
+  });
+
+  it('reports every gate input below its floor before exiting', () => {
+    const run = runValidate(
+      { DEP_GUARD_VERSION: '0.23.1', VAULT_GUARD_VERSION: '1.15.5', INTENT_GUARD_VERSION: '1.13.1' },
+      {},
+    );
+    expect(run.status).toBe(1);
+    for (const input of FLOORED_INPUTS) {
+      expect(run.stderr).toContain('refused the ' + input + ' input');
+    }
+  });
+
+  it('has no floor for conductor-version', () => {
+    // Off a pull request the shape check is still the only version gate for
+    // the umbrella itself. Stated as a case so that adding one is a decision.
+    for (const event of OFF_PULL_REQUEST) {
+      const run = runValidate({ CONDUCTOR_VERSION: PUBLISHED_BELOW['conductor-version'] }, event);
+      expect([run.status, run.stderr]).toEqual([0, '']);
+    }
+    expect(validateScript).not.toMatch(/^\s*FLOOR_CONDUCTOR/m);
+  });
+
+  it('measures each input against its own floor constant, and not against the tag constant', () => {
+    // A copy with ONE floor raised a minor refuses that input's default and
+    // names no other input. A copy with one TAG constant raised changes
+    // nothing off a pull request: the floor does not read it.
+    for (const input of FLOORED_INPUTS) {
+      const prefix = FLOOR_CONSTANTS[input];
+      const shipped = String(action.inputs?.[input]?.default ?? '');
+      const raised = runValidateScript(scriptWithFutureTag(prefix), {}, {});
+      expect([input, raised.status]).toEqual([input, 1]);
+      expect(raised.stderr).toContain('refused the ' + input + ' input: it asks for ' + shipped);
+      for (const other of VERSION_INPUTS) {
+        if (other !== input) expect(raised.stderr).not.toContain(other);
+      }
+      const tagRaised = runValidateScript(scriptWithFutureTag(TAG_CONSTANTS[input]), {}, {});
+      expect([input, tagRaised.status]).toEqual([input, 0]);
+    }
+  });
+
+  it('refuses when the comparison cannot be made', () => {
+    // The failure direction. A floor component that is not a number makes
+    // every test of it exit 2, which an if reads as false; written
+    // refuse-if-older that would be permission. Here the default of that gate
+    // is refused, on a copy of the step with one constant spoiled.
+    for (const input of FLOORED_INPUTS) {
+      const prefix = FLOOR_CONSTANTS[input];
+      for (const part of ['MAJOR', 'MINOR', 'PATCH'] as const) {
+        const spoiled = validateScript.replace(
+          new RegExp('^(\\s*)' + prefix + '_' + part + '=[0-9]+$', 'm'),
+          (_all, indent: string) => indent + prefix + '_' + part + '=x',
+        );
+        expect([input, part, spoiled === validateScript]).toEqual([input, part, false]);
+        const run = runValidateScript(spoiled, {}, {});
+        expect([input, part, run.status]).toEqual([input, part, 1]);
+        expect(run.stderr).toContain('refused the ' + input + ' input');
+      }
+    }
+  });
+
+  it('lets the shape check answer first for a value that is not a version', () => {
+    const run = runValidate({ DEP_GUARD_VERSION: 'latest' }, {});
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/must be an exact version/);
+    expect(run.stderr).not.toContain('on any event');
+  });
+
+  it('runs on every event, after the pull-request rule, through the shared comparison', () => {
+    // As text, with comment lines stripped, for what behaviour cannot show:
+    // the calls sit outside the pull-request block and after it, and the
+    // floor has no comparison of its own to drift into a weaker shape.
+    const code = validateScript
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    const pullRequestExitAt = code.indexOf('"$pin_status" -ne 0');
+    const functionAt = code.indexOf('check_floor() {');
+    const firstCallAt = code.indexOf('check_floor dep-guard-version');
+    const exitAt = code.indexOf('"$floor_status" -ne 0');
+    expect([pullRequestExitAt, functionAt, firstCallAt, exitAt].every((at) => at !== -1)).toBe(true);
+    expect(functionAt).toBeGreaterThan(pullRequestExitAt);
+    expect(firstCallAt).toBeGreaterThan(functionAt);
+    expect(exitAt).toBeGreaterThan(firstCallAt);
+    const body = code.slice(functionAt, firstCallAt);
+    expect(body).toContain('if pin_not_backward "$2" "$3" "$4" "$5"; then');
+    expect(body).not.toMatch(/\[ /);
+    // Three calls, one per gate, each with its own three constants, at the
+    // indentation of the step itself and so inside no if block.
+    const stepIndent = /^( *)floor_status=0$/m.exec(code)?.[1];
+    expect(stepIndent).toBeDefined();
+    for (const input of FLOORED_INPUTS) {
+      const prefix = FLOOR_CONSTANTS[input];
+      const variable = VERSION_VARS[input];
+      const call =
+        stepIndent + 'check_floor ' + input + ' "$' + variable + '" "$' + prefix + '_MAJOR" "$' + prefix + '_MINOR" "$' + prefix + '_PATCH"';
+      expect([input, code.split('\n').filter((line) => line === call).length]).toEqual([input, 1]);
+    }
+    expect(code.match(/^\s*check_floor [a-z]/gm)?.length).toBe(3);
   });
 });
 

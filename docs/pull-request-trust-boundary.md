@@ -75,6 +75,9 @@ caught it: an exact version, so the validate step's shape check accepts it,
 and a change that reads as ordinary version management. **On a pull request
 the action now refuses any of the four `*-version` inputs naming a version
 below the one the action tag ships.** Pinning forward is still accepted.
+Since v1.5.0 the three gate inputs also have a floor that holds on every
+event, pull request or not (dep-guard 0.24.0, vault-guard 1.16.0,
+intent-guard 1.14.0 at that tag).
 See [The Action](../README.md#the-action).
 
 So on a pull-request run a gate's program must be **outside the working tree**
