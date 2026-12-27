@@ -87,7 +87,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 ## Upgrading to v1.5.0
 
-Four things can need action. CHANGELOG.md, section 1.5.0, has the detail.
+Five things can need action. CHANGELOG.md, section 1.5.0, has the detail.
 
 - **The gate pins, on every event.** All three defaults move: dep-guard
   0.24.0, vault-guard 1.16.0 and intent-guard 1.14.0. A `dep-guard-version`

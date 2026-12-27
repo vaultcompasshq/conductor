@@ -8276,7 +8276,13 @@ repository pins: scripts/tests/summary-codes.test.mjs reads the installed
 dep-guard (every code literal in its compiled sources) and vault-guard
 (its DiagnosticCode type), at the versions action.yml installs, and
 conductor's own diagnostics (src/rule-ids.ts#RULE_IDS), and fails when a
-code is in neither list or a list entry is no code the gate has.
+code is in neither list or a list entry is no code the gate has. Two
+exceptions are named in that test file, each with its reason: dep-guard's
+`manifest-parse` is the code of its could-not-run reason and never of a
+note, so it is not counted as a code and may not be listed; and a code
+listed for a gate version newer than the installed one
+(`base-same-as-head`, `baseline.entry_not_applied`) is excused only while
+the installed gate is older than the version that adds it.
 Pinned by scripts/tests/summary-codes.test.mjs ("every dep-guard code is in a list, under dependencies, and every dependencies entry is a dep-guard code",
 "every vault-guard code is in a list, under secrets, and every secrets entry is a vault-guard code" and
 "every diagnostic conductor writes is in a list, and every conductor entry is a rule id conductor has"),

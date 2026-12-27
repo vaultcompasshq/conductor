@@ -102,11 +102,17 @@ Known limits:
 
 - This repository's own tests run against the gate versions on npm when
   the entry was written: dep-guard 0.23.1 and vault-guard 1.15.5 as
-  devDependencies. The summary's closed lists of gate note codes were
-  checked against those, not against dep-guard 0.24.0 and vault-guard
-  1.16.0. A note code the lists do not know costs the summary above the
-  comment (`Summary not shown: <reason>`), never the verdict or the
-  report.
+  devDependencies. The summary's closed lists of gate note codes hold the
+  one note code each newer gate adds, read from the gates' sources:
+  dep-guard 0.24.0's `base-same-as-head`, listed under "Limits of this
+  run", and vault-guard 1.16.0's `baseline.entry_not_applied`, left in the
+  full report because the finding it is about is reported and counted. A
+  test builds a summary from a report that carries each. The test that
+  reads every code out of the installed gates still reads 0.23.1 and
+  1.15.5, so it does not yet show that the lists are complete for 0.24.0
+  and 1.16.0; it will when the devDependencies move. A note code the lists
+  do not know costs the summary above the comment
+  (`Summary not shown: <reason>`), never the verdict or the report.
 - The floor covers the three gate inputs of the Action. It does not cover
   `conductor-version` off a pull request, a gate a repository installs
   itself, or a run outside the Action.

@@ -1200,6 +1200,37 @@ describe('notes and lines the summary lifts, each pinned', () => {
     expect(text).toContain('- secrets (vault-guard), note suppression.inline: `2 inline suppressions honoured`');
   });
 
+  it('base-same-as-head under dependencies (dep-guard 0.24.0) is lifted, in its own words', () => {
+    expect(LIFTED_NOTES).toContainEqual({ id: 'base-same-as-head', gate: 'dependencies' });
+    const note = '--base "main" is the same commit as HEAD, so only uncommitted changes are compared';
+    const summary = buildSummary(
+      report({ token: 'pass', head: [DEP(CLEAN)], sections: [['dependencies  dep-guard 0.24.0  exit 0  1ms', `  note base-same-as-head: ${note}`]], gates: 1 }),
+      CONTEXT
+    );
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines).toContain(`- dependencies (dep-guard), note base-same-as-head: \`${note}\``);
+    expect(summary.lines.join('\n')).not.toContain('Summary not shown');
+  });
+
+  it('baseline.entry_not_applied under secrets (vault-guard 1.16.0) is kept in the report: a summary, and nothing under Limits', () => {
+    const entry = NOT_LIFTED_NOTES.find((each) => each.id === 'baseline.entry_not_applied');
+    expect([entry.gate, entry.why.includes('reported')]).toEqual(['secrets', true]);
+    expect(LIFTED_NOTES.some((each) => each.id === 'baseline.entry_not_applied')).toBe(false);
+    const summary = buildSummary(
+      report({
+        token: 'pass',
+        head: [SEC(CLEAN)],
+        sections: [['secrets  vault-guard 1.16.0  exit 0  1ms', '  note baseline.entry_not_applied: 2 findings matched a baseline entry that was not applied']],
+        gates: 1,
+      }),
+      CONTEXT
+    );
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines.join('\n')).not.toContain('Summary not shown');
+    expect(summary.lines.join('\n')).not.toContain('baseline.entry_not_applied');
+    expect(summary.lines).not.toContain('Limits of this run:');
+  });
+
   it.each(['pattern.invalid', 'pattern.too_long', 'pattern.redos_unsafe'])('%s, a rejected extra pattern, is lifted under secrets', (code) => {
     expect(LIFTED_NOTES).toContainEqual({ id: code, gate: 'secrets' });
   });
@@ -1243,6 +1274,7 @@ describe('notes and lines the summary lifts, each pinned', () => {
     ['conductor/path-fallback', 'vulnerabilities  osv-scanner 2.6.0  exit 0  1ms', VUL],
     ['conductor/option-overridden', 'secrets  vault-guard 1.15.3  exit 0  1ms', SEC],
     ['conductor/option-is-gate-own', 'dependencies  dep-guard 0.23.0  exit 0  1ms', DEP],
+    ['baseline.entry_not_applied', 'dependencies  dep-guard 0.23.0  exit 0  1ms', DEP],
   ])('a kept note, %s, under a gate conductor never writes it for: no summary', (id, header, line) => {
     const summary = buildSummary(report({ token: 'pass', head: [line(CLEAN)], sections: [[header, `  note ${id}: x`]], gates: 1 }), CONTEXT);
     expect([summary.built, summary.reason]).toEqual([false, 'a note this does not know']);
