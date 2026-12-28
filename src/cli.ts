@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// The umbrella's command-line entry point: two commands, "init" and "run".
+// The umbrella's command-line entry point: "init" and "run", and "doctor",
+// which reports installed and published versions and is the only command
+// that reaches a network (src/doctor.ts, loaded inside its own action).
 //
 // Nothing here decides anything. init.ts decides what to write, run.ts
 // decides what to run, exit-codes.ts decides the exit code, and this file
@@ -331,6 +333,32 @@ const RUN_HELP_EXAMPLES = [
   '  # Report blocking findings without failing the run: exit 1 becomes exit 0.',
   '  # A gate that could not run still exits 2.',
   '  conductor run --advisory',
+].join('\n');
+
+/**
+ * What `conductor doctor --help` says after its options: what is sent, what
+ * "published" means and the exit codes. Help text only; docs/commands.md
+ * says the same under the command.
+ */
+const DOCTOR_HELP_NOTES = [
+  '',
+  'The only command that uses a network. It sends four GET requests to',
+  'registry.npmjs.org, one per package name, and nothing else: no version, no',
+  'path, nothing from the repository. A registry setting (.npmrc) is not read,',
+  'so a private mirror is not asked.',
+  '',
+  'States: current, behind, ahead, not-installed, version-unknown, lookup-failed.',
+  'Exit codes: 0 every package is current or ahead; 1 one or more is behind,',
+  'or a gate the repository uses is not installed; 2 a lookup failed or an',
+  'installed version could not be read, so nothing here says "current".',
+  '',
+  'Examples:',
+  '  # One line per package, and the upgrade command for each one behind.',
+  '  conductor doctor',
+  '',
+  '  # The same as one line of JSON, counting a release as published the day',
+  '  # it appears.',
+  '  conductor doctor --json --min-age-days 0',
 ].join('\n');
 
 /**
@@ -1313,6 +1341,59 @@ export function buildProgram(): Command {
         if (gitShim !== null) {
           removeGitShim(gitShim);
         }
+      }
+    });
+
+  program
+    .command('doctor')
+    .description(
+      'Report the installed version of conductor and of dep-guard, vault-guard and intent-guard, and whether each is behind what is published. Reads the public npm registry; installs and changes nothing.'
+    )
+    .option(
+      '--min-age-days <days>',
+      'count a release as published only once it is at least this many days old, a whole number from 0 to 3650. A newer, younger release is named and not recommended.',
+      '7'
+    )
+    .option('--json', 'print the result as one line of JSON')
+    .option('--project <dir>', PROJECT_OPTION_HELP)
+    .addHelpText('after', DOCTOR_HELP_NOTES)
+    .exitOverride()
+    .action(async (options: { minAgeDays: string; json?: boolean; project?: string }) => {
+      try {
+        if (!/^(0|[1-9]\d{0,3})$/.test(options.minAgeDays) || Number(options.minAgeDays) > 3650) {
+          throw new Error('--min-age-days must be a whole number of days from 0 to 3650.');
+        }
+        // An explicit --project is a usage error when it does not resolve,
+        // as on run and init. With none, a directory that is not in a
+        // repository is not an error here: the question "what is installed
+        // on this machine" has an answer without one, from PATH alone.
+        let root: string | null;
+        if (options.project !== undefined) {
+          root = resolveProjectRoot(process.cwd(), options.project);
+        } else {
+          try {
+            root = repoRoot(process.cwd());
+          } catch {
+            root = null;
+          }
+        }
+        // THE ONLY IMPORT OF src/doctor.ts, and through it of the registry
+        // lookup: inside this action, so no other command loads either
+        // (tests/doctor-cli.test.ts).
+        const { fetchGet, renderDoctorText, runDoctor } = await import('./doctor.js');
+        const report = await runDoctor({
+          repoRoot: root,
+          cwd: process.cwd(),
+          pathValue: process.env.PATH ?? '',
+          self: { version: pkg.version, entry: fileURLToPath(import.meta.url) },
+          minAgeDays: Number(options.minAgeDays),
+          nowMs: Date.now(),
+          httpGet: fetchGet,
+        });
+        process.stdout.write(options.json === true ? `${JSON.stringify(report)}\n` : renderDoctorText(report));
+        process.exitCode = report.exitCode;
+      } catch (err) {
+        process.exitCode = fail(`conductor: ${err instanceof Error ? err.message : String(err)}`);
       }
     });
 

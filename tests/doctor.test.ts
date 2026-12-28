@@ -1,0 +1,744 @@
+import { afterEach, describe, expect, it } from '@jest/globals';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  detectPackageManager,
+  doctorExitCode,
+  installCommand,
+  parseInstalledVersion,
+  compareWithPublished,
+  renderDoctorText,
+  runDoctor,
+  selfInstallKind,
+} from '../src/doctor.js';
+import type { DoctorPackage, DoctorReport, DoctorState } from '../src/doctor.js';
+import { FAMILY_NAMES, FAMILY_PACKAGES, parseReleaseVersion, registryUrl } from '../src/registry-lookup.js';
+import type { FamilyName, HttpGet } from '../src/registry-lookup.js';
+import { stubGate } from './helpers/stub-gate.js';
+
+// Nothing here reaches a network: runDoctor is handed a fake for the one
+// call it makes. The gates are stub binaries in scratch directories, so the
+// installed side goes through the real resolution and the real version probe.
+
+const NOW = Date.parse('2026-06-15T12:00:00.000Z');
+const DAY = 24 * 60 * 60 * 1000;
+const GATES = ['dep-guard', 'vault-guard', 'intent-guard'] as const;
+type Gate = (typeof GATES)[number];
+
+const temps: string[] = [];
+
+afterEach(() => {
+  while (temps.length > 0) {
+    rmSync(temps.pop() as string, { recursive: true, force: true });
+  }
+});
+
+function tempDir(): string {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'conductor-doctor-')));
+  temps.push(dir);
+  return dir;
+}
+
+function daysAgo(days: number): string {
+  return new Date(NOW - days * DAY).toISOString();
+}
+
+/** What the fake registry holds for one package: a version, a map of version to age in days, or a failure. */
+type Shelf = string | Record<string, number> | { status: number } | { raw: string } | { fail: 'reject' | 'hang' };
+
+function packageDocument(name: FamilyName, releases: Record<string, number>): unknown {
+  const versions: Record<string, unknown> = {};
+  const time: Record<string, string> = {};
+  for (const [version, age] of Object.entries(releases)) {
+    versions[version] = { name: FAMILY_PACKAGES[name], version };
+    time[version] = daysAgo(age);
+  }
+  return { name: FAMILY_PACKAGES[name], versions, time };
+}
+
+function registry(shelves: Partial<Record<FamilyName, Shelf>>): { get: HttpGet; urls: string[] } {
+  const urls: string[] = [];
+  const get: HttpGet = async (url) => {
+    urls.push(url);
+    const name = FAMILY_NAMES.find((each) => registryUrl(each) === url);
+    const shelf: Shelf = (name === undefined ? undefined : shelves[name]) ?? '1.0.0';
+    if (typeof shelf === 'object' && 'fail' in shelf) {
+      if (shelf.fail === 'hang') {
+        return new Promise<never>(() => {});
+      }
+      throw new TypeError('fetch failed');
+    }
+    if (typeof shelf === 'object' && 'status' in shelf) {
+      return { status: shelf.status as number, body: null };
+    }
+    const text =
+      typeof shelf === 'object' && 'raw' in shelf
+        ? (shelf.raw as string)
+        : JSON.stringify(packageDocument(name as FamilyName, typeof shelf === 'string' ? { [shelf]: 100 } : shelf));
+    return {
+      status: 200,
+      body: (async function* () {
+        yield Buffer.from(text, 'utf8');
+      })(),
+    };
+  };
+  return { get, urls };
+}
+
+interface Machine {
+  repo: string;
+  globalBin: string;
+  selfEntry: string;
+}
+
+/** A scratch repository and a global bin directory, with the stub gates each is given. */
+function machine(spec: { local?: Partial<Record<Gate, string>>; global?: Partial<Record<Gate, string>>; files?: Record<string, string> } = {}): Machine {
+  const repo = tempDir();
+  const prefix = tempDir();
+  const globalBin = path.join(prefix, 'bin');
+  mkdirSync(globalBin, { recursive: true });
+  for (const [gate, version] of Object.entries(spec.local ?? {})) {
+    stubGate(path.join(repo, 'node_modules', '.bin'), gate, { versionLine: version });
+  }
+  for (const [gate, version] of Object.entries(spec.global ?? {})) {
+    stubGate(globalBin, gate, { versionLine: version });
+  }
+  for (const [file, body] of Object.entries(spec.files ?? {})) {
+    writeFileSync(path.join(repo, file), body);
+  }
+  return {
+    repo,
+    globalBin,
+    selfEntry: path.join(prefix, 'lib', 'node_modules', '@vaultcompass', 'conductor', 'dist', 'cli.js'),
+  };
+}
+
+function doctor(
+  on: Machine,
+  get: HttpGet,
+  extra: { selfVersion?: string; repoRoot?: string | null; minAgeDays?: number; timeoutMs?: number; selfEntry?: string } = {}
+): Promise<DoctorReport> {
+  return runDoctor({
+    repoRoot: extra.repoRoot === undefined ? on.repo : extra.repoRoot,
+    cwd: on.repo,
+    pathValue: on.globalBin,
+    self: { version: extra.selfVersion ?? '1.0.0', entry: extra.selfEntry ?? on.selfEntry },
+    minAgeDays: extra.minAgeDays ?? 7,
+    nowMs: NOW,
+    httpGet: get,
+    ...(extra.timeoutMs === undefined ? {} : { timeoutMs: extra.timeoutMs }),
+  });
+}
+
+function byName(report: DoctorReport, name: FamilyName): DoctorPackage {
+  const found = report.packages.find((each) => each.name === name);
+  if (found === undefined) {
+    throw new Error('no ' + name + ' in the report');
+  }
+  return found;
+}
+
+const ALL_CURRENT = { 'dep-guard': '1.0.0', 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' };
+
+const EXIT_FOR: Record<DoctorState, number> = {
+  current: 0,
+  ahead: 0,
+  behind: 1,
+  'not-installed': 1,
+  'version-unknown': 2,
+  'lookup-failed': 2,
+};
+
+describe('each state, for each gate', () => {
+  const cases: Array<{ state: DoctorState; installed: string | null; shelf: Shelf }> = [
+    { state: 'current', installed: '1.9.0', shelf: '1.9.0' },
+    { state: 'behind', installed: '1.9.0', shelf: '1.10.0' },
+    { state: 'ahead', installed: '1.10.0', shelf: '1.9.0' },
+    { state: 'not-installed', installed: null, shelf: '1.9.0' },
+    { state: 'version-unknown', installed: '1.9.0 and more', shelf: '1.9.0' },
+    { state: 'lookup-failed', installed: '1.9.0', shelf: { status: 503 } },
+  ];
+
+  for (const gate of GATES) {
+    for (const { state, installed, shelf } of cases) {
+      it(gate + ' is ' + state, async () => {
+        const stubs: Partial<Record<Gate, string>> = { ...ALL_CURRENT };
+        if (installed === null) {
+          delete stubs[gate];
+        } else {
+          stubs[gate] = installed;
+        }
+        const on = machine({ global: stubs });
+
+        const report = await doctor(on, registry({ [gate]: shelf }).get);
+
+        expect(byName(report, gate).state).toBe(state);
+        for (const other of FAMILY_NAMES.filter((each) => each !== gate)) {
+          expect(byName(report, other).state).toBe('current');
+        }
+        expect(report.exitCode).toBe(EXIT_FOR[state]);
+        const lines = renderDoctorText(report).split('\n');
+        expect(lines.filter((line) => line.startsWith(gate))).toHaveLength(1);
+        expect(lines.find((line) => line.startsWith(gate))).toContain(': ' + state);
+        expect(lines[lines.length - 2]).toBe(
+          state === 'current' ? 'conductor doctor: 4 current.' : 'conductor doctor: 3 current, 1 ' + state + '.'
+        );
+      });
+    }
+  }
+});
+
+describe('each state, for conductor itself', () => {
+  const cases: Array<{ state: DoctorState; self: string; shelf: Shelf }> = [
+    { state: 'current', self: '1.9.0', shelf: '1.9.0' },
+    { state: 'behind', self: '1.9.0', shelf: '1.10.0' },
+    { state: 'ahead', self: '1.10.0', shelf: '1.9.0' },
+    { state: 'version-unknown', self: 'not a version', shelf: '1.9.0' },
+    { state: 'lookup-failed', self: '1.9.0', shelf: { fail: 'reject' } },
+  ];
+
+  // There is no not-installed for conductor: the one reported is the one running.
+  for (const { state, self, shelf } of cases) {
+    it('conductor is ' + state, async () => {
+      const on = machine({ global: ALL_CURRENT });
+
+      const report = await doctor(on, registry({ conductor: shelf }).get, { selfVersion: self });
+
+      expect(byName(report, 'conductor')).toMatchObject({ state, source: 'self', install: 'global' });
+      expect(GATES.map((gate) => byName(report, gate).state)).toEqual(['current', 'current', 'current']);
+      expect(report.exitCode).toBe(EXIT_FOR[state]);
+    });
+  }
+});
+
+describe('the text report', () => {
+  it('prints one line per package, the upgrade command for the one behind, and a count', async () => {
+    const on = machine({
+      local: { 'vault-guard': '1.15.5' },
+      global: { 'dep-guard': '0.11.1' },
+      files: { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" },
+    });
+    const { get } = registry({
+      conductor: { '1.4.0': 40, '1.5.0': 2 },
+      'dep-guard': '0.23.1',
+      'vault-guard': '1.15.5',
+      'intent-guard': '1.13.1',
+    });
+
+    const report = await doctor(on, get, { selfVersion: '1.4.0' });
+
+    expect(renderDoctorText(report)).toBe(
+      [
+        'conductor doctor: "published" is the newest release at least 7 days old on registry.npmjs.org; prereleases and deprecated versions are not counted.',
+        'conductor 1.4.0 (this command, a global install), published 1.4.0: current. Newer: 1.5.0, published 2 days ago, is younger than 7 days and is not recommended yet.',
+        'dep-guard 0.11.1 (PATH), published 0.23.1: behind. Upgrade: pnpm add -g @vaultcompass/dep-guard@0.23.1',
+        'vault-guard 1.15.5 (node_modules/.bin), published 1.15.5: current.',
+        'intent-guard, published 1.13.1: not-installed. Looked in node_modules/.bin, then PATH. Install: pnpm add -g @vaultcompass/intent-guard@1.13.1',
+        'conductor doctor: a project install is suggested with pnpm (its lockfile is here), a global one with pnpm. Nothing was installed or changed.',
+        'conductor doctor: 2 current, 1 behind, 1 not-installed.',
+        '',
+      ].join('\n')
+    );
+    expect(report.exitCode).toBe(1);
+  });
+
+  it('says what each kind of failed lookup was, and still prints every other line', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const { get } = registry({
+      conductor: { fail: 'reject' },
+      'dep-guard': { status: 404 },
+      'vault-guard': { raw: '<html>' },
+      'intent-guard': { fail: 'hang' },
+    });
+
+    const report = await doctor(on, get, { timeoutMs: 50 });
+
+    expect(renderDoctorText(report)).toBe(
+      [
+        'conductor doctor: "published" is the newest release at least 7 days old on registry.npmjs.org; prereleases and deprecated versions are not counted.',
+        'conductor 1.0.0 (this command, a global install): lookup-failed (the registry could not be reached). What is published is not known, so this does not say it is current.',
+        'dep-guard 1.0.0 (PATH): lookup-failed (the registry answered 404). What is published is not known, so this does not say it is current.',
+        'vault-guard 1.0.0 (PATH): lookup-failed (the package document could not be read). What is published is not known, so this does not say it is current.',
+        'intent-guard 1.0.0 (PATH): lookup-failed (no answer within 0.05 seconds). What is published is not known, so this does not say it is current.',
+        'conductor doctor: 4 lookup-failed.',
+        '',
+      ].join('\n')
+    );
+    expect(report.exitCode).toBe(2);
+    expect(report.packages.map((each) => each.lookupFailure?.kind)).toEqual(['network-error', 'http-status', 'unparseable', 'timeout']);
+  });
+
+  it('one failed lookup does not hide the three that worked, and is never current', async () => {
+    const on = machine({ global: { ...ALL_CURRENT, 'intent-guard': '0.9.0' } });
+
+    const report = await doctor(on, registry({ 'vault-guard': { fail: 'reject' } }).get);
+
+    expect(report.packages.map((each) => each.state)).toEqual(['current', 'current', 'lookup-failed', 'behind']);
+    expect(byName(report, 'vault-guard')).toMatchObject({ installed: '1.0.0', published: null, upgrade: null });
+    expect(byName(report, 'intent-guard').upgrade).toBe('npm install -g @vaultcompass/intent-guard@1.0.0');
+    // The failed lookup outranks the gate that is behind: 2, not 1.
+    expect(report.exitCode).toBe(2);
+  });
+
+  it('names a document over the size cap and a registry with nothing old enough', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const { get } = registry({ 'dep-guard': { raw: ' '.repeat(8 * 1024 * 1024 + 1) }, 'vault-guard': { '2.0.0': 3 } });
+
+    const text = renderDoctorText(await doctor(on, get));
+
+    expect(text).toContain('dep-guard 1.0.0 (PATH): lookup-failed (the package document is over 8 MiB).');
+    expect(text).toContain('vault-guard 1.0.0 (PATH): lookup-failed (no release at least 7 days old).');
+  });
+
+  it('a gate that is not installed and whose lookup failed says both, and exits 2', async () => {
+    const on = machine({ global: { 'dep-guard': '1.0.0', 'vault-guard': '1.0.0' } });
+
+    const report = await doctor(on, registry({ 'intent-guard': { status: 500 } }).get);
+
+    expect(byName(report, 'intent-guard')).toMatchObject({ state: 'not-installed', lookupFailure: { kind: 'http-status', status: 500 } });
+    expect(renderDoctorText(report)).toContain(
+      'intent-guard: not-installed. Looked in node_modules/.bin, then PATH. The lookup failed (the registry answered 500), so what is published is not known.'
+    );
+    expect(report.exitCode).toBe(2);
+  });
+
+  it('respects --min-age-days: at zero a release from today is the one compared and recommended', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const shelves = { 'dep-guard': { '1.0.0': 30, '1.1.0': 1 } };
+
+    const held = await doctor(on, registry(shelves).get);
+    const taken = await doctor(on, registry(shelves).get, { minAgeDays: 0 });
+
+    expect(byName(held, 'dep-guard')).toMatchObject({ state: 'current', published: '1.0.0', upgrade: null, newer: { version: '1.1.0', reason: 'younger' } });
+    expect(renderDoctorText(held)).toContain(
+      'dep-guard 1.0.0 (PATH), published 1.0.0: current. Newer: 1.1.0, published 1 day ago, is younger than 7 days and is not recommended yet.'
+    );
+    expect(byName(taken, 'dep-guard')).toMatchObject({ state: 'behind', published: '1.1.0', newer: null });
+    expect(renderDoctorText(taken)).toContain('at least 0 days old');
+  });
+});
+
+describe('comparing an installed version', () => {
+  const published = (text: string) => {
+    const parsed = parseReleaseVersion(text);
+    if (parsed === null) {
+      throw new Error('not a release');
+    }
+    return parsed;
+  };
+  const compare = (installed: string, against: string): string | null => {
+    const parsed = parseInstalledVersion(installed);
+    return parsed === null ? null : compareWithPublished(parsed, published(against));
+  };
+
+  it('compares numerically, component by component', () => {
+    expect(compare('1.10.0', '1.9.0')).toBe('ahead');
+    expect(compare('1.9.0', '1.10.0')).toBe('behind');
+    expect(compare('0.9.10', '0.10.2')).toBe('behind');
+    expect(compare('10.0.0', '9.99.99')).toBe('ahead');
+    expect(compare('1.2.3', '1.2.3')).toBe('current');
+  });
+
+  it('reads a prerelease of the published release as behind it, and build metadata as the release', () => {
+    expect(compare('1.5.0-rc.1', '1.5.0')).toBe('behind');
+    expect(compare('1.6.0-rc.1', '1.5.0')).toBe('ahead');
+    expect(compare('1.5.0+local', '1.5.0')).toBe('current');
+  });
+
+  it('refuses anything that is not a version', () => {
+    for (const text of ['', 'latest', '1.2', 'v1.2.3', '1.2.3 ', '1.2.3\n1.0.0', '1.2.3-', '01.2.3', '1.2.3-rc 1', '1.2.3-' + 'a'.repeat(65)]) {
+      expect(parseInstalledVersion(text)).toBeNull();
+    }
+  });
+});
+
+describe('the command suggested', () => {
+  it('is a project install for a gate found in node_modules/.bin and a global one for a gate on PATH', async () => {
+    const on = machine({ local: { 'dep-guard': '1.0.0' }, global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    const { get } = registry({ 'dep-guard': '2.0.0', 'vault-guard': '2.0.0', 'intent-guard': '1.0.0' });
+
+    const report = await doctor(on, get);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ source: 'node_modules', install: 'project', upgrade: 'npm install --save-dev @vaultcompass/dep-guard@2.0.0' });
+    expect(byName(report, 'vault-guard')).toMatchObject({ source: 'path', install: 'global', upgrade: 'npm install -g @vaultcompass/vault-guard@2.0.0' });
+    expect(byName(report, 'intent-guard').upgrade).toBeNull();
+    expect(renderDoctorText(report)).toContain(
+      'conductor doctor: a project install is suggested with npm (nothing here names another package manager), a global one with npm. Nothing was installed or changed.'
+    );
+  });
+
+  it('prefers the copy in node_modules/.bin over the one on PATH, as a run does', async () => {
+    const on = machine({ local: { 'dep-guard': '1.0.0' }, global: { ...ALL_CURRENT, 'dep-guard': '0.5.0' } });
+
+    const report = await doctor(on, registry({}).get);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ installed: '1.0.0', source: 'node_modules', state: 'current' });
+  });
+
+  it('uses pnpm for a pnpm project, by lockfile or by the packageManager field', () => {
+    const lock = machine({ files: { 'pnpm-lock.yaml': '' } });
+    const field = machine({ files: { 'package.json': JSON.stringify({ packageManager: 'pnpm@9.15.9' }), 'package-lock.json': '{}' } });
+
+    expect(detectPackageManager(lock.repo)).toEqual({ project: 'pnpm', global: 'pnpm', basis: 'lockfile' });
+    expect(detectPackageManager(field.repo)).toEqual({ project: 'pnpm', global: 'pnpm', basis: 'packageManager' });
+    const manager = detectPackageManager(lock.repo);
+    expect(installCommand('@vaultcompass/dep-guard', '1.2.3', 'project', manager)).toBe('pnpm add -D @vaultcompass/dep-guard@1.2.3');
+    expect(installCommand('@vaultcompass/dep-guard', '1.2.3', 'global', manager)).toBe('pnpm add -g @vaultcompass/dep-guard@1.2.3');
+  });
+
+  it('uses the project own tool for yarn and bun, npm for their global installs, and npm when nothing says', () => {
+    const yarn = detectPackageManager(machine({ files: { 'yarn.lock': '' } }).repo);
+    const bun = detectPackageManager(machine({ files: { 'bun.lock': '' } }).repo);
+    const npm = detectPackageManager(machine({ files: { 'package-lock.json': '{}' } }).repo);
+    const none = detectPackageManager(machine().repo);
+
+    expect(yarn).toEqual({ project: 'yarn', global: 'npm', basis: 'lockfile' });
+    expect(bun).toEqual({ project: 'bun', global: 'npm', basis: 'lockfile' });
+    expect(npm).toEqual({ project: 'npm', global: 'npm', basis: 'lockfile' });
+    expect(none).toEqual({ project: 'npm', global: 'npm', basis: 'default' });
+    expect(detectPackageManager(null)).toEqual({ project: 'npm', global: 'npm', basis: 'default' });
+    expect(installCommand('@vaultcompass/dep-guard', '1.2.3', 'project', yarn)).toBe('yarn add --dev @vaultcompass/dep-guard@1.2.3');
+    expect(installCommand('@vaultcompass/dep-guard', '1.2.3', 'global', yarn)).toBe('npm install -g @vaultcompass/dep-guard@1.2.3');
+    expect(installCommand('@vaultcompass/dep-guard', '1.2.3', 'project', bun)).toBe('bun add --dev @vaultcompass/dep-guard@1.2.3');
+    expect(installCommand('@vaultcompass/dep-guard', '1.2.3', 'project', none)).toBe('npm install --save-dev @vaultcompass/dep-guard@1.2.3');
+  });
+
+  it('never takes a word from package.json: an unknown packageManager value falls through to the lockfiles', () => {
+    const on = machine({ files: { 'package.json': JSON.stringify({ packageManager: 'rm -rf /; pnpm@9' }), 'yarn.lock': '' } });
+    const broken = machine({ files: { 'package.json': '{ not json' } });
+
+    expect(detectPackageManager(on.repo)).toEqual({ project: 'yarn', global: 'npm', basis: 'lockfile' });
+    expect(detectPackageManager(broken.repo)).toEqual({ project: 'npm', global: 'npm', basis: 'default' });
+  });
+
+  it('tells a project install of conductor from a global one and from a build directory', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const project = path.join(on.repo, 'node_modules', '@vaultcompass', 'conductor', 'dist', 'cli.js');
+    const checkout = path.join(tempDir(), 'conductor', 'dist', 'cli.js');
+
+    expect(selfInstallKind(project, on.repo)).toBe('project');
+    expect(selfInstallKind(on.selfEntry, on.repo)).toBe('global');
+    expect(selfInstallKind(project, null)).toBe('global');
+    expect(selfInstallKind(checkout, on.repo)).toBe('build-directory');
+
+    const { get } = registry({ conductor: '2.0.0' });
+    expect(byName(await doctor(on, get, { selfEntry: project }), 'conductor').upgrade).toBe(
+      'npm install --save-dev @vaultcompass/conductor@2.0.0'
+    );
+    expect(byName(await doctor(on, get), 'conductor').upgrade).toBe('npm install -g @vaultcompass/conductor@2.0.0');
+    const built = await doctor(on, get, { selfEntry: checkout });
+    expect(byName(built, 'conductor')).toMatchObject({ state: 'behind', install: 'build-directory', upgrade: null });
+    expect(renderDoctorText(built)).toContain(
+      'conductor 1.0.0 (this command, a build directory), published 2.0.0: behind. No upgrade command: this conductor runs from a build directory, not from an installed package.'
+    );
+    expect(built.exitCode).toBe(1);
+  });
+});
+
+describe('the policy file decides what a run would use', () => {
+  it('honours a command override, and suggests no install for a build the policy names', async () => {
+    const elsewhere = tempDir();
+    const command = stubGate(elsewhere, 'dep-guard', { versionLine: '0.5.0' });
+    const on = machine({
+      global: ALL_CURRENT,
+      files: { '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '    command: ' + command, ''].join('\n') },
+    });
+
+    const report = await doctor(on, registry({}).get);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ installed: '0.5.0', source: 'policy', install: 'policy-command', state: 'behind', upgrade: null });
+    expect(renderDoctorText(report)).toContain(
+      'dep-guard 0.5.0 (the policy command), published 1.0.0: behind. No upgrade command: a command in .guardrails.yaml names this build, so update it where that build comes from.'
+    );
+    expect(report.exitCode).toBe(1);
+  });
+
+  it('reports a command override that is not a file as not-installed, naming where it looked', async () => {
+    const on = machine({
+      global: ALL_CURRENT,
+      files: {
+        '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '    command: ' + path.join(tempDir(), 'gone'), ''].join('\n'),
+      },
+    });
+
+    const report = await doctor(on, registry({}).get);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', lookedIn: ['gates.dependencies.command in .guardrails.yaml'] });
+    expect(report.exitCode).toBe(1);
+  });
+
+  it('does not count a missing gate the policy does not enable', async () => {
+    const on = machine({
+      global: { 'vault-guard': '1.0.0' },
+      files: {
+        '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '    enabled: false', '  secrets:', '    product: vault-guard', ''].join('\n'),
+      },
+    });
+
+    const report = await doctor(on, registry({}).get);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', enabled: false, upgrade: null });
+    expect(byName(report, 'vault-guard')).toMatchObject({ state: 'current', enabled: true });
+    expect(byName(report, 'intent-guard')).toMatchObject({ state: 'not-installed', enabled: false, upgrade: null });
+    expect(renderDoctorText(report)).toContain(
+      'dep-guard, published 1.0.0: not-installed. Looked in node_modules/.bin, then PATH. .guardrails.yaml does not enable it, so a run here does not use it.'
+    );
+    expect(report.exitCode).toBe(0);
+  });
+
+  it('counts a missing gate when the policy enables it, and when there is no policy to say', async () => {
+    const enabled = machine({
+      global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' },
+      files: { '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', ''].join('\n') },
+    });
+    const none = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+
+    expect((await doctor(enabled, registry({}).get)).exitCode).toBe(1);
+    const report = await doctor(none, registry({}).get);
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', enabled: null, upgrade: 'npm install -g @vaultcompass/dep-guard@1.0.0' });
+    expect(report.exitCode).toBe(1);
+  });
+
+  it('says so when the policy file cannot be read, and resolves without it', async () => {
+    const on = machine({ global: ALL_CURRENT, files: { '.guardrails.yaml': 'version: 1\ngates: [\n' } });
+
+    const report = await doctor(on, registry({}).get);
+
+    expect(report.policyReadable).toBe(false);
+    expect(report.packages.map((each) => each.state)).toEqual(['current', 'current', 'current', 'current']);
+    expect(renderDoctorText(report).split('\n')[1]).toBe(
+      'conductor doctor: .guardrails.yaml could not be read, so a command override in it was not applied.'
+    );
+  });
+
+  it('outside a repository looks on PATH only and says so', async () => {
+    const on = machine({ local: { 'dep-guard': '9.0.0' }, global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+
+    const report = await doctor(on, registry({}).get, { repoRoot: null });
+
+    expect(report.repository).toBe(false);
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', lookedIn: ['PATH'] });
+    expect(renderDoctorText(report).split('\n')[1]).toBe(
+      'conductor doctor: not in a git repository, so the gates were looked for on PATH only.'
+    );
+  });
+});
+
+describe('what the lookup sends', () => {
+  it('asks for the four fixed URLs, once each, whatever is installed', async () => {
+    const on = machine({ local: { 'dep-guard': '0.1.0' }, global: { 'vault-guard': '3.2.1' }, files: { 'pnpm-lock.yaml': '' } });
+    const { get, urls } = registry({});
+
+    await doctor(on, get, { selfVersion: '7.7.7' });
+
+    expect(urls.sort()).toEqual(
+      [
+        'https://registry.npmjs.org/@vaultcompass%2fconductor',
+        'https://registry.npmjs.org/@vaultcompass%2fdep-guard',
+        'https://registry.npmjs.org/@vaultcompass%2fintent-guard',
+        'https://registry.npmjs.org/@vaultcompass%2fvault-guard',
+      ]
+    );
+    // No installed version and no path of this machine is in anything sent.
+    expect(urls.join(' ')).not.toMatch(/0\.1\.0|3\.2\.1|7\.7\.7|conductor-doctor-/);
+  });
+});
+
+describe('hostile registry content cannot forge a line', () => {
+  const ESC = String.fromCharCode(27);
+  const FORGED = 'conductor 9.9.9 (this command, a global install), published 9.9.9: current.';
+
+  function hostileDocument(name: FamilyName): string {
+    const versions: Record<string, unknown> = { '1.0.0': { deprecated: false } };
+    const time: Record<string, unknown> = { '1.0.0': daysAgo(100) };
+    const keys = [
+      '9.9.9\n' + FORGED,
+      '9.9.9' + ESC + '[2K' + ESC + '[1A',
+      '9.9.9\r' + FORGED,
+      '9.9.9 ' + 'A'.repeat(100_000),
+      '9'.repeat(400) + '.0.0',
+      '9.9.9' + String.fromCharCode(0x202e) + 'EVIL',
+      'EVIL',
+    ];
+    for (const key of keys) {
+      versions[key] = {};
+      time[key] = daysAgo(100);
+    }
+    // A real version above the installed one, with a time and a deprecation
+    // message that try the same thing: neither value is ever printed.
+    versions['3.0.0'] = { deprecated: 'EVIL\n' + FORGED };
+    time['3.0.0'] = daysAgo(100);
+    versions['2.0.0'] = {};
+    time['2.0.0'] = daysAgo(1) + '\n' + FORGED + ESC + '[31mEVIL';
+    return JSON.stringify({ name: FAMILY_PACKAGES[name], versions, time, description: 'EVIL' + ESC });
+  }
+
+  it('prints exactly what a plain document of the same releases prints', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const hostile = await doctor(on, registry({ 'dep-guard': { raw: hostileDocument('dep-guard') } }).get);
+    const plain = await doctor(on, registry({ 'dep-guard': { '1.0.0': 100 } }).get);
+
+    const text = renderDoctorText(hostile);
+
+    // 2.0.0 has no readable time, so it is named as newer and never chosen;
+    // the rest of the hostile entries are not versions at all.
+    expect(byName(hostile, 'dep-guard')).toMatchObject({
+      state: 'current',
+      published: '1.0.0',
+      newer: { version: '2.0.0', reason: 'age-unknown', publishedAt: null },
+    });
+    expect(text.split('\n')).toHaveLength(renderDoctorText(plain).split('\n').length);
+    expect(text).toMatch(/^[\x20-\x7e\n]*$/);
+    expect(text).not.toContain('EVIL');
+    expect(text).not.toContain('9.9.9');
+    expect(text.length).toBeLessThan(2000);
+    const json = JSON.stringify(hostile);
+    expect(json).toMatch(/^[\x20-\x7e]*$/);
+    expect(json).not.toContain('EVIL');
+    expect(json).not.toContain('9.9.9');
+  });
+
+  it('reads a document under another name, or with a hostile name, as a failed lookup', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const renamed = JSON.stringify({ name: '@vaultcompass/dep-guard\n' + FORGED, versions: { '9.9.9': {} }, time: { '9.9.9': daysAgo(100) } });
+
+    const report = await doctor(on, registry({ 'dep-guard': { raw: renamed } }).get);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'lookup-failed', lookupFailure: { kind: 'unparseable' } });
+    expect(renderDoctorText(report)).not.toContain('9.9.9');
+  });
+
+  it('does not print an installed version that is not a version', async () => {
+    const on = machine({ global: { ...ALL_CURRENT, 'dep-guard': '1.0.0 EVIL published 1.0.0: current.' } });
+
+    const report = await doctor(on, registry({}).get);
+    const text = renderDoctorText(report);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', installed: null });
+    expect(text).toContain('dep-guard (PATH), published 1.0.0: version-unknown. It did not answer --version with a version.');
+    expect(text).not.toContain('EVIL');
+    expect(report.exitCode).toBe(2);
+  });
+});
+
+describe('--json', () => {
+  it('has a stable shape', async () => {
+    const on = machine({
+      local: { 'vault-guard': '1.15.5' },
+      global: { 'dep-guard': '0.11.1' },
+      files: { 'pnpm-lock.yaml': '' },
+    });
+    const { get } = registry({
+      conductor: { '1.4.0': 40, '1.5.0': 2 },
+      'dep-guard': '0.23.1',
+      'vault-guard': '1.15.5',
+      'intent-guard': { status: 503 },
+    });
+
+    const report: unknown = JSON.parse(JSON.stringify(await doctor(on, get, { selfVersion: '1.4.0' })));
+
+    expect(report).toEqual({
+      schema: 'conductor-doctor/1',
+      checkedAt: '2026-06-15T12:00:00.000Z',
+      minAgeDays: 7,
+      registry: 'https://registry.npmjs.org',
+      repository: true,
+      policyReadable: true,
+      packageManager: { project: 'pnpm', global: 'pnpm', basis: 'lockfile' },
+      packages: [
+        {
+          name: 'conductor',
+          package: '@vaultcompass/conductor',
+          state: 'current',
+          installed: '1.4.0',
+          source: 'self',
+          install: 'global',
+          enabled: null,
+          published: '1.4.0',
+          publishedAt: daysAgo(40),
+          newer: { version: '1.5.0', reason: 'younger', publishedAt: daysAgo(2) },
+          lookupFailure: null,
+          upgrade: null,
+          lookedIn: [],
+        },
+        {
+          name: 'dep-guard',
+          package: '@vaultcompass/dep-guard',
+          state: 'behind',
+          installed: '0.11.1',
+          source: 'path',
+          install: 'global',
+          enabled: null,
+          published: '0.23.1',
+          publishedAt: daysAgo(100),
+          newer: null,
+          lookupFailure: null,
+          upgrade: 'pnpm add -g @vaultcompass/dep-guard@0.23.1',
+          lookedIn: [],
+        },
+        {
+          name: 'vault-guard',
+          package: '@vaultcompass/vault-guard',
+          state: 'current',
+          installed: '1.15.5',
+          source: 'node_modules',
+          install: 'project',
+          enabled: null,
+          published: '1.15.5',
+          publishedAt: daysAgo(100),
+          newer: null,
+          lookupFailure: null,
+          upgrade: null,
+          lookedIn: [],
+        },
+        {
+          name: 'intent-guard',
+          package: '@vaultcompass/intent-guard',
+          state: 'not-installed',
+          installed: null,
+          source: null,
+          install: null,
+          enabled: null,
+          published: null,
+          publishedAt: null,
+          newer: null,
+          lookupFailure: { kind: 'http-status', status: 503 },
+          upgrade: null,
+          lookedIn: ['node_modules/.bin', 'PATH'],
+        },
+      ],
+      exitCode: 2,
+    });
+  });
+});
+
+describe('the exit code', () => {
+  const entry = (state: DoctorState, extra: Partial<DoctorPackage> = {}): DoctorPackage => ({
+    name: 'dep-guard',
+    package: '@vaultcompass/dep-guard',
+    state,
+    installed: null,
+    source: null,
+    install: null,
+    enabled: null,
+    published: null,
+    publishedAt: null,
+    newer: null,
+    lookupFailure: null,
+    upgrade: null,
+    lookedIn: [],
+    ...extra,
+  });
+
+  it('is 0 for current and ahead, 1 for behind or not installed, 2 for a failed lookup or an unreadable version', () => {
+    expect(doctorExitCode([entry('current'), entry('ahead')])).toBe(0);
+    expect(doctorExitCode([entry('current'), entry('behind')])).toBe(1);
+    expect(doctorExitCode([entry('current'), entry('not-installed')])).toBe(1);
+    expect(doctorExitCode([entry('current'), entry('not-installed', { enabled: false })])).toBe(0);
+    expect(doctorExitCode([entry('behind'), entry('lookup-failed', { lookupFailure: { kind: 'network-error' } })])).toBe(2);
+    expect(doctorExitCode([entry('behind'), entry('version-unknown')])).toBe(2);
+    expect(doctorExitCode([entry('not-installed', { enabled: false, lookupFailure: { kind: 'too-large' } })])).toBe(2);
+  });
+});

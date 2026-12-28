@@ -815,3 +815,157 @@ so a state that is not a pass never prints a count of zero. The one-line
 summary of a clean, non-verbose run has no token line, since it is one line by
 design. `conductor run` also prints the token on its job-log line,
 `conductor run: 4 gate(s), 1 finding(s); verdict-token advisory-blocked (1); sarif report written to conductor.sarif`.
+
+### conductor doctor
+
+`conductor doctor` says which version of conductor and of each family gate
+(dep-guard, vault-guard, intent-guard) this machine or repository runs, and
+whether each is behind what is published (issue 185). It reports. It never
+installs, writes or changes anything, and it does not run a gate.
+
+```
+$ conductor doctor
+conductor doctor: "published" is the newest release at least 7 days old on registry.npmjs.org; prereleases and deprecated versions are not counted.
+conductor 1.4.0 (this command, a global install), published 1.4.0: current. Newer: 1.5.0, published 2 days ago, is younger than 7 days and is not recommended yet.
+dep-guard 0.11.1 (PATH), published 0.23.1: behind. Upgrade: pnpm add -g @vaultcompass/dep-guard@0.23.1
+vault-guard 1.15.5 (node_modules/.bin), published 1.15.5: current.
+intent-guard, published 1.13.1: not-installed. Looked in node_modules/.bin, then PATH. Install: pnpm add -g @vaultcompass/intent-guard@1.13.1
+conductor doctor: a project install is suggested with pnpm (its lockfile is here), a global one with pnpm. Nothing was installed or changed.
+conductor doctor: 2 current, 1 behind, 1 not-installed.
+```
+
+**The installed side** is what a `conductor run` with no trust base would
+use here, found the same way: the gate's entry in `.guardrails.yaml` when
+there is one (so a `command:` override is honoured), then
+`node_modules/.bin`, then `PATH`, and the version is the one the gate
+answers `--version` with. The words in parentheses say where it was found.
+For conductor itself the version is that of the conductor running the
+command. Outside a git repository only `PATH` is searched and the output
+says so. A pull-request run (`--trust-base`) does not use
+`node_modules/.bin`; doctor does not model that run.
+
+**The published side** is the newest release on the public npm registry
+that is at least `--min-age-days` old (7 by default, the minimum release
+age dep-guard holds dependencies to), so the command never recommends a
+release younger than that. A newer release that is younger, or whose publish
+time cannot be read, is named on the line as `Newer:` and is not the one
+compared or recommended. Prerelease versions and versions the registry marks
+deprecated are not counted. `--min-age-days 0` counts a release the moment
+it is published.
+
+One state per line:
+
+| State | Meaning |
+| --- | --- |
+| `current` | the installed version is the published one |
+| `behind` | the installed version is older; the line ends with the command to run, at the exact published version |
+| `ahead` | the installed version is newer than any release counted as published (a local build, or a release younger than the minimum age) |
+| `not-installed` | nothing was found; the line says where it looked |
+| `version-unknown` | a binary was found and did not answer `--version` with a version |
+| `lookup-failed` | the registry could not be asked or its answer could not be used; the line says which (not reached, no answer within 10 seconds, a status that is not 200, a document over 8 MiB, a document that could not be read, no release old enough). Never `current` |
+
+Versions are compared as numbers, component by component: 1.10.0 is newer
+than 1.9.0. An installed prerelease of the published release (1.5.0-rc.1
+against 1.5.0) is behind it.
+
+**The command suggested** follows how the copy was found: a gate in
+`node_modules/.bin` gets a project install, a gate on `PATH` a global one,
+and a gate that is not installed a global one. The project command uses the
+repository's package manager: the `packageManager` field of its
+`package.json`, else the first of `pnpm-lock.yaml`, `yarn.lock`,
+`bun.lock`, `bun.lockb`, `package-lock.json` that exists, else npm. The
+global command uses pnpm for a pnpm project and npm for every other. No
+command is printed for a build a policy `command:` names, or for a
+conductor run from a build directory: nothing conductor could suggest would
+update either. A `PATH` entry that is another project's
+`node_modules/.bin` reads as a global install.
+
+**What is sent.** This is the only conductor command that uses a network;
+`conductor run` and `conductor init` stay offline. It makes four GET
+requests, to `https://registry.npmjs.org/@vaultcompass%2f<name>` for
+conductor, dep-guard, vault-guard and intent-guard, and sends nothing else:
+no version, no path, nothing from the repository, no header beyond what
+Node's `fetch` sends by itself, and it follows no redirect. A registry
+setting (`.npmrc`, `npm_config_registry`) is not read, since honouring one
+would send the names wherever a file in the repository says. So a private
+mirror is not asked, and on a machine that cannot reach the public registry
+every line is `lookup-failed`. What comes back is treated as untrusted: a
+version from it is printed only when it is a plain `x.y.z`, a time only
+after it has been parsed, and nothing else from the document is printed.
+
+- `--min-age-days <days>` sets the minimum release age, a whole number from
+  0 to 3650. Default 7.
+- `--json` prints one line of JSON instead of the text (below).
+- `--project <dir>` reports on that repository, resolved as for
+  `conductor run`. A path that is not in a git repository is a usage error
+  (exit 2). Without the flag, a directory outside any repository is not an
+  error: the gates are looked for on `PATH`.
+
+Exit codes, with the meanings the other commands give them:
+
+- **0** every package is current or ahead.
+- **1** one or more packages are behind, or a gate is not installed. A gate
+  that is not installed and that `.guardrails.yaml` does not enable is not
+  counted, since a run here does not use it; with no policy file every
+  missing gate counts.
+- **2** the command could not give a whole answer: one or more lookups
+  failed, an installed version could not be read, or the command line was
+  refused. A failed lookup outranks a package that is behind, as a gate that
+  could not run outranks one that blocked.
+
+`--json` prints one object. Its shape is `conductor-doctor/1`:
+
+```json
+{
+  "schema": "conductor-doctor/1",
+  "checkedAt": "2026-06-15T12:00:00.000Z",
+  "minAgeDays": 7,
+  "registry": "https://registry.npmjs.org",
+  "repository": true,
+  "policyReadable": true,
+  "packageManager": { "project": "pnpm", "global": "pnpm", "basis": "lockfile" },
+  "packages": [
+    {
+      "name": "dep-guard",
+      "package": "@vaultcompass/dep-guard",
+      "state": "behind",
+      "installed": "0.11.1",
+      "source": "path",
+      "install": "global",
+      "enabled": null,
+      "published": "0.23.1",
+      "publishedAt": "2026-03-07T12:00:00.000Z",
+      "newer": null,
+      "lookupFailure": null,
+      "upgrade": "pnpm add -g @vaultcompass/dep-guard@0.23.1",
+      "lookedIn": []
+    }
+  ],
+  "exitCode": 1
+}
+```
+
+- `packages` always has four entries, in the order conductor, dep-guard,
+  vault-guard, intent-guard. `state` is one of the six states above.
+- `installed` is null when nothing is installed or the version could not be
+  read. `source` is `self` (conductor), `node_modules`, `path`, `policy`
+  or null; `install` is `project`, `global`, `policy-command`,
+  `build-directory` or null.
+- `enabled` is whether `.guardrails.yaml` enables the gate: null for
+  conductor and when no policy file was read. `policyReadable` is false
+  only when a policy file is there and does not parse; resolution then
+  ignores it.
+- `published` and `publishedAt` are null when the lookup failed.
+  `newer` is null or `{ "version", "reason", "publishedAt" }`, with
+  `reason` `younger` or `age-unknown` (then `publishedAt` is null).
+- `lookupFailure` is null or `{ "kind" }`, with `kind` one of
+  `network-error`, `timeout` (with `seconds`), `http-status` (with
+  `status`), `too-large`, `unparseable`, `no-eligible-version`. It is set
+  whenever the lookup failed, also on a package whose state is
+  `not-installed` or `version-unknown`.
+- `upgrade` is the command as text, or null. `lookedIn` is where a gate
+  that is not installed was looked for, in order.
+- `packageManager.basis` is `packageManager`, `lockfile` or `default`.
+
+The command, its flags, its exit codes and this shape are new and
+provisional: see the [stability policy](release/stability-policy.md).

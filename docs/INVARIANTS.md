@@ -6983,7 +6983,8 @@ Unreleased, issue #55. dep-guard, vault-guard and intent-guard each take a
 path or `--project`, so a script can point any of them at a repository
 without changing into it first; conductor took nothing, which forced a `cd`
 compound onto every scripted call. `--project <dir>` closes that on `init`
-and `run`, the only two commands that resolve a repository root, and it
+and `run`, the two commands that resolved a repository root when it was
+added (`conductor doctor`, added later, takes the flag as well), and it
 changes WHERE the repository is, never WHAT is trusted.
 
 OMITTING THE FLAG IS UNTOUCHED, ON BOTH COMMANDS, AND DELIBERATELY NOT
@@ -8756,3 +8757,78 @@ empty default name fails the equality too. That a proposal's findings are
 complete: a gate's own control files in the pull request are not applied,
 so a gate may report more or fewer findings once those land. That anything
 here reaches a caller who does not pass the flag.
+
+## The registry lookup belongs to doctor alone, and its answer is untrusted
+
+Unreleased, issue 185. `conductor doctor` compares the installed conductor
+and family gates with what the public npm registry has published. It is the
+one place this package reaches a network, and three rules hold it there.
+
+A RUN AND AN INIT NEVER LOAD THE LOOKUP. The network call is in one module
+(src/registry-lookup.ts#fetchGet, called by
+src/registry-lookup.ts#lookupPublished). Only src/doctor.ts imports that
+module, and src/cli.ts loads src/doctor.ts with a dynamic import inside the
+doctor command's action (src/cli.ts#buildProgram), so no other command even
+loads the code. Held by reading the imports of every file under `src/`:
+tests/doctor-cli.test.ts ("only src/doctor.ts imports the registry lookup"),
+tests/doctor-cli.test.ts ("only src/cli.ts loads src/doctor.ts, once, with a
+dynamic import inside the doctor action") and tests/doctor-cli.test.ts ("no
+other source file names a network API"); and through the built CLI with the
+global fetch replaced by a recorder: tests/doctor-cli.test.ts ("a run and an
+init make no request, through the built CLI"). The lookup takes the call as
+a parameter (src/registry-lookup.ts#HttpGet), so no test reaches a network.
+
+ONLY FOUR FIXED URLS ARE SENT. One GET per package name in
+src/registry-lookup.ts#FAMILY_PACKAGES, to the origin in
+src/registry-lookup.ts#REGISTRY_ORIGIN (src/registry-lookup.ts#registryUrl):
+no version, no path, no repository data, no header, method or body, and no
+redirect is followed. No registry setting is read, so the names cannot be
+sent to a host a file in the repository chose; a private mirror is therefore
+not asked, which docs/commands.md states as a limit. Pinned in
+tests/registry-lookup.test.ts ("asks the public registry for the four
+package names and nothing else"), tests/registry-lookup.test.ts ("hands
+fetch the URL, the signal and redirect: error, and no header, method or
+body") and, through the built CLI, tests/doctor-cli.test.ts ("sends four
+requests: each fixed URL once, with the signal and redirect: error and
+nothing else").
+
+THE DOCUMENT IS UNTRUSTED, AND A FAILED LOOKUP IS NEVER CURRENT. The body is
+read up to src/registry-lookup.ts#MAX_DOCUMENT_BYTES and under one time
+limit (src/registry-lookup.ts#DEFAULT_LOOKUP_TIMEOUT_MS). Only two things
+are taken from it (src/registry-lookup.ts#selectPublished): version keys of
+the strict shape in src/registry-lookup.ts#parseReleaseVersion, re-rendered
+from their numbers, and publish times of one strict shape, re-rendered from
+the parsed instant. So no character of the document reaches a line, and
+every line is also put through `oneLine` and `escapeNonAscii`
+(src/doctor.ts#renderDoctorText): tests/doctor.test.ts ("prints exactly what
+a plain document of the same releases prints"). Published is the newest such
+release at least the minimum age old, exactly that age included, and a
+younger or undated one is named and never chosen:
+tests/registry-lookup.test.ts ("chooses the newest release that is old
+enough, and names a younger one without choosing it"),
+tests/registry-lookup.test.ts ("counts a release published exactly the
+minimum age ago, and not one a millisecond younger") and
+tests/registry-lookup.test.ts ("never chooses a release with no entry in the
+time map, and says its age is unknown"). Versions are compared as numbers
+(src/registry-lookup.ts#compareReleaseVersions, src/doctor.ts#compareWithPublished).
+Every way a lookup can fail is a named failure on that package alone
+(src/registry-lookup.ts#LookupFailure), the exit code is then 2
+(src/doctor.ts#doctorExitCode), and the other packages keep their lines:
+tests/doctor.test.ts ("says what each kind of failed lookup was, and still
+prints every other line") and tests/doctor.test.ts ("one failed lookup does
+not hide the three that worked, and is never current").
+
+THE INSTALLED SIDE IS THE RUN'S OWN RESOLUTION. doctor calls
+src/resolve.ts#resolveGateBinary with the policy's own gate entry and asks
+the version through src/gate-runner.ts#probeInstalledVersion, which is the
+probe src/gate-runner.ts#runGate makes, so it cannot name a different copy
+or version than a run with no trust base would:
+tests/doctor.test.ts ("prefers the copy in node_modules/.bin over the one on
+PATH, as a run does") and tests/doctor.test.ts ("honours a command override,
+and suggests no install for a build the policy names").
+
+NOT claimed. That doctor models a pull-request run, where
+`node_modules/.bin` is not a location. That the registry's answer is true:
+it is read over TLS from one fixed host and nothing in it is verified
+further. That the suggested command suits a machine whose `PATH` holds
+another project's `node_modules/.bin`. Nothing here installs anything.

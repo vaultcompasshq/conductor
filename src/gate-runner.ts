@@ -1986,6 +1986,22 @@ function probeVersion(
 }
 
 /**
+ * The version `conductor run` would report for a resolved gate binary, or
+ * null when it cannot be read or the probe was stopped at `timeoutMs`. The
+ * same probe runGate makes, exported for `conductor doctor` (issue 185) so
+ * the two cannot disagree about which version a binary is.
+ */
+export function probeInstalledVersion(
+  binary: ResolvedBinary,
+  product: Product,
+  repoRoot: string,
+  timeoutMs: number
+): string | null {
+  const probed = probeVersion(binary, product, repoRoot, { ms: timeoutMs, source: 'override' });
+  return probed.kind === 'version' ? probed.value : null;
+}
+
+/**
  * The could-not-run for a gate whose version is not the expected one
  * (`version-skew`) or cannot be read (`version-unverified`).
  *

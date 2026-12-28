@@ -48,6 +48,13 @@ against the previous version is a major release:
   shapes are the contract between the CLI and the Action; see
   [Commands](../commands.md).
 
+`conductor doctor` is not yet part of that surface. Its flags, its exit
+codes (0 current or ahead, 1 behind or not installed, 2 a lookup failed), its
+six state words and its `--json` shape (`conductor-doctor/1`) are
+provisional in the release that first ships it, and may change in a minor
+release with a CHANGELOG entry. They join the list above in a later release,
+and the CHANGELOG will say when. Its text lines are report prose.
+
 ## What may change in a minor or a patch
 
 - **Verdicts.** A new release of a gate can newly block, or change, a run

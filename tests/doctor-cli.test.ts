@@ -1,0 +1,348 @@
+import { afterEach, describe, expect, it } from '@jest/globals';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { childEnv, shimGit } from './helpers/child-env.js';
+import { CLEAN_DEP_GUARD, stubGate } from './helpers/stub-gate.js';
+
+// The doctor command through the built CLI, and the boundary that keeps the
+// registry lookup out of every other command.
+//
+// NO TEST HERE REACHES A NETWORK. The spawned CLI is started with a preload
+// module that replaces the global fetch with one that answers from a file
+// and logs what it was asked, so the real command line, the real fetch
+// wrapper and the real printing are exercised against a registry that is a
+// JSON file in a scratch directory.
+
+const CONDUCTOR_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CONDUCTOR_CLI = path.join(CONDUCTOR_ROOT, 'dist', 'cli.js');
+const SRC = path.join(CONDUCTOR_ROOT, 'src');
+const OWN_VERSION = (JSON.parse(readFileSync(path.join(CONDUCTOR_ROOT, 'package.json'), 'utf8')) as { version: string }).version;
+
+const temps: string[] = [];
+
+afterEach(() => {
+  while (temps.length > 0) {
+    rmSync(temps.pop() as string, { recursive: true, force: true });
+  }
+});
+
+function tempDir(): string {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'conductor-doctor-cli-')));
+  temps.push(dir);
+  return dir;
+}
+
+const PRELOAD = [
+  "import { appendFileSync, readFileSync } from 'node:fs';",
+  'const answers = JSON.parse(readFileSync(process.env.DOCTOR_FAKE_REGISTRY, "utf8"));',
+  'globalThis.fetch = async (...args) => {',
+  '  const [url, init] = args;',
+  '  appendFileSync(process.env.DOCTOR_FAKE_LOG, JSON.stringify({',
+  '    url: String(url), argCount: args.length, initKeys: Object.keys(init ?? {}).sort(), redirect: init?.redirect ?? null,',
+  '  }) + "\\n");',
+  '  const answer = answers[String(url)];',
+  '  if (answer === undefined) { throw new TypeError("fetch failed"); }',
+  '  return new Response(answer.body, { status: answer.status });',
+  '};',
+  '',
+].join('\n');
+
+const DAY = 24 * 60 * 60 * 1000;
+
+function packageDocument(name: string, releases: Record<string, number>): string {
+  const versions: Record<string, unknown> = {};
+  const time: Record<string, string> = {};
+  for (const [version, ageDays] of Object.entries(releases)) {
+    versions[version] = { name, version };
+    time[version] = new Date(Date.now() - ageDays * DAY).toISOString();
+  }
+  return JSON.stringify({ name, versions, time });
+}
+
+interface FakeRegistry {
+  env: Record<string, string>;
+  requests: () => Array<{ url: string; argCount: number; initKeys: string[]; redirect: string | null }>;
+}
+
+/** A registry that is a file: short package name to its releases (version to age in days), or a status. */
+function fakeRegistry(shelves: Record<string, Record<string, number> | { status: number }>): FakeRegistry {
+  const dir = tempDir();
+  const answers: Record<string, { status: number; body: string }> = {};
+  for (const [short, shelf] of Object.entries(shelves)) {
+    const name = '@vaultcompass/' + short;
+    answers['https://registry.npmjs.org/@vaultcompass%2f' + short] =
+      typeof shelf.status === 'number'
+        ? { status: shelf.status, body: 'unavailable' }
+        : { status: 200, body: packageDocument(name, shelf as Record<string, number>) };
+  }
+  const preload = path.join(dir, 'fake-fetch.mjs');
+  const registryFile = path.join(dir, 'registry.json');
+  const log = path.join(dir, 'requests.log');
+  writeFileSync(preload, PRELOAD);
+  writeFileSync(registryFile, JSON.stringify(answers));
+  writeFileSync(log, '');
+  return {
+    env: {
+      NODE_OPTIONS: '--import=' + pathToFileURL(preload).href,
+      DOCTOR_FAKE_REGISTRY: registryFile,
+      DOCTOR_FAKE_LOG: log,
+    },
+    requests: () =>
+      readFileSync(log, 'utf8')
+        .split('\n')
+        .filter((line) => line !== '')
+        .map((line) => JSON.parse(line) as { url: string; argCount: number; initKeys: string[]; redirect: string | null }),
+  };
+}
+
+function runCli(cwd: string, args: string[], pathValue: string, env: Record<string, string> = {}) {
+  shimGit(pathValue);
+  const result = spawnSync(process.execPath, [CONDUCTOR_CLI, ...args], {
+    cwd,
+    encoding: 'utf8',
+    // NODE_OPTIONS is replaced, never inherited: the jest run's own value
+    // has nothing to say to the CLI, and a run with no fake registry must
+    // not carry one.
+    env: { ...childEnv(pathValue), NODE_OPTIONS: '', ...env },
+  });
+  return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+}
+
+function repo(files: Record<string, string> = {}): string {
+  const dir = tempDir();
+  spawnSync('git', ['init', '--quiet', '-b', 'main'], { cwd: dir });
+  for (const [file, body] of Object.entries(files)) {
+    writeFileSync(path.join(dir, file), body);
+  }
+  return dir;
+}
+
+const EVERYTHING_CURRENT = {
+  conductor: { [OWN_VERSION]: 30 },
+  'dep-guard': { '2.0.0': 30 },
+  'vault-guard': { '2.0.0': 30 },
+  'intent-guard': { '2.0.0': 30 },
+};
+
+function allGates(binDir: string, version = '2.0.0'): string {
+  for (const gate of ['dep-guard', 'vault-guard', 'intent-guard']) {
+    stubGate(binDir, gate, { version });
+  }
+  return binDir;
+}
+
+const STACK_FRAME = /^\s+at\s+\S+/m;
+
+describe('the registry lookup is reachable from the doctor command only', () => {
+  const sources = readdirSync(SRC)
+    .filter((file) => file.endsWith('.ts'))
+    .map((file) => ({ file, text: readFileSync(path.join(SRC, file), 'utf8') }));
+  /** Every module specifier a file names in an import or export, static or dynamic. */
+  const specifiers = (text: string): string[] => [
+    ...[...text.matchAll(/\b(?:import|export)\b[^'";]*?\bfrom\s*['"]([^'"]+)['"]/g)].map((match) => match[1] as string),
+    ...[...text.matchAll(/\bimport\s*['"]([^'"]+)['"]/g)].map((match) => match[1] as string),
+    ...[...text.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map((match) => match[1] as string),
+  ];
+
+  it('only src/doctor.ts imports the registry lookup', () => {
+    const importers = sources.filter(({ text }) => specifiers(text).some((each) => each.includes('registry-lookup'))).map(({ file }) => file);
+
+    expect(importers).toEqual(['doctor.ts']);
+  });
+
+  it('only src/cli.ts loads src/doctor.ts, once, with a dynamic import inside the doctor action', () => {
+    const importers = sources.filter(({ text }) => specifiers(text).some((each) => /(^|\/)doctor(\.js)?$/.test(each))).map(({ file }) => file);
+    expect(importers).toEqual(['cli.ts']);
+
+    const cli = sources.find(({ file }) => file === 'cli.ts')?.text ?? '';
+    // No static import or re-export of it, type-only or not: the module is
+    // not loaded until the action runs.
+    expect(cli).not.toMatch(/\bfrom\s*['"]\.\/doctor\.js['"]/);
+    expect(cli.match(/import\(\s*['"]\.\/doctor\.js['"]\s*\)/g)).toHaveLength(1);
+    const action = cli.indexOf(".command('doctor')");
+    const dynamic = cli.indexOf("import('./doctor.js')");
+    expect(action).toBeGreaterThan(-1);
+    expect(dynamic).toBeGreaterThan(action);
+    // And it is after the run command's whole definition, not inside it.
+    expect(action).toBeGreaterThan(cli.indexOf(".command('run')"));
+    // It is the only import() call in src at all, so no computed one could
+    // name the module instead.
+    expect(sources.filter(({ text }) => /\bimport\(/.test(text)).map(({ file }) => file)).toEqual(['cli.ts']);
+    expect(cli.match(/\bimport\(/g)).toHaveLength(1);
+  });
+
+  it('no other source file names a network API', () => {
+    const network = /\bfetch\s*\(|['"]node:(?:https?|http2|net|tls|dns|dgram)['"]|['"](?:https?|http2|net|tls|dns|dgram|undici)['"]|\bWebSocket\b|\bXMLHttpRequest\b|\bEventSource\b/;
+    const naming = sources.filter(({ text }) => network.test(text)).map(({ file }) => file);
+
+    expect(naming).toEqual(['registry-lookup.ts']);
+  });
+
+  it('a run and an init make no request, through the built CLI', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const bin = tempDir();
+    stubGate(bin, 'dep-guard', { stdout: CLEAN_DEP_GUARD });
+    const dir = repo({ '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', ''].join('\n') });
+
+    const run = runCli(dir, ['run'], bin, fake.env);
+    const init = runCli(repo(), ['init', '--dry-run'], bin, fake.env);
+    const help = runCli(dir, ['--help'], bin, fake.env);
+
+    expect(run.status).toBe(0);
+    expect(init.status).toBe(0);
+    expect(help.status).toBe(0);
+    expect(fake.requests()).toEqual([]);
+    // The preload was live for those three: the same environment, on the
+    // doctor command, is asked four times.
+    runCli(dir, ['doctor'], bin, fake.env);
+    expect(fake.requests()).toHaveLength(4);
+  });
+});
+
+describe('conductor doctor through the CLI', () => {
+  it('is listed by --help, and its own --help names its options, what it sends and the exit codes', () => {
+    const top = runCli(tempDir(), ['--help'], tempDir());
+    const own = runCli(tempDir(), ['doctor', '--help'], tempDir());
+
+    expect(top.status).toBe(0);
+    expect(top.stdout).toMatch(/^\s+doctor \[options\]/m);
+    expect(own.status).toBe(0);
+    expect(own.stderr).toBe('');
+    for (const expected of ['--min-age-days <days>', '(default: "7")', '--json', '--project <dir>', 'registry.npmjs.org', 'Exit codes:', 'Examples:', 'conductor doctor --json --min-age-days 0']) {
+      expect(own.stdout).toContain(expected);
+    }
+  });
+
+  it('prints one line per package and exits 0 when everything is current', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const bin = allGates(tempDir());
+
+    const result = runCli(repo(), ['doctor'], bin, fake.env);
+
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toBe(
+      [
+        'conductor doctor: "published" is the newest release at least 7 days old on registry.npmjs.org; prereleases and deprecated versions are not counted.',
+        'conductor ' + OWN_VERSION + ' (this command, a build directory), published ' + OWN_VERSION + ': current.',
+        'dep-guard 2.0.0 (PATH), published 2.0.0: current.',
+        'vault-guard 2.0.0 (PATH), published 2.0.0: current.',
+        'intent-guard 2.0.0 (PATH), published 2.0.0: current.',
+        'conductor doctor: 4 current.',
+        '',
+      ].join('\n')
+    );
+    expect(result.status).toBe(0);
+  });
+
+  it('sends four requests: each fixed URL once, with the signal and redirect: error and nothing else', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const dir = repo({ 'pnpm-lock.yaml': '' });
+    stubGate(path.join(dir, 'node_modules', '.bin'), 'dep-guard', { version: '1.2.3' });
+
+    runCli(dir, ['doctor'], allGates(tempDir()), fake.env);
+
+    const requests = fake.requests();
+    expect(requests.map((each) => each.url).sort()).toEqual([
+      'https://registry.npmjs.org/@vaultcompass%2fconductor',
+      'https://registry.npmjs.org/@vaultcompass%2fdep-guard',
+      'https://registry.npmjs.org/@vaultcompass%2fintent-guard',
+      'https://registry.npmjs.org/@vaultcompass%2fvault-guard',
+    ]);
+    for (const request of requests) {
+      expect(request).toMatchObject({ argCount: 2, initKeys: ['redirect', 'signal'], redirect: 'error' });
+    }
+  });
+
+  it('exits 1 with the upgrade command when a gate is behind, and writes nothing into the repository', () => {
+    const fake = fakeRegistry({ ...EVERYTHING_CURRENT, 'dep-guard': { '2.0.0': 30, '2.10.0': 20, '2.11.0': 1 } });
+    const dir = repo({ 'pnpm-lock.yaml': '' });
+    stubGate(path.join(dir, 'node_modules', '.bin'), 'dep-guard', { version: '2.9.0' });
+    const before = readdirSync(dir).sort();
+
+    const result = runCli(dir, ['doctor'], allGates(tempDir()), fake.env);
+
+    expect(result.stdout).toContain(
+      'dep-guard 2.9.0 (node_modules/.bin), published 2.10.0: behind. Upgrade: pnpm add -D @vaultcompass/dep-guard@2.10.0 Newer: 2.11.0, published 1 day ago, is younger than 7 days and is not recommended yet.'
+    );
+    expect(result.status).toBe(1);
+    expect(readdirSync(dir).sort()).toEqual(before);
+    expect(existsSync(path.join(dir, '.guardrails'))).toBe(false);
+  });
+
+  it('exits 2 when a lookup fails, with the other lines intact and no stack', () => {
+    const fake = fakeRegistry({ conductor: { [OWN_VERSION]: 30 }, 'dep-guard': { status: 503 }, 'vault-guard': { '2.0.0': 30 } });
+
+    const result = runCli(repo(), ['doctor'], allGates(tempDir()), fake.env);
+
+    expect(result.stdout).toContain('dep-guard 2.0.0 (PATH): lookup-failed (the registry answered 503).');
+    expect(result.stdout).toContain('vault-guard 2.0.0 (PATH), published 2.0.0: current.');
+    expect(result.stdout).toContain('intent-guard 2.0.0 (PATH): lookup-failed (the registry could not be reached).');
+    expect(result.stdout).toContain('conductor doctor: 2 current, 2 lookup-failed.');
+    expect(result.stdout + result.stderr).not.toMatch(STACK_FRAME);
+    expect(result.status).toBe(2);
+  });
+
+  it('prints one line of JSON under --json, with the exit code in it', () => {
+    const fake = fakeRegistry({ ...EVERYTHING_CURRENT, 'vault-guard': { '2.1.0': 30 } });
+
+    const result = runCli(repo(), ['doctor', '--json', '--min-age-days', '10'], allGates(tempDir()), fake.env);
+
+    expect(result.stdout.trimEnd().split('\n')).toHaveLength(1);
+    const report = JSON.parse(result.stdout) as { schema: string; minAgeDays: number; exitCode: number; packages: Array<{ name: string; state: string }> };
+    expect(report.schema).toBe('conductor-doctor/1');
+    expect(report.minAgeDays).toBe(10);
+    expect(report.packages.map((each) => each.name + ' ' + each.state)).toEqual([
+      'conductor current',
+      'dep-guard current',
+      'vault-guard behind',
+      'intent-guard current',
+    ]);
+    expect(report.exitCode).toBe(1);
+    expect(result.status).toBe(1);
+  });
+
+  it('works outside a repository, from PATH alone', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const outside = tempDir();
+    mkdirSync(path.join(outside, 'node_modules', '.bin'), { recursive: true });
+
+    const result = runCli(outside, ['doctor'], allGates(tempDir()), fake.env);
+
+    expect(result.stdout).toContain('conductor doctor: not in a git repository, so the gates were looked for on PATH only.');
+    expect(result.stdout).toContain('conductor doctor: 4 current.');
+    expect(result.status).toBe(0);
+  });
+
+  it('refuses a --min-age-days that is not a whole number of days, and a --project that is not a repository, with exit 2 and no request', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const bin = allGates(tempDir());
+
+    for (const value of ['-1', '1.5', 'seven', '', '3651', '07']) {
+      const result = runCli(repo(), ['doctor', '--min-age-days=' + value], bin, fake.env);
+      expect(result.stderr).toBe('conductor: --min-age-days must be a whole number of days from 0 to 3650.\n');
+      expect(result.stdout).toBe('');
+      expect(result.status).toBe(2);
+    }
+    const missing = runCli(repo(), ['doctor', '--project', path.join(tempDir(), 'nowhere')], bin, fake.env);
+    expect(missing.stderr).toContain('--project');
+    expect(missing.status).toBe(2);
+    const unknown = runCli(repo(), ['doctor', '--install'], bin, fake.env);
+    expect(unknown.status).toBe(2);
+    expect(fake.requests()).toEqual([]);
+  });
+
+  it('reads --project as the repository whose gates are resolved', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const dir = repo();
+    stubGate(path.join(dir, 'node_modules', '.bin'), 'dep-guard', { version: '1.0.0' });
+
+    const result = runCli(tempDir(), ['doctor', '--project', dir], allGates(tempDir()), fake.env);
+
+    expect(result.stdout).toContain('dep-guard 1.0.0 (node_modules/.bin), published 2.0.0: behind. Upgrade: npm install --save-dev @vaultcompass/dep-guard@2.0.0');
+    expect(result.status).toBe(1);
+  });
+});
