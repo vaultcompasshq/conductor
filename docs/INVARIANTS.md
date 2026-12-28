@@ -6089,6 +6089,65 @@ stay untracked and silently wrong the moment one is added. And there is no
 tracked pre-commit hook in this repository running it, so the only
 enforcement is CI and whoever remembers to run `pnpm lint` before pushing.
 
+## The reusable workflow is the README's advisory job, and its ref is the single pin
+
+`.github/workflows/gates.yml` is a workflow other repositories call. It is
+a convenience layer over the Action in the same sense the Action is one
+over `conductor run`: it decides nothing, and a caller that pastes the
+README's advisory job instead gets the same run.
+
+What is held, all by reading the file (tests/reusable-workflow.test.ts):
+
+- Its only trigger is `workflow_call`, and it has one job, with the id
+  `conductor` and no `name:`, because a caller's check is named after the
+  calling job and that id, and branch protection matches the whole name
+  (tests/reusable-workflow.test.ts ("is callable and has no other trigger") and tests/reusable-workflow.test.ts ("has one job, with the id the documented check name is built from")).
+- It has no input for any of the four versions the Action installs and
+  passes none to the Action, so the ref a caller writes decides the Action
+  and, through the Action's defaults (action.yml#inputs.conductor-version),
+  the four programs
+  (tests/reusable-workflow.test.ts ("takes no version input, so the workflow ref is the single pin")).
+- It names the Action by a full commit id, never by path, and that id and
+  its version comment are the ones the README's advisory recipe prints. By
+  path, a called workflow would read `action.yml` from the caller's
+  checkout, which on a pull request is the tree under judgment
+  (tests/reusable-workflow.test.ts ("names the Action by the commit id the README recipe names") and tests/reusable-workflow.test.ts ("never names the Action by path, which in a called workflow is the caller's checkout")).
+- The job asks for `contents: read` and `pull-requests: write` and the
+  workflow level for nothing; it takes and reads no secret; every step is
+  an action pinned by full commit id and none is a script; the checkout has
+  `fetch-depth: 0` and `persist-credentials: false`; and there is no
+  `continue-on-error`, no job or step condition, no `needs` and no
+  concurrency group. A skipped job passes a required check, and a
+  swallowed exit hides a gate that could not run, which is what
+  `advisory` exists to avoid (action.yml#inputs.advisory)
+  (tests/reusable-workflow.test.ts ("asks for contents read and pull-requests write on the job, and nothing at the workflow level"), tests/reusable-workflow.test.ts ("takes no secret and reads none"), tests/reusable-workflow.test.ts ("pins every action by a full commit id with a version comment, and runs no script"), tests/reusable-workflow.test.ts ("checks out the whole history and leaves no credentials behind") and tests/reusable-workflow.test.ts ("has no continue-on-error, no job condition, no needs and no concurrency group")).
+- Every input it hands the Action is declared in `action.yml` and comes
+  from the workflow input of the same name, with the Action's own default
+  except `pr-comment`, and its one output is the Action's
+  (action.yml#outputs.verdict)
+  (tests/reusable-workflow.test.ts ("hands the Action only inputs action.yml declares, each from the input of the same name"), tests/reusable-workflow.test.ts ("keeps the Action defaults for the inputs it only passes on") and tests/reusable-workflow.test.ts ("passes back the verdict, mapped to a real output of the Action")).
+- The job is the README recipe's: the same checkout step, setup-node at
+  the same commit id, the same permissions, and the recipe's Node version
+  and time limit as defaults
+  (tests/reusable-workflow.test.ts ("is the README advisory job: the same checkout, setup-node, permissions and time limit")).
+
+NOT pinned by any test, because none of it can be observed without a run
+on a hosted runner from a calling repository, and there has been none: that
+GitHub accepts the file as a called workflow; that the check is named as
+documented; that a caller granting less than the job asks for is refused
+rather than run with less; what happens to the `pull-requests: write`
+request on a pull request from a fork, where the token is read-only; that
+the boolean and number inputs reach the Action as the strings it compares
+against; and that the `verdict` output reaches a later job of the caller
+when the called job failed. The tests also compare against `action.yml` in
+this tree, not against `action.yml` at the pinned commit, so an input
+added here after the pinned release and passed by the workflow would be
+unknown to the Action the workflow actually runs.
+
+The pin lags by design: the workflow at a release's own tag commit names
+the release before it, and is moved with the README's pins after the tag
+(CONTRIBUTING.md, the section on everywhere a version is pinned).
+
 ## Things that look like invariants and are not
 
 Recorded so a future audit does not spend time proving them.

@@ -216,6 +216,19 @@ check every hit, in the same pull request:
   stale one hands them a release this one supersedes.
 - `docs/adopter-runbook.md`, the workflow's `uses: vaultcompasshq/conductor@`
   line, for the same reason as the README's: a reader copies it as-is.
+- `.github/workflows/gates.yml`, the reusable workflow's
+  `uses: vaultcompasshq/conductor@` line and the version comment after it.
+  Inside a called workflow the Action cannot be named by path, so this file
+  names the last released tag by commit id, the same id as the README's
+  recipes, and it moves in the same pull request as they do, after the tag
+  exists. `tests/reusable-workflow.test.ts` fails when the two differ.
+- `README.md`, the `gates.yml@` ref of the caller example under "The
+  advisory job as a reusable workflow". It is the placeholder
+  `<40-character SHA>` until a commit on `main` carries the workflow with
+  the released Action pin. That commit is the merge of the pull request in
+  the item above, so its id cannot be written in that pull request: fill it
+  in, with the release in the trailing comment, in the next one. A commit id
+  that does not contain the workflow file must never be printed there.
 - `README.md`, the sample text-report output (the `conductor <version>`
   first line shown under the full-report example). It is real output the
   tag actually prints, not narration, and drifts from it the same way a
