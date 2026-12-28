@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import {
   detectPackageManager,
   doctorExitCode,
+  findRepositoryRoot,
   insideRepository,
   installCommand,
   localPackageVersion,
@@ -900,6 +901,35 @@ describe('doctor executes nothing from the repository by default', () => {
         },
       },
       {
+        title: 'a shim whose package is a workspace link out of node_modules',
+        reason: 'package-linked-from-outside',
+        words:
+          'the package is linked into node_modules from outside it, as a workspace package or a package store kept elsewhere is, and doctor does not read it or run it',
+        build: (on) => {
+          const workspace = path.join(on.repo, 'packages', 'dep-guard');
+          markerProgram(path.join(workspace, 'dist', 'cli.js'), on.marker, '1.0.0');
+          writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: '@vaultcompass/dep-guard', version: '1.0.0' }));
+          mkdirSync(path.join(on.repo, 'node_modules', '@vaultcompass'), { recursive: true });
+          symlinkSync(workspace, path.join(on.repo, 'node_modules', '@vaultcompass', 'dep-guard'));
+          markerProgram(path.join(on.repo, 'node_modules', '.bin', 'dep-guard'), on.marker, '1.0.0');
+        },
+      },
+      {
+        title: 'a bin link into a package that is a workspace link out of node_modules',
+        reason: 'package-linked-from-outside',
+        words:
+          'the package is linked into node_modules from outside it, as a workspace package or a package store kept elsewhere is, and doctor does not read it or run it',
+        build: (on) => {
+          const workspace = path.join(on.repo, 'packages', 'dep-guard');
+          markerProgram(path.join(workspace, 'dist', 'cli.js'), on.marker, '1.0.0');
+          writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: '@vaultcompass/dep-guard', version: '1.0.0' }));
+          mkdirSync(path.join(on.repo, 'node_modules', '@vaultcompass'), { recursive: true });
+          mkdirSync(path.join(on.repo, 'node_modules', '.bin'), { recursive: true });
+          symlinkSync(workspace, path.join(on.repo, 'node_modules', '@vaultcompass', 'dep-guard'));
+          symlinkSync(path.join('..', '@vaultcompass', 'dep-guard', 'dist', 'cli.js'), path.join(on.repo, 'node_modules', '.bin', 'dep-guard'));
+        },
+      },
+      {
         title: 'a shim with no package behind it',
         reason: 'package-json-missing',
         words: 'no readable package.json was found for it in node_modules, and doctor does not run it',
@@ -941,9 +971,13 @@ describe('doctor executes nothing from the repository by default', () => {
     expect(localPackageVersion(path.join(on.repo, 'node_modules', '.bin', 'dep-guard'), on.repo, '@vaultcompass/dep-guard')).toMatchObject({
       version: { text: '1.4.2' },
     });
-    expect(localPackageVersion(path.join(on.repo, 'node_modules', '.bin', 'missing'), on.repo, '@vaultcompass/dep-guard')).toEqual({
-      reason: 'bin-outside-node-modules',
-    });
+    // A .bin entry that resolves to nothing has its own reason: it is not a link out of node_modules.
+    symlinkSync(path.join(on.repo, 'node_modules', 'gone'), path.join(on.repo, 'node_modules', '.bin', 'broken'));
+    for (const entry of ['missing', 'broken']) {
+      expect(localPackageVersion(path.join(on.repo, 'node_modules', '.bin', entry), on.repo, '@vaultcompass/dep-guard')).toEqual({
+        reason: 'bin-link-broken',
+      });
+    }
   });
 
   it('a checkout shaped like a pull request cannot put a word of its own in the output or choose a program', async () => {
@@ -971,6 +1005,201 @@ describe('doctor executes nothing from the repository by default', () => {
       expect(output).not.toContain(on.repo);
     }
     expect(existsSync(on.marker)).toBe(false);
+  });
+});
+
+describe('the repository root is found without starting git', () => {
+  it('is the nearest directory above with a .git directory or file, and null when there is none', () => {
+    const top = tempDir();
+    mkdirSync(path.join(top, '.git'));
+    mkdirSync(path.join(top, 'a', 'b'), { recursive: true });
+    const worktree = path.join(top, 'a', 'linked');
+    mkdirSync(path.join(worktree, 'src'), { recursive: true });
+    writeFileSync(path.join(worktree, '.git'), 'gitdir: ' + path.join(top, '.git', 'worktrees', 'linked') + '\n');
+
+    expect(findRepositoryRoot(top)).toBe(top);
+    expect(findRepositoryRoot(path.join(top, 'a', 'b'))).toBe(top);
+    expect(findRepositoryRoot(path.join(worktree, 'src'))).toBe(worktree);
+    expect(findRepositoryRoot(tempDir())).toBeNull();
+  });
+
+  it('does not read the .git entry: a config naming another work tree, and a gitfile naming another directory, move nothing', () => {
+    const top = tempDir();
+    const other = tempDir();
+    mkdirSync(path.join(top, '.git'));
+    writeFileSync(path.join(top, '.git', 'config'), '[core]\n\tworktree = ' + other + '\n');
+    const withFile = tempDir();
+    writeFileSync(path.join(withFile, '.git'), 'gitdir: ' + other + '\n');
+
+    expect(findRepositoryRoot(top)).toBe(top);
+    expect(findRepositoryRoot(withFile)).toBe(withFile);
+  });
+});
+
+describe('containment is decided by file identity, not by how a path is spelled', () => {
+  // Whether this file system folds letter case, found out here rather than
+  // assumed from the platform: the same directory answers to both spellings.
+  const probe = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'conductor-doctor-Case-')));
+  let folds = false;
+  try {
+    folds = statSync(probe.replace('conductor-doctor-Case-', 'CONDUCTOR-DOCTOR-CASE-')).ino === statSync(probe).ino;
+  } catch {
+    folds = false;
+  }
+  rmSync(probe, { recursive: true, force: true });
+  const onFoldingFileSystem = folds ? it : it.skip;
+  const shout = (dir: string): string => dir.replace('conductor-doctor-', 'CONDUCTOR-DOCTOR-');
+
+  onFoldingFileSystem('reads a path written in another letter case as inside, and does not run the gate found through it', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    markerProgram(path.join(on.repo, 'tools', 'bin', 'dep-guard'), on.marker, '1.0.0');
+    const spelled = path.join(shout(on.repo), 'TOOLS', 'bin');
+
+    expect(spelled.startsWith(on.repo)).toBe(false);
+    expect(insideRepository(path.join(spelled, 'dep-guard'), on.repo)).toBe(true);
+    expect(insideRepository(path.join(on.repo, 'tools', 'bin', 'dep-guard'), shout(on.repo))).toBe(true);
+    expect(pathOutsideRepository(spelled + path.delimiter + on.globalBin, on.repo)).toBe(on.globalBin);
+
+    const report = await doctor(on, registry({}).get, { pathValue: spelled + path.delimiter + on.globalBin });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', versionUnknownReason: 'inside-repository-not-run', executed: false });
+    expect(existsSync(on.marker)).toBe(false);
+  });
+
+  it('reads a path that reaches the repository through a linked directory as inside', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    markerProgram(path.join(on.repo, 'tools', 'bin', 'dep-guard'), on.marker, '1.0.0');
+    const outside = tempDir();
+    symlinkSync(on.repo, path.join(outside, 'alias'));
+    symlinkSync(path.join(on.repo, 'tools'), path.join(outside, 'tools-alias'));
+
+    for (const through of [path.join(outside, 'alias', 'tools', 'bin'), path.join(outside, 'tools-alias', 'bin')]) {
+      expect(insideRepository(path.join(through, 'dep-guard'), on.repo)).toBe(true);
+      expect(pathOutsideRepository(through + path.delimiter + on.globalBin, on.repo)).toBe(on.globalBin);
+      const report = await doctor(on, registry({}).get, { pathValue: through + path.delimiter + on.globalBin });
+      expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', versionUnknownReason: 'inside-repository-not-run', executed: false });
+    }
+    // The root named through the link is the same directory too.
+    expect(insideRepository(path.join(on.repo, 'tools', 'bin', 'dep-guard'), path.join(outside, 'alias'))).toBe(true);
+    expect(insideRepository(path.join(on.globalBin, 'vault-guard'), path.join(outside, 'alias'))).toBe(false);
+    // A root that cannot be identified vouches for nothing.
+    expect(insideRepository(path.join(on.globalBin, 'vault-guard'), path.join(outside, 'no-such-root'))).toBe(true);
+    expect(existsSync(on.marker)).toBe(false);
+  });
+});
+
+describe('a gate that is run is run away from the repository', () => {
+  /** A gate outside the tree that tries what a working directory lets it try, records where it ran, then answers. */
+  function curiousGate(on: Machine, record: string): void {
+    writeFileSync(
+      path.join(on.globalBin, 'dep-guard'),
+      [
+        '#!/bin/sh',
+        './helper-from-the-tree >/dev/null 2>&1',
+        './node_modules/.bin/helper-from-the-tree >/dev/null 2>&1',
+        'node_modules/.bin/helper-from-the-tree >/dev/null 2>&1',
+        '{ pwd -P; echo "PWD=$PWD"; echo "OLDPWD=${OLDPWD-unset}"; echo "INIT_CWD=${INIT_CWD-unset}"; echo "PATH=$PATH"; } > ' + JSON.stringify(record),
+        'echo 1.0.0',
+        '',
+      ].join('\n')
+    );
+    chmodSync(path.join(on.globalBin, 'dep-guard'), 0o755);
+  }
+
+  it('starts a PATH gate from the file system root, with PWD to match and no OLDPWD or INIT_CWD, so a relative program in the tree is not reached', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    markerProgram(path.join(on.repo, 'helper-from-the-tree'), on.marker);
+    markerProgram(path.join(on.repo, 'node_modules', '.bin', 'helper-from-the-tree'), on.marker);
+    const record = path.join(on.globalBin, '..', 'where.log');
+    curiousGate(on, record);
+    const saved = { OLDPWD: process.env.OLDPWD, INIT_CWD: process.env.INIT_CWD, PWD: process.env.PWD };
+    process.env.OLDPWD = on.repo;
+    process.env.INIT_CWD = on.repo;
+    process.env.PWD = on.repo;
+    let report: DoctorReport;
+    try {
+      report = await doctor(on, registry({}).get);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'current', installed: '1.0.0', executed: true });
+    const root = path.parse(on.globalBin).root;
+    expect(readFileSync(record, 'utf8').split('\n').slice(0, 5)).toEqual([root, 'PWD=' + root, 'OLDPWD=unset', 'INIT_CWD=unset', 'PATH=' + on.globalBin]);
+    expect(existsSync(on.marker)).toBe(false);
+  });
+
+  it('runs the resolved file, not the link it was found through', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    const lib = path.join(on.globalBin, '..', 'lib', 'dep-guard-cli');
+    const record = path.join(on.globalBin, '..', 'argv0.log');
+    mkdirSync(path.dirname(lib), { recursive: true });
+    writeFileSync(lib, ['#!/bin/sh', 'echo "$0" > ' + JSON.stringify(record), 'echo 1.0.0', ''].join('\n'));
+    chmodSync(lib, 0o755);
+    symlinkSync(lib, path.join(on.globalBin, 'dep-guard'));
+
+    const report = await doctor(on, registry({}).get);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'current', executed: true });
+    expect(readFileSync(record, 'utf8').trim()).toBe(realpathSync.native(lib));
+  });
+
+  it('does not search a relative or empty PATH entry at all', async () => {
+    // This test process runs at the root of this package, whose own
+    // node_modules/.bin holds a real dep-guard: a relative entry would find it.
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    expect(existsSync(path.join('node_modules', '.bin', 'dep-guard'))).toBe(true);
+
+    const report = await doctor(on, registry({}).get, {
+      pathValue: ['', '.', path.join('node_modules', '.bin'), on.globalBin].join(path.delimiter),
+    });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', executed: false });
+    expect(byName(report, 'vault-guard')).toMatchObject({ state: 'current', executed: true });
+  });
+
+  it('keeps the repository as the working directory for a policy command under --run-policy-commands', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const record = path.join(on.globalBin, '..', 'where.log');
+    const command = path.join(on.repo, 'tools', 'dep-guard');
+    mkdirSync(path.dirname(command), { recursive: true });
+    writeFileSync(command, ['#!/bin/sh', 'pwd -P > ' + JSON.stringify(record), 'echo 1.0.0', ''].join('\n'));
+    chmodSync(command, 0o755);
+    writeFileSync(path.join(on.repo, '.guardrails.yaml'), policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command])['.guardrails.yaml'] as string);
+
+    const report = await doctor(on, registry({}).get, { runPolicyCommands: true });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'current', source: 'policy', executed: true });
+    expect(readFileSync(record, 'utf8').trim()).toBe(realpathSync.native(on.repo));
+  });
+});
+
+describe('files of the repository are read guardedly', () => {
+  it('does not read a root package.json through a link', () => {
+    const on = machine({ files: { 'elsewhere.json': JSON.stringify({ packageManager: 'pnpm@9.15.9' }) } });
+    symlinkSync(path.join(on.repo, 'elsewhere.json'), path.join(on.repo, 'package.json'));
+    const device = machine();
+    symlinkSync('/dev/zero', path.join(device.repo, 'package.json'));
+
+    expect(detectPackageManager(on.repo)).toEqual({ project: 'npm', global: 'npm', basis: 'default' });
+    // A link to an endless device would hang an unguarded read; this returns.
+    expect(detectPackageManager(device.repo)).toEqual({ project: 'npm', global: 'npm', basis: 'default' });
+  });
+
+  it('does not read a policy file through a link, and says the policy could not be read', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    symlinkSync('/dev/zero', path.join(on.repo, '.guardrails.yaml'));
+
+    const report = await doctor(on, registry({}).get);
+
+    expect(report.policyReadable).toBe(false);
+    expect(report.packages.map((each) => each.state)).toEqual(['current', 'current', 'current', 'current']);
   });
 });
 

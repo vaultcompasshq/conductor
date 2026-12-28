@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The umbrella's command-line entry point: "init" and "run", and "doctor",
-// which reports installed and published versions and is the only command
-// that reaches a network (src/doctor.ts, loaded inside its own action).
+// which reports installed and published versions and is the only command in
+// which conductor itself makes a network request (src/doctor.ts, loaded
+// inside its own action). The gates a run starts make their own.
 //
 // Nothing here decides anything. init.ts decides what to write, run.ts
 // decides what to run, exit-codes.ts decides the exit code, and this file
@@ -342,14 +343,17 @@ const RUN_HELP_EXAMPLES = [
  */
 const DOCTOR_HELP_NOTES = [
   '',
-  'The only command that uses a network. It sends four GET requests to',
+  'The only command in which conductor itself makes a network request (the',
+  'gates a run starts make their own). It sends four GET requests to',
   'registry.npmjs.org, one per package name, and nothing else: no version, no',
   'path, nothing from the repository. A registry setting (.npmrc) is not read,',
   'so a private mirror is not asked.',
   '',
   'What it runs: a gate binary found on PATH outside the repository, with',
-  '--version, and nothing else. A gate in node_modules/.bin is not run: its',
-  'version is read from its package.json. A program a policy command: names is',
+  '--version, and nothing else: no git, and nothing from the repository. That',
+  'gate is started from a directory outside the repository, with a PATH that',
+  'has no entry inside it. A gate in node_modules/.bin is not run: its version',
+  'is read from its package.json. A program a policy command: names is',
   'not run unless --run-policy-commands is passed. A gate the policy does not',
   'enable is not looked for. A copy on PATH that is inside the repository is',
   'not run.',
@@ -1376,24 +1380,37 @@ export function buildProgram(): Command {
         if (!/^(0|[1-9]\d{0,3})$/.test(options.minAgeDays) || Number(options.minAgeDays) > 3650) {
           throw new Error('--min-age-days must be a whole number of days from 0 to 3650.');
         }
-        // An explicit --project is a usage error when it does not resolve,
-        // as on run and init. With none, a directory that is not in a
-        // repository is not an error here: the question "what is installed
-        // on this machine" has an answer without one, from PATH alone.
-        let root: string | null;
-        if (options.project !== undefined) {
-          root = resolveProjectRoot(process.cwd(), options.project);
-        } else {
-          try {
-            root = repoRoot(process.cwd());
-          } catch {
-            root = null;
-          }
-        }
         // THE ONLY IMPORT OF src/doctor.ts, and through it of the registry
         // lookup: inside this action, so no other command loads either
         // (tests/doctor-cli.test.ts).
-        const { fetchGet, renderDoctorText, runDoctor } = await import('./doctor.js');
+        const { fetchGet, findRepositoryRoot, renderDoctorText, runDoctor } = await import('./doctor.js');
+        // THE ROOT IS FOUND WITH THE FILE SYSTEM ALONE, never with
+        // repoRoot(): that starts git, found on PATH and run in the
+        // checkout, and doctor starts nothing a checkout could have placed.
+        // run and init keep repoRoot(). An explicit --project that is not a
+        // directory in a repository is a usage error, as on run and init.
+        // With none, a directory outside any repository is not an error
+        // here: "what is installed on this machine" has an answer without
+        // one, from PATH alone.
+        let root: string | null;
+        if (options.project !== undefined) {
+          const resolved = path.resolve(process.cwd(), options.project);
+          let isDirectory = false;
+          try {
+            isDirectory = statSync(resolved).isDirectory();
+          } catch {
+            // Not there at all: the same refusal.
+          }
+          if (!isDirectory) {
+            throw new Error(`--project ${options.project}: not a directory (resolved to ${resolved}).`);
+          }
+          root = findRepositoryRoot(resolved);
+          if (root === null) {
+            throw new Error(`--project ${options.project}: not inside a git repository (resolved to ${resolved}).`);
+          }
+        } else {
+          root = findRepositoryRoot(process.cwd());
+        }
         const report = await runDoctor({
           repoRoot: root,
           cwd: process.cwd(),

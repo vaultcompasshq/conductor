@@ -845,30 +845,51 @@ does not use `node_modules/.bin`; doctor does not model that run.
 **What doctor runs.** A run executes the gates; doctor is a status command,
 often the first thing run in a checkout nobody has vetted, so by default it
 starts no program the repository holds or names. Exactly this is executed:
-a gate binary found on `PATH` outside the repository, with `--version`,
-under a 10 second limit, and nothing else unless
-`--run-policy-commands` is passed.
+a gate binary found on an absolute `PATH` entry outside the repository,
+with `--version`, under a 10 second limit, and nothing else unless
+`--run-policy-commands` is passed. In particular:
 
+- No git is started. The repository root is the nearest directory, from the
+  working directory (or `--project`) upward, that has a `.git` directory or
+  file, found with the file system alone; the `.git` entry is not read, so a
+  `core.worktree` in its configuration moves nothing. `conductor run` and
+  `conductor init` find the root with git, as before.
 - A gate in `node_modules/.bin` is not run. Its version is read from the
   installed package's own `package.json`: the `.bin` entry is followed, the
   file it leads to must be inside the repository's `node_modules`, the
-  package's name must be the expected one and its version must be a version.
-  Anything else is `version-unknown`, with the reason on the line.
+  `package.json` must be a regular file that names the expected package,
+  and its version must be a version. Anything else is `version-unknown`,
+  with the reason on the line. That version is the `package.json`'s word:
+  it is not verified against the program in `.bin`, and a repository can
+  write any version there. A package that `node_modules` only links to (a
+  workspace package, or a package store kept outside `node_modules`) is not
+  read either, and the line says that it is linked from outside.
 - A gate whose policy entry names a `command:` is not run. It is reported
   as `policy-command-not-run`, with the published version, and the exit
   code is not changed by it. `--run-policy-commands` makes doctor run that
-  program with `--version` and compare as usual.
+  program with `--version`, from the repository root, and compare as usual.
 - A gate the policy does not enable is not looked for at all, with or
   without the flag. It is reported as `disabled`, with the published
   version.
-- A copy on `PATH` that is inside the repository, by its path as written or
-  by the file a link leads to, is not run: `version-unknown`. When the
-  repository root is a directory that also holds the global installs (a home
-  directory under git, say), every gate reads this way.
-- A gate that is run gets a `PATH` with every entry inside the repository,
-  and every relative entry, removed, so the interpreter its first line names
-  is not found in the tree.
+- Only absolute `PATH` entries are searched; an empty or relative entry
+  means the working directory and is skipped. A copy found on `PATH` that
+  is inside the repository is not run: `version-unknown`. Inside is decided
+  by which directory a path is, not by how it is spelled, for the path as
+  written and for the file a link leads to, so another letter case or a
+  linked directory does not make a path read as outside; a path that cannot
+  be resolved counts as inside. When the repository root is a directory
+  that also holds the global installs (a home directory under git, say),
+  every gate reads this way.
+- A gate that is run is started by the resolved path that was checked, from
+  the root of its file system rather than from the repository, with `PWD`
+  set to that directory, `OLDPWD` and `INIT_CWD` removed, and a `PATH`
+  with every entry inside the repository, and every empty or relative
+  entry, removed. So neither the interpreter its first line names nor a
+  file read from the working directory comes from the tree. What that
+  program itself reads before it answers `--version` is its own business.
 
+The policy file and the root `package.json` are read only when they are
+regular files of at most 1 MiB, never through a link.
 Nothing read from the repository is printed as text: the policy file
 contributes which gates are enabled and whether a command is named, a
 `package.json` a validated version or one of four fixed package manager
@@ -893,7 +914,7 @@ One state per line:
 | `not-installed` | nothing was found; the line says where it looked |
 | `disabled` | `.guardrails.yaml` does not enable the gate, so it was not looked for |
 | `policy-command-not-run` | `.guardrails.yaml` names a `command:` for the gate, and it was not run; pass `--run-policy-commands` to ask it |
-| `version-unknown` | a copy was found and its version could not be had: it was run and did not answer with a version, or it is inside the repository and what doctor may read there did not give one; the line says which |
+| `version-unknown` | a copy was found and its version could not be had: it was run and did not answer with a version, or it is inside the repository and what doctor may read there did not give one; the line says which (among them: the `.bin` entry leads outside `node_modules` or nowhere, the package is linked from outside `node_modules`, no readable `package.json`, another package's name, a version that is not one, a copy on `PATH` inside the repository) |
 | `lookup-failed` | the registry could not be asked or its answer could not be used; the line says which (not reached, no answer within 10 seconds, a status that is not 200, a document over 8 MiB, a document that could not be read, no release old enough). Never `current` |
 
 Versions are compared as numbers, component by component: 1.10.0 is newer
@@ -913,8 +934,10 @@ conductor run from a build directory: nothing conductor could suggest would
 update either. A `PATH` entry that is another project's
 `node_modules/.bin` reads as a global install.
 
-**What is sent.** This is the only conductor command that uses a network;
-`conductor run` and `conductor init` stay offline. It makes four GET
+**What is sent.** This is the only command in which conductor itself makes a
+network request. `conductor run` and `conductor init` make none of their
+own; the gates a run starts make theirs (osv-scanner asks its advisory
+service, for one). doctor makes four GET
 requests, to `https://registry.npmjs.org/@vaultcompass%2f<name>` for
 conductor, dep-guard, vault-guard and intent-guard, and sends nothing else:
 no version, no path, nothing from the repository, no header beyond what
@@ -949,7 +972,16 @@ Exit codes, with the meanings the other commands give them:
 - **2** the command could not give a whole answer: one or more lookups
   failed, an installed version could not be read, or the command line was
   refused. A failed lookup outranks a package that is behind, as a gate that
-  could not run outranks one that blocked.
+  could not run outranks one that blocked. A failed lookup counts on every
+  line, a `disabled` gate's included. A `--min-age-days` so large that no
+  release is old enough is a failed lookup for that package, so it exits 2
+  as well.
+
+`version-unknown` exits 2 and `policy-command-not-run` does not, though
+doctor declined to run a program in both. The difference is what the reader
+can do: the second is doctor's own default and one flag resolves it, so it
+is a statement, not a failure; the first has no flag, and the command ends
+without being able to say whether that gate is current.
 
 `--json` prints one object. Its shape is `conductor-doctor/1`:
 
@@ -991,8 +1023,10 @@ Exit codes, with the meanings the other commands give them:
   the version could not be read. `versionUnknownReason` is null unless the
   state is `version-unknown`, then one of `probe-failed`,
   `bin-outside-node-modules`, `package-json-missing`,
+  `bin-link-broken`, `package-linked-from-outside`,
   `package-name-mismatch`, `version-not-a-version`,
-  `inside-repository-not-run`, `no-safe-probe`. `executed` is whether
+  `inside-repository-not-run`, `no-path-outside-repository`,
+  `no-safe-probe`. `executed` is whether
   doctor started that package's binary; it is false for every copy inside
   the repository, and true for a policy command only under
   `--run-policy-commands`. `source` is `self` (conductor), `node_modules`, `path`, `policy`

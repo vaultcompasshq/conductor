@@ -8762,7 +8762,9 @@ here reaches a caller who does not pass the flag.
 
 Unreleased, issue 185. `conductor doctor` compares the installed conductor
 and family gates with what the public npm registry has published. It is the
-one place this package reaches a network, and three rules hold it there. A
+one place conductor itself makes a network request (the gates a run starts
+make their own: osv-scanner asks its advisory service, for one), and three
+rules hold it there. A
 fourth is about the other side: what doctor may start on the machine.
 
 A RUN AND AN INIT NEVER LOAD THE LOOKUP. The network call is in one module
@@ -8773,8 +8775,10 @@ doctor command's action (src/cli.ts#buildProgram), so no other command even
 loads the code. Held by reading the imports of every file under `src/`:
 tests/doctor-cli.test.ts ("only src/doctor.ts imports the registry lookup"),
 tests/doctor-cli.test.ts ("only src/cli.ts loads src/doctor.ts, once, with a
-dynamic import inside the doctor action") and tests/doctor-cli.test.ts ("no
-other source file names a network API"); and through the built CLI with the
+dynamic import inside the doctor action"), tests/doctor-cli.test.ts ("no
+source file loads a module any other way: no require call and no
+createRequire") and tests/doctor-cli.test.ts ("no other source file names a
+network API"); and through the built CLI with the
 global fetch replaced by a recorder: tests/doctor-cli.test.ts ("a run and an
 init make no request, through the built CLI"). The lookup takes the call as
 a parameter (src/registry-lookup.ts#HttpGet), so no test reaches a network.
@@ -8856,18 +8860,62 @@ file does not exist:
  - a gate the policy does not enable is not looked for by any route, flag
    or no flag: tests/doctor.test.ts ("does not look for a gate the policy
    disables: not in node_modules, not on PATH, not at its command");
+ - git is never started. The repository root is found with the file system
+   alone (src/doctor.ts#findRepositoryRoot): the nearest directory upward
+   with a `.git` directory or file, whose contents are not read. The root
+   used to come from `git rev-parse`, which starts a `git` found on
+   `PATH` with the checkout as its working directory, so a checkout that
+   carried a program of that name behind a relative or in-tree `PATH`
+   entry had it started, and a `core.worktree` in the checkout's own
+   configuration could name another directory as the root. run and init
+   still use git. Through the built CLI, with no git on `PATH` but marker
+   programs: tests/doctor-cli.test.ts ("starts no git: a git program the
+   checkout placed on PATH is never run, and the root is still found") and
+   tests/doctor-cli.test.ts ("is not moved by a .git/config that names
+   another work tree"); and tests/doctor.test.ts ("does not read the .git
+   entry: a config naming another work tree, and a gitfile naming another
+   directory, move nothing");
+ - only absolute `PATH` entries are searched (an empty or relative one is
+   the working directory): tests/doctor.test.ts ("does not search a relative
+   or empty PATH entry at all");
  - a copy found on `PATH` is run only when neither its path as written nor
    the file it resolves to is inside the repository
-   (src/doctor.ts#insideRepository; a path that cannot be resolved counts as
-   inside): tests/doctor.test.ts ("does not run a copy on PATH that is
-   inside the repository, as written or through a link");
- - a gate that is run is given a `PATH` without the entries inside the
-   repository and without relative ones
-   (src/doctor.ts#pathOutsideRepository, passed through
-   src/gate-runner.ts#probeInstalledVersion), so the interpreter its first
-   line names is not taken from the tree: tests/doctor.test.ts ("gives a
-   gate it does run a PATH with no entry inside the repository, so its
-   script cannot start a program from the tree").
+   (src/doctor.ts#insideRepository). INSIDE IS FILE IDENTITY, not a string
+   comparison: a path is inside when a directory above it is the root's own
+   device and inode, so another letter case or Unicode form on a file system
+   that folds them, and a route through a linked directory, read as inside;
+   what cannot be resolved or identified counts as inside:
+   tests/doctor.test.ts ("does not run a copy on PATH that is inside the
+   repository, as written or through a link"), tests/doctor.test.ts ("reads
+   a path that reaches the repository through a linked directory as inside")
+   and, with a case-variant path that runs only on a file system found at
+   run time to fold case and is skipped elsewhere, tests/doctor.test.ts
+   (describe block "containment is decided by file identity, not by how a
+   path is spelled");
+ - what is vetted is what is spawned: the probe's command is resolved to
+   one absolute path, the check reads that path, and the spawn is handed
+   it: tests/doctor.test.ts ("runs the resolved file, not the link it was
+   found through");
+ - a gate that is run is started from the root of its file system, not from
+   the repository, with `PWD` to match and `OLDPWD` and `INIT_CWD`
+   removed, and with a `PATH` without the entries inside the repository
+   and without relative ones (src/doctor.ts#pathOutsideRepository; the
+   working directory and the environment are parameters of
+   src/gate-runner.ts#probeInstalledVersion), so neither the interpreter its
+   first line names nor a program or file relative to the working directory
+   is taken from the tree: tests/doctor.test.ts ("gives a gate it does run a
+   PATH with no entry inside the repository, so its script cannot start a
+   program from the tree") and tests/doctor.test.ts ("starts a PATH gate
+   from the file system root, with PWD to match and no OLDPWD or INIT_CWD,
+   so a relative program in the tree is not reached"). A policy command
+   under the flag keeps the repository as its working directory:
+   tests/doctor.test.ts ("keeps the repository as the working directory for
+   a policy command under --run-policy-commands");
+ - the policy file and the root package.json are read only as regular files
+   under a size cap, never through a link, so a link to a device cannot
+   hold the command: tests/doctor.test.ts ("does not read a root
+   package.json through a link") and tests/doctor.test.ts ("does not read a
+   policy file through a link, and says the policy could not be read").
 
 So what doctor starts by default is a gate binary on `PATH` outside the
 repository, with `--version`, through the same probe
@@ -8888,9 +8936,17 @@ NOT claimed. That doctor models a pull-request run, where
 read, not verified, and a repository can write any version there; what it
 cannot do is get the program started. That a gate on `PATH` outside the
 repository is trustworthy: it is the machine's own install, and it is run.
-That the probe's working directory is outside the tree: it is the
-repository root, as in a run. That an environment variable the user's shell
-already carries (`NODE_OPTIONS`, say) is cleared. That the registry's answer is true:
+What that gate's own program reads before it answers `--version`: its
+configuration discovery, if it has any, is its own. That every version
+manager is neutral: one that reads a file from the directory it is started
+in, or above it, is what the neutral working directory is meant to take the
+repository away from, and one that reads `PWD` gets the same answer, but
+one that finds the checkout some other way is not covered. That an
+environment variable the user's shell already carries (`NODE_OPTIONS`,
+say) is cleared. That a directory which is not a clone cannot plant a
+nearer root: git does not check out a path named `.git`, an unpacked
+archive can hold one. That a workspace-linked gate gets a version: it is
+`version-unknown` for as long as the layout stays, which exits 2. That the registry's answer is true:
 it is read over TLS from one fixed host and nothing in it is verified
 further. That the suggested command suits a machine whose `PATH` holds
 another project's `node_modules/.bin`. Nothing here installs anything.

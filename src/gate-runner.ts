@@ -1991,20 +1991,22 @@ function probeVersion(
  * The version `conductor run` would report for a resolved gate binary, or
  * null when it cannot be read or the probe was stopped at `timeoutMs`. The
  * same probe runGate makes, exported for `conductor doctor` (issue 185) so
- * the two cannot disagree about which version a binary is. `env` is the
- * environment the probe starts from: doctor passes one whose PATH has no
- * entry inside the repository, so a script's interpreter line cannot pick a
- * program out of the tree. THE CALLER decides whether the binary may be run
- * at all; this function runs what it is given.
+ * the two cannot disagree about which version a binary is. `cwd` is the
+ * probe's working directory, a parameter because doctor does not use the
+ * repository root for a gate found on PATH. `env` is the environment the
+ * probe starts from: doctor passes one whose PATH has no entry inside the
+ * repository, so a script's interpreter line cannot pick a program out of
+ * the tree. THE CALLER decides whether the binary may be run at all, and
+ * from where; this function runs what it is given.
  */
 export function probeInstalledVersion(
   binary: ResolvedBinary,
   product: Product,
-  repoRoot: string,
+  cwd: string,
   timeoutMs: number,
   env?: NodeJS.ProcessEnv
 ): string | null {
-  const probed = probeVersion(binary, product, repoRoot, { ms: timeoutMs, source: 'override' }, undefined, env);
+  const probed = probeVersion(binary, product, cwd, { ms: timeoutMs, source: 'override' }, undefined, env);
   return probed.kind === 'version' ? probed.value : null;
 }
 

@@ -21,7 +21,11 @@
 //    as policy-command-not-run, unless --run-policy-commands was passed;
 //  - a gate the policy does not enable is not looked for at all;
 //  - a gate found on PATH is run with --version only when neither the path
-//    as written nor the file it resolves to is inside the repository.
+//    as written nor the file it resolves to is inside the repository
+//    (insideRepository, by file identity), and then from a neutral working
+//    directory with a PATH that has no entry inside the repository;
+//  - git is never started: the repository root is found with the file
+//    system alone (findRepositoryRoot).
 //
 // So the only programs doctor starts by default are gate binaries on PATH
 // outside the repository, each with --version under a time limit.
@@ -32,6 +36,7 @@ import path from 'node:path';
 import { escapeNonAscii, oneLine } from './escape.js';
 import { EXIT_BLOCKED, EXIT_COULD_NOT_RUN, EXIT_OK } from './exit-codes.js';
 import { probeInstalledVersion, resolutionPlace } from './gate-runner.js';
+import { absolutePathEntries } from './git.js';
 import { DEFAULT_STAGE_FOR_ROLE, MissingPolicyError, POLICY_FILE_NAME, loadPolicy } from './policy.js';
 import type { GatePolicy, GateRole, Policy } from './policy.js';
 import {
@@ -65,6 +70,12 @@ export type VersionUnknownReason =
   | 'probe-failed'
   /** The node_modules/.bin entry resolves to a file outside the repository's node_modules. */
   | 'bin-outside-node-modules'
+  /** The node_modules/.bin entry is a link that resolves to nothing. */
+  | 'bin-link-broken'
+  /** The package is linked into node_modules from outside it: a workspace package, or a store kept elsewhere. */
+  | 'package-linked-from-outside'
+  /** No PATH entry outside the repository is left to run a gate with. */
+  | 'no-path-outside-repository'
   /** No readable package.json was found for the installed package. */
   | 'package-json-missing'
   /** The package.json found is another package's. */
@@ -228,15 +239,12 @@ export function detectPackageManager(repoRoot: string | null): DoctorReport['pac
   if (repoRoot === null) {
     return withGlobal('npm', 'default');
   }
-  try {
-    const manifest: unknown = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-    const field = (manifest as { packageManager?: unknown } | null)?.packageManager;
-    const named = typeof field === 'string' ? MANAGERS.find((each) => field.startsWith(each + '@')) : undefined;
-    if (named !== undefined) {
-      return withGlobal(named, 'packageManager');
-    }
-  } catch {
-    // No package.json, or not JSON: the lockfiles decide.
+  // The guarded read: a regular file under the size cap, never through a
+  // link. No package.json, or one that is not that: the lockfiles decide.
+  const field = readManifest(repoRoot)?.packageManager;
+  const named = typeof field === 'string' ? MANAGERS.find((each) => field.startsWith(each + '@')) : undefined;
+  if (named !== undefined) {
+    return withGlobal(named, 'packageManager');
   }
   for (const [file, manager] of LOCKFILES) {
     if (isFile(path.join(repoRoot, file))) {
@@ -304,9 +312,26 @@ interface Installed {
   executed: boolean;
 }
 
+/** The largest policy file or package.json doctor reads. */
+const MAX_READ_BYTES = 1024 * 1024;
+
+/**
+ * The policy, read only when the file is a regular file under the size cap:
+ * a link is not followed, so one pointing at a device or a pipe cannot hold
+ * the command. No file is no policy; anything else that is not readable is
+ * an unreadable policy, and resolution goes on without it.
+ */
 function readPolicy(repoRoot: string | null): { policy: Policy | null; readable: boolean } {
   if (repoRoot === null) {
     return { policy: null, readable: true };
+  }
+  try {
+    const info = lstatSync(path.join(repoRoot, POLICY_FILE_NAME));
+    if (!info.isFile() || info.size > MAX_READ_BYTES) {
+      return { policy: null, readable: false };
+    }
+  } catch (error) {
+    return { policy: null, readable: (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' };
   }
   try {
     return { policy: loadPolicy(repoRoot), readable: true };
@@ -315,30 +340,93 @@ function readPolicy(repoRoot: string | null): { policy: Policy | null; readable:
   }
 }
 
-/** Whether target is dir itself or under it. Both as given: the caller decides which are resolved. */
+/**
+ * The repository root above a directory, FOUND WITH THE FILE SYSTEM ALONE:
+ * the nearest directory, from start upward, that has a .git entry which is a
+ * directory or a file (a linked worktree and a submodule have a file). Null
+ * when there is none.
+ *
+ * Not "git rev-parse": that starts git, found on PATH and run in the
+ * checkout, and a checkout can carry a program of that name; and git reads
+ * the checkout's own configuration, where core.worktree can name another
+ * directory as the root. The .git entry is only checked for existing: its
+ * contents are never read or followed. git does not check out a path named
+ * .git, so a clone cannot plant a nearer root of its own.
+ */
+export function findRepositoryRoot(start: string): string | null {
+  let dir = path.resolve(start);
+  for (;;) {
+    try {
+      const info = lstatSync(path.join(dir, '.git'));
+      if (info.isDirectory() || info.isFile()) {
+        return dir;
+      }
+    } catch {
+      // No .git here: look one directory up.
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      return null;
+    }
+    dir = parent;
+  }
+}
+
+/** Whether target is dir itself or under it, as strings. Only for two paths resolved the same way. */
 function isInside(target: string, dir: string): boolean {
   return target === dir || target.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 }
 
+/** A file's identity on its file system, or null when it cannot be had. */
+function identityOf(target: string): string | null {
+  try {
+    const info = statSync(target, { bigint: true });
+    return info.ino === 0n ? null : info.dev + ':' + info.ino;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether a file belongs to the repository for the purpose of "do not run
- * it": the path as written is under the root, or the file it resolves to is.
- * Either is enough, so a link out of the tree and a link into it are both
- * inside. A path that cannot be resolved is inside: not running is the safe
+ * it". Decided BY FILE IDENTITY, never by comparing path strings: the root
+ * is one directory on one device, and a path is inside when any directory
+ * above it IS that directory, whatever the path is spelled like. So a path
+ * written in another letter case or Unicode form on a file system that
+ * folds them is inside, where a string comparison called it outside.
+ *
+ * Both the path as written and the file it resolves to are walked, so a
+ * link out of the tree and a link into it are both inside. Anything that
+ * cannot be resolved or identified is inside: not running is the safe
  * reading.
  */
 export function insideRepository(file: string, root: string): boolean {
-  const written = path.resolve(file);
-  if (isInside(written, path.resolve(root))) {
+  const rootIdentity = identityOf(root);
+  if (rootIdentity === null) {
     return true;
   }
+  const written = path.resolve(file);
+  let real: string;
   try {
-    const real = realpathSync(written);
-    const realRoot = realpathSync(root);
-    return isInside(real, path.resolve(root)) || isInside(real, realRoot) || isInside(written, realRoot);
+    real = realpathSync.native(written);
   } catch {
     return true;
   }
+  for (const start of [written, real]) {
+    let dir = start;
+    for (;;) {
+      const identity = identityOf(dir);
+      if (identity === null || identity === rootIdentity) {
+        return true;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+        break;
+      }
+      dir = parent;
+    }
+  }
+  return false;
 }
 
 /**
@@ -355,15 +443,12 @@ export function pathOutsideRepository(pathValue: string, root: string): string {
     .join(path.delimiter);
 }
 
-/** The largest package.json read from node_modules. */
-const MAX_MANIFEST_BYTES = 1024 * 1024;
-
 /** A package.json as a record, or null: not a regular file, too large, not JSON, not an object. Never throws. */
 function readManifest(dir: string): Record<string, unknown> | null {
   try {
     const file = path.join(dir, 'package.json');
     const info = lstatSync(file);
-    if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) {
+    if (!info.isFile() || info.size > MAX_READ_BYTES) {
       return null;
     }
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
@@ -386,6 +471,14 @@ function readManifest(dir: string): Record<string, unknown> | null {
  * too. Then the name must be the expected one and the version must be a
  * version (parseInstalledVersion). Nothing from the file is returned but that
  * validated version; every other outcome is one of the fixed reasons.
+ *
+ * A package that node_modules only links to (a workspace package, or a
+ * store the package manager keeps outside node_modules) is not read: it is
+ * package-linked-from-outside, which says what the layout is rather than
+ * calling the link a stray one.
+ *
+ * The version is the package.json's word. It is NOT checked against the
+ * program beside it, and a repository can write any version there.
  */
 export function localPackageVersion(
   binEntry: string,
@@ -393,27 +486,37 @@ export function localPackageVersion(
   expectedName: string
 ): { version: InstalledVersion } | { reason: VersionUnknownReason } {
   let modulesReal: string;
+  try {
+    modulesReal = realpathSync.native(path.join(repoRoot, 'node_modules'));
+  } catch {
+    return { reason: 'package-json-missing' };
+  }
   let binReal: string;
   try {
-    modulesReal = realpathSync(path.join(repoRoot, 'node_modules'));
-    binReal = realpathSync(binEntry);
+    binReal = realpathSync.native(binEntry);
   } catch {
-    return { reason: 'bin-outside-node-modules' };
+    return { reason: 'bin-link-broken' };
   }
+  let packageReal: string | null;
+  try {
+    packageReal = realpathSync.native(path.join(modulesReal, ...expectedName.split('/')));
+  } catch {
+    packageReal = null;
+  }
+  const linkedFromOutside = packageReal !== null && !isInside(packageReal, modulesReal);
   if (!isInside(binReal, modulesReal) || binReal === modulesReal) {
-    return { reason: 'bin-outside-node-modules' };
+    return {
+      reason: linkedFromOutside && packageReal !== null && isInside(binReal, packageReal) ? 'package-linked-from-outside' : 'bin-outside-node-modules',
+    };
   }
   let manifest: Record<string, unknown> | null = null;
   if (path.dirname(binReal) === path.join(modulesReal, '.bin')) {
     // A shim file, not a link: the package is where the package manager put it.
-    let packageReal: string;
-    try {
-      packageReal = realpathSync(path.join(modulesReal, ...expectedName.split('/')));
-    } catch {
+    if (packageReal === null) {
       return { reason: 'package-json-missing' };
     }
-    if (!isInside(packageReal, modulesReal)) {
-      return { reason: 'bin-outside-node-modules' };
+    if (linkedFromOutside) {
+      return { reason: 'package-linked-from-outside' };
     }
     manifest = readManifest(packageReal);
   } else {
@@ -458,11 +561,14 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
   }
   const gate: GatePolicy =
     own ?? { role, product: name, enabled: true, stage: DEFAULT_STAGE_FOR_ROLE[role], enforce: true, excludedByCli: false, options: {} };
+  // Only the absolute entries of PATH are searched. An empty or relative one
+  // means "the working directory", which here is the checkout.
+  const searchPath = absolutePathEntries(options.pathValue).value;
   let binary: ResolvedBinary | null;
   try {
     // The same call a run with no trust base makes. Outside a repository
     // there is no node_modules/.bin to prefer, so only PATH is searched.
-    binary = resolveGateBinary(gate, root, options.pathValue, { skipNodeModules: options.repoRoot === null });
+    binary = resolveGateBinary(gate, root, searchPath, { skipNodeModules: options.repoRoot === null });
   } catch (error) {
     if (error instanceof ResolveError) {
       return { ...nothing, lookedIn: ['gates.' + role + '.command in ' + POLICY_FILE_NAME] };
@@ -481,18 +587,48 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
   if (binary.versionProbe === null) {
     return { ...found, install, reason: 'no-safe-probe' };
   }
-  // Every file the probe would start. A policy command reaches here only
-  // under --run-policy-commands, which is the one case a program the
-  // repository names is run; a PATH copy is run only from outside the tree.
-  if (binary.source === 'path' && [binary.command, binary.program, binary.versionProbe.command].some((each) => insideRepository(each, root))) {
+  const timeoutMs = options.probeTimeoutMs ?? 10_000;
+  const outsidePath = pathOutsideRepository(searchPath, root);
+  const finish = (probed: string | null): Installed => {
+    const version = probed === null ? null : parseInstalledVersion(probed);
+    return { ...found, install, version, reason: version === null ? 'probe-failed' : null, executed: true };
+  };
+  if (binary.source !== 'path') {
+    // A policy command, reached only under --run-policy-commands: the one
+    // case a program the repository names is run, and it is run as a run
+    // would run its probe, from the repository root.
+    return finish(probeInstalledVersion(binary, name, root, timeoutMs, { ...process.env, PATH: outsidePath }));
+  }
+  // A PATH copy. WHAT IS VETTED IS WHAT IS SPAWNED: the probe's command is
+  // resolved to one absolute path first, the containment check reads that
+  // path (and every path resolution named on the way to it), and the spawn
+  // is handed that same resolved path, so a link changed in between cannot
+  // make the two disagree.
+  let command: string;
+  try {
+    command = realpathSync.native(path.resolve(binary.versionProbe.command));
+  } catch {
     return { ...found, install, reason: 'inside-repository-not-run' };
   }
-  const probed = probeInstalledVersion(binary, name, root, options.probeTimeoutMs ?? 10_000, {
-    ...process.env,
-    PATH: pathOutsideRepository(options.pathValue, root),
-  });
-  const version = probed === null ? null : parseInstalledVersion(probed);
-  return { ...found, install, version, reason: version === null ? 'probe-failed' : null, executed: true };
+  if ([binary.command, binary.program, binary.versionProbe.command, command].some((each) => insideRepository(each, root))) {
+    return { ...found, install, reason: 'inside-repository-not-run' };
+  }
+  if (outsidePath === '') {
+    return { ...found, install, reason: 'no-path-outside-repository' };
+  }
+  // A NEUTRAL WORKING DIRECTORY, never the checkout: the root of the file
+  // system the program is on. A script that starts something relative to
+  // where it is run, and a version manager that reads a file from there or
+  // above, then find nothing the repository wrote. PWD says the same, and
+  // the two variables that name the directory conductor was started from
+  // are dropped.
+  const neutral = path.parse(command).root;
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: outsidePath, PWD: neutral };
+  delete env.OLDPWD;
+  delete env.INIT_CWD;
+  return finish(
+    probeInstalledVersion({ ...binary, versionProbe: { command, argv: binary.versionProbe.argv } }, name, neutral, timeoutMs, env)
+  );
 }
 
 function judge(
@@ -646,6 +782,15 @@ function unknownWords(each: DoctorPackage): string {
   switch (each.versionUnknownReason) {
     case 'bin-outside-node-modules':
       return 'its node_modules/.bin entry leads outside node_modules, and doctor does not run it';
+    case 'bin-link-broken':
+      return 'its node_modules/.bin entry is a link that leads nowhere';
+    case 'package-linked-from-outside':
+      return (
+        'the package is linked into node_modules from outside it, as a workspace package or a package store kept elsewhere is, ' +
+        'and doctor does not read it or run it'
+      );
+    case 'no-path-outside-repository':
+      return 'PATH has no entry outside the repository to run it with';
     case 'package-json-missing':
       return 'no readable package.json was found for it in node_modules, and doctor does not run it';
     case 'package-name-mismatch':

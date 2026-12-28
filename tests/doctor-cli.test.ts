@@ -99,8 +99,13 @@ function fakeRegistry(shelves: Record<string, Record<string, number> | { status:
   };
 }
 
-function runCli(cwd: string, args: string[], pathValue: string, env: Record<string, string> = {}) {
-  shimGit(pathValue);
+function runCli(cwd: string, args: string[], pathValue: string, env: Record<string, string> = {}, git = true) {
+  // run and init need git to find the repository root. doctor must not
+  // start it, and the tests that hold that pass git = false, so the only
+  // git on PATH is the marker program the test placed.
+  if (git) {
+    shimGit(pathValue);
+  }
   const result = spawnSync(process.execPath, [CONDUCTOR_CLI, ...args], {
     cwd,
     encoding: 'utf8',
@@ -194,6 +199,12 @@ describe('the registry lookup is reachable from the doctor command only', () => 
     // name the module instead.
     expect(sources.filter(({ text }) => /\bimport\(/.test(text)).map(({ file }) => file)).toEqual(['cli.ts']);
     expect(cli.match(/\bimport\(/g)).toHaveLength(1);
+  });
+
+  it('no source file loads a module any other way: no require call and no createRequire', () => {
+    const loading = sources.filter(({ text }) => /\brequire\s*\(|\bcreateRequire\b|\bprocess\.binding\b|\bimport\.meta\.resolve\b/.test(text)).map(({ file }) => file);
+
+    expect(loading).toEqual([]);
   });
 
   it('no other source file names a network API', () => {
@@ -350,6 +361,53 @@ describe('conductor doctor through the CLI', () => {
     expect(asked.stdout).toContain('dep-guard 1.5.0 (the policy command), published 2.0.0: behind. No upgrade command:');
     expect(asked.status).toBe(1);
     expect(existsSync(marker)).toBe(true);
+  });
+
+  it('starts no git: a git program the checkout placed on PATH is never run, and the root is still found', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const bin = allGates(tempDir());
+    const marker = path.join(tempDir(), 'started.log');
+    const dir = repo({ 'pnpm-lock.yaml': '' });
+    installLocal(dir, 'dep-guard', '2.0.0', marker);
+    // A git in every place a PATH lookup from inside the checkout could
+    // reach: its node_modules/.bin, its top level, and a subdirectory.
+    markerProgram(path.join(dir, 'node_modules', '.bin', 'git'), marker, 'git version 9.9.9');
+    markerProgram(path.join(dir, 'git'), marker, 'git version 9.9.9');
+    markerProgram(path.join(dir, 'sub', 'git'), marker, 'git version 9.9.9');
+    const pathValue = ['', '.', 'node_modules/.bin', path.join(dir, 'node_modules', '.bin'), dir, bin].join(path.delimiter);
+
+    for (const cwd of [dir, path.join(dir, 'sub')]) {
+      const result = runCli(cwd, ['doctor'], pathValue, fake.env, false);
+
+      // The root was found (the gate in the checkout's node_modules is the
+      // one reported) with no git on PATH but the marker ones.
+      expect(result.stdout).toContain('dep-guard 2.0.0 (node_modules/.bin), published 2.0.0: current.');
+      expect(result.stdout).toContain('conductor doctor: 4 current.');
+      expect(result.stdout).not.toContain('not in a git repository');
+      expect(result.status).toBe(0);
+    }
+    const viaProject = runCli(tempDir(), ['doctor', '--project', path.join(dir, 'sub')], pathValue, fake.env, false);
+    expect(viaProject.stdout).toContain('dep-guard 2.0.0 (node_modules/.bin), published 2.0.0: current.');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('is not moved by a .git/config that names another work tree', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const bin = allGates(tempDir());
+    const marker = path.join(tempDir(), 'started.log');
+    const dir = repo();
+    installLocal(dir, 'dep-guard', '2.0.0', marker);
+    const other = tempDir();
+    installLocal(other, 'dep-guard', '1.0.0', marker);
+    // Written by the test's own git, before doctor runs.
+    spawnSync('git', ['config', 'core.worktree', other], { cwd: dir });
+    expect(readFileSync(path.join(dir, '.git', 'config'), 'utf8')).toContain('worktree');
+
+    const result = runCli(dir, ['doctor'], bin, fake.env, false);
+
+    expect(result.stdout).toContain('dep-guard 2.0.0 (node_modules/.bin), published 2.0.0: current.');
+    expect(result.status).toBe(0);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('prints one line of JSON under --json, with the exit code in it', () => {
