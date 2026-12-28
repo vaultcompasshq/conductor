@@ -252,6 +252,10 @@ only when the new gate release carries a check an older gate must not be
 allowed to run without, never above its tag constant (a test holds that),
 and say so in the CHANGELOG section, in README.md, docs/upgrading.md,
 docs/limits.md and docs/INVARIANTS.md, which name the numbers.
+The `FLOOR_CONDUCTOR_*` constants are the same thing for the umbrella: the
+oldest `conductor-version` the Action installs on any event, 1.5.0 as of
+v1.5.0. A `conductor-version` default move does not raise them, and the
+same rule and the same list of files apply when one is raised.
 Such a bump ships as an action-only tag: the `package.json` version stays put, and the
 CHANGELOG section for the tag has to say what the newer gate changes for an
 adopter who took the default, including anything it stops blocking.

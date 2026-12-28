@@ -975,8 +975,9 @@ Five properties, each load-bearing:
   constant 0.24.0, floor 0.10.1), vault-guard (TAG constant 1.16.0, floor
   1.9.1) and intent-guard (TAG constant 1.14.0, floor 1.8.1); a tag that ships
   a newer gate raises the TAG constants and need not raise the floor. The
-  `FLOOR_<GATE>` constants of the every-event floor, in the section after
-  this one, are a third set and are not merged with either.
+  `FLOOR_<GATE>` and `FLOOR_CONDUCTOR` constants of the every-event floor,
+  in the section after this one, are a third set and are not merged with
+  either.
 - The comparison is against those hardcoded constants, never against anything
   derived from an input. An input looks identical whether a consumer pinned the
   current version or the default supplied it, so the step cannot tell a pin from
@@ -1033,9 +1034,8 @@ else.
   entry claims no more than the rest of this file does about that boundary.
 - Not push events. The rule fires exactly where `GITHUB_BASE_REF` is set, which
   is `pull_request` and `pull_request_target`; push runs are out of scope of
-  THIS rule. For `conductor-version` the shape check remains their only
-  version gate; the three gate inputs also meet the every-event floor in the
-  next section, which is a fixed number and not what the tag ships. Read that as SCOPE, not as
+  THIS rule. All four inputs also meet the every-event floor in the next
+  section, which is a fixed number and not what the tag ships. Read that as SCOPE, not as
   safety: a push to an UNPROTECTED branch runs that branch's own workflow file,
   written by the same author, with `GITHUB_BASE_REF` empty, so it is as
   author-controlled as a pull request and the rule does not cover it.
@@ -1054,8 +1054,8 @@ below its constant, so the UNMODIFIED step refuses real pins today and the cases
 say so with real numbers: `conductor-version: 0.3.0`, `dep-guard-version: 0.5.0`,
 `vault-guard-version: 1.6.0` and `intent-guard-version: 1.4.0` are each driven
 through the shipped step text and refused on a pull-request run. With
-`GITHUB_BASE_REF` unset the conductor pin is accepted, and since 1.5.0 the
-three gate pins are refused there by the floor in the next section. There were 68 such pins at v0.8.1: the registry count of
+`GITHUB_BASE_REF` unset, since 1.5.0 all four pins are refused there by the
+floor in the next section, in its words and not this rule's. There were 68 such pins at v0.8.1: the registry count of
 2026-10-04 (13 conductor versions below 0.8.0, 12 dep-guard below 0.10.0, 27
 vault-guard below 1.9.0 and 10 intent-guard below 1.8.0) plus the versions each
 constant has since passed (0.8.0; 0.10.0, 0.10.1 and the withdrawn 0.11.0;
@@ -1077,23 +1077,27 @@ comparison would refuse, a case asserting the step declares
 `GITHUB_BASE_REF: ${{ github.base_ref }}` in its `env:` mapping, and a text case
 pinning the accept-only-if shape and the event gate in order.
 
-## On every event, no gate input may name a gate below its floor
+## On every event, no version input may name a version below its floor
 
 New in 1.5.0. The backward-pin rule above holds on a pull request only, so on
-a push, a schedule or a merge queue a gate version input could still install
-any published gate. The validate step now also refuses a `dep-guard-version`
-below 0.24.0, a `vault-guard-version` below 1.16.0 and an
-`intent-guard-version` below 1.14.0 on EVERY event, before anything is
-installed. Each of those is the first release of its gate with the checks this
-tag relies on; an older gate chosen through an input would run without them.
+a push, a schedule or a merge queue a version input could still install any
+published version. The validate step now also refuses a `conductor-version`
+below 1.5.0, a `dep-guard-version` below 0.24.0, a `vault-guard-version`
+below 1.16.0 and an `intent-guard-version` below 1.14.0 on EVERY event,
+before anything is installed. Each of the three gate versions is the first
+release of its gate with the checks this tag relies on; an older gate chosen
+through an input would run without them. The umbrella has a floor for the
+same reason: an older umbrella chosen through the input would run without
+them too. Its message calls it the umbrella, since it is not a gate.
 
 Four properties:
 
-- `FLOOR_<GATE>_MAJOR/MINOR/PATCH` in `action.yml` are their own constants.
-  They are not the TAG constants, though at 1.5.0 each pair holds the same
-  number, and they are not `TRUST_BASE_MIN_VERSION`. A tag that ships a newer
-  gate raises its TAG constant and leaves the floor, unless that release too
-  is one an older gate must not stand in for.
+- `FLOOR_<GATE>_MAJOR/MINOR/PATCH` and `FLOOR_CONDUCTOR_MAJOR/MINOR/PATCH`
+  in `action.yml` are their own constants. They are not the TAG constants,
+  though at 1.5.0 each pair holds the same number, and they are not
+  `TRUST_BASE_MIN_VERSION`. A tag that ships a newer gate or umbrella raises
+  its TAG constant and leaves the floor, unless that release too is one an
+  older version must not stand in for.
 - Each floor is at or below its TAG constant, so the default clears it and
   nothing the pull-request rule accepts is below it. A test holds that.
 - The check runs after the pull-request rule, so a backward pin on a pull
@@ -1102,15 +1106,13 @@ Four properties:
 - It calls the same comparison function as the pull-request rule, written
   accept-only-if: a comparison that errors leaves the input refused.
 
-**What this does NOT cover.** `conductor-version`, which has no floor: off a
-pull request the shape check is its only version gate. A gate the repository
-installs itself, or a `conductor run` outside the Action: the floor is in
-`action.yml`, and `conductor run` runs the gate it finds (on a run with a
+**What this does NOT cover.** A gate the repository installs itself, or a
+`conductor run` outside the Action: the floor is in `action.yml`, and `conductor run` runs the gate it finds (on a run with a
 trust base, down to `TRUST_BASE_MIN_VERSION`). A workflow on an older action
 tag, whose `action.yml` has no floor. And, as for every check in this file, a
 change that edits the workflow or the action reference itself.
 
-**Enforced by:** tests/action.test.ts ("action.yml refuses a gate input below its floor on every event"),
+**Enforced by:** tests/action.test.ts ("action.yml refuses a version input below its floor on every event"),
 which drives the unmodified step with real published versions below each
 floor, with and without `GITHUB_BASE_REF`, and a copy of the step with one
 floor raised.

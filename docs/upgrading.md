@@ -16,12 +16,13 @@ An adopter pins two numbers, and they control different things.
 **The recommended shape is to leave all four version inputs unset** and move
 only the action ref. On a pull request, the validate step refuses an input
 naming a version below the one the tag ships, so an explicit old pin breaks
-the day you upgrade the ref (see [The Action](../README.md#the-action)). Outside a pull request
-an explicit `conductor-version` pin is unaffected, which is how a stale pin
-can sit unnoticed until the first pull request after the upgrade. Since
-v1.5.0 a gate version input below the tag's floor (dep-guard 0.24.0,
-vault-guard 1.16.0, intent-guard 1.14.0 at that tag) is refused on every
-event, so a stale gate pin fails the first run of any kind.
+the day you upgrade the ref (see [The Action](../README.md#the-action)). Before v1.5.0
+an explicit pin outside a pull request was unaffected, which is how a stale
+pin could sit unnoticed until the first pull request after the upgrade.
+Since v1.5.0 any of the four version inputs below the tag's floor (conductor
+1.5.0, dep-guard 0.24.0, vault-guard 1.16.0, intent-guard 1.14.0 at that
+tag) is refused on every event, so a pin below it fails the first run of
+any kind.
 
 **Pin the action ref to a full commit SHA** with the tag as a comment, for
 example `uses: vaultcompasshq/conductor@<40-character SHA> # v1.0.0`. To
@@ -98,10 +99,13 @@ Five things can need action. CHANGELOG.md, section 1.5.0, has the detail.
   input, or raise it to at least the default, in the same change that moves
   the action ref. This is new: before v1.5.0 an older gate pin was refused
   on a pull request only.
-- **The conductor pin.** On a pull request a `conductor-version` of 1.4.0
-  or lower is refused by the backward-pin rule: remove the input, or raise
-  it to at least the default. Off a pull request `conductor-version` has no
-  floor.
+- **The conductor pin, on every event.** `conductor-version` has a floor of
+  1.5.0. A `conductor-version` below 1.5.0 is now refused by the validate
+  step on push, schedule and merge-queue runs as well as on pull requests:
+  an older umbrella would run without the checks this tag relies on. Remove
+  the input, or raise it to at least the default. A plain `conductor run`
+  outside the Action is not affected, and neither is a workflow that stays
+  on an older action tag.
 - **What the newer gates change.** Each gate's own CHANGELOG has the full
   list; these are the parts a conductor run can show.
   - All three accept fewer names for a base: a full ref name, a full

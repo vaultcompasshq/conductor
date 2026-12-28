@@ -765,18 +765,20 @@ caught before the queue. Neither this nor anything else in `action.yml`
 replaces branch protection with review required for `.github/workflows`, which
 is still the only control over a pull request that edits the workflow.
 
-**On every event, the three gate inputs have a floor.** Since v1.5.0 the
-validate step refuses a `dep-guard-version` below 0.24.0, a
-`vault-guard-version` below 1.16.0 or an `intent-guard-version` below 1.14.0
-on push, schedule and merge-queue runs as well as on pull requests, before
-anything is installed. Each is the first release of its gate with the checks
-this tag relies on, and an older gate chosen through an input would run
-without them. The message names the input and both versions; the fix is to
-remove the input, or to raise it to the floor or later. The floors are
-constants in `action.yml`, separate from the ones the pull-request rule
-measures against, and `conductor-version` has none: off a pull request the
-shape check is still its only version gate. The floor is the Action's; a
-plain `conductor run` runs the gate it finds.
+**On every event, the four version inputs have a floor.** Since v1.5.0 the
+validate step refuses a `conductor-version` below 1.5.0, a
+`dep-guard-version` below 0.24.0, a `vault-guard-version` below 1.16.0 or an
+`intent-guard-version` below 1.14.0 on push, schedule and merge-queue runs
+as well as on pull requests, before anything is installed. Each gate floor
+is the first release of its gate with the checks this tag relies on, and an
+older gate chosen through an input would run without them; the umbrella has
+a floor for the same reason, since an older umbrella chosen through the
+input would run without them too. The message names the input and both
+versions; the fix is to remove the input, or to raise it to the floor or
+later. The floors are constants in `action.yml`, separate from the ones the
+pull-request rule measures against. The floor is the Action's; a plain
+`conductor run` is not affected and runs the gate it finds, and a workflow
+that stays on an older action tag is not affected either.
 
 `--ignore-scripts` is there because the step holds the job's token and the four
 things it installs decide whether a pull request may merge; without it every
@@ -942,8 +944,9 @@ Omit `conductor-version`. Left unset, the action installs the default in the
 pinned `action.yml`, which is the version that commit ships, so the installed
 umbrella follows the pin and a Dependabot bump is the one `uses` line. If the
 input is set and is older than the constants in that pinned action.yml, a
-pull request run is refused and the validate step says to remove the input. A
-newer value is accepted and is what gets installed.
+pull request run is refused and the validate step says to remove the input.
+Since v1.5.0 a value below 1.5.0 is refused on every event, with the same
+remedy. A newer value is accepted and is what gets installed.
 
 **Omit the three gate version inputs too, unless you need to pin a gate
 forward** (issue 145). Each one then takes the default in the pinned
@@ -966,7 +969,7 @@ to (7 days by default, a check that runs when dep-guard runs with
 lockfile, so dep-guard does not see them. To run older gates, pin the action
 ref to an older tag, whose defaults are older; pinning the version inputs
 below the tag's own defaults is refused on a pull request, because a pull
-request must not choose an older, weaker judge, and since v1.5.0 a gate
+request must not choose an older, weaker judge, and since v1.5.0 a version
 input below the tag's floor is refused on every event. A Dependabot `cooldown`
 setting on the `github-actions` ecosystem delays the bump itself by the
 same number of days.

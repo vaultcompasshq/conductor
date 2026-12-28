@@ -16,8 +16,8 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [1.5.0] - 2027-01-03
 
-**A minor release: the Action's three gate defaults move, each gate input
-gets a version floor that holds on every event, and `conductor run`,
+**A minor release: the Action's three gate defaults move, each of the four
+version inputs gets a version floor that holds on every event, and `conductor run`,
 `conductor init` and the Action's fetch step use only the repository a
 `.git` entry names.** Several of these can turn a run that passed into a
 failed one, so read the list below before moving the action ref. The
@@ -30,21 +30,22 @@ directories that were accepted are now refused.
 
 Behaviour changes, stated plainly:
 
-- **A gate version input below the new default is refused on every event.**
-  A `dep-guard-version` below 0.24.0, a `vault-guard-version` below 1.16.0
-  or an `intent-guard-version` below 1.14.0 stops the Action's validate
-  step with exit 1 before anything is installed, on push, schedule and
-  merge-queue runs as well as on pull requests. Until now an older gate
-  was refused on a pull request only. Each of those releases is the first
-  of its gate with the checks this tag relies on, and an older gate chosen
-  through an input would run without them. Remove the input, since the
-  default is the version this tag ships, or raise it to that version or
-  later. On a pull request the backward-pin rule answers first, with its
-  own message and the same two remedies. `conductor-version` has no floor
-  off a pull request; on one, a `conductor-version` of 1.4.0 or lower is
-  refused by the backward-pin rule. A workflow that stays on an older
-  action tag is not affected. The floor is in the Action only: a plain
-  `conductor run` runs whatever gate it finds, as before.
+- **A version input below the new default is refused on every event.**
+  A `conductor-version` below 1.5.0, a `dep-guard-version` below 0.24.0,
+  a `vault-guard-version` below 1.16.0 or an `intent-guard-version` below
+  1.14.0 stops the Action's validate step with exit 1 before anything is
+  installed, on push, schedule and merge-queue runs as well as on pull
+  requests. Until now an older version was refused on a pull request only.
+  Each of the three gate releases is the first of its gate with the checks
+  this tag relies on, and an older gate chosen through an input would run
+  without them. `conductor-version` has a floor of 1.5.0 for the same
+  reason: an older umbrella chosen through the input would run without the
+  checks this tag relies on. Remove the input, since the default is the
+  version this tag ships, or raise it to that version or later. On a pull
+  request the backward-pin rule answers first, with its own message and
+  the same two remedies. A workflow that stays on an older action tag is
+  not affected. The floor is in the Action only: a plain `conductor run`
+  is not affected, and runs whatever gate it finds, as before.
 - **dep-guard 0.24.0.** `--base` and `--trust-base` accept a closed list of
   names (a full ref name, a full commit id, a short name that is one branch
   and that no tag has, and `HEAD`); a bare tag name, a shortened commit id
@@ -91,8 +92,8 @@ Behaviour changes, stated plainly:
 On upgrade: an Action at v1.5.0 with all four version inputs left unset
 needs no workflow change, unless it runs on `pull_request_target` or checks
 out something other than the pull request (see above). A workflow that sets
-a gate version input below the new default must remove it or raise it, on
-every event. The pre-commit hook `conductor init --hook` writes changed in
+any of the four version inputs below the new default, `conductor-version`
+below 1.5.0 included, must remove it or raise it, on every event. The pre-commit hook `conductor init --hook` writes changed in
 one place (its git call that finds the repository root now carries
 `-c safe.bareRepository=explicit`); re-run `conductor init --hook` from the
 main checkout of each repository that has one to get it. See
@@ -113,9 +114,10 @@ Known limits:
   and 1.16.0; it will when the devDependencies move. A note code the lists
   do not know costs the summary above the comment
   (`Summary not shown: <reason>`), never the verdict or the report.
-- The floor covers the three gate inputs of the Action. It does not cover
-  `conductor-version` off a pull request, a gate a repository installs
-  itself, or a run outside the Action.
+- The floor covers the four version inputs of the Action:
+  `conductor-version` has a floor of 1.5.0 on every event, and the three
+  gate inputs have theirs. It does not cover a gate a repository installs
+  itself, a run outside the Action, or a workflow on an older action tag.
 
 ### Added
 
@@ -124,7 +126,7 @@ Known limits:
 
 ### Changed
 
-- The Action's default gate versions move to dep-guard 0.24.0, vault-guard 1.16.0 and intent-guard 1.14.0, with their tag constants of the backward-pin rule, and the validate step gains a floor for the three gate inputs that holds on every event: `FLOOR_DEP_GUARD`, `FLOOR_VAULT_GUARD` and `FLOOR_INTENT_GUARD` in `action.yml`, at the same three versions. An input below its floor is refused with exit 1 and a message that names the input, both versions and the two remedies (remove the input, or raise it). The check runs after the pull-request backward-pin rule and uses the same comparison, so an input it cannot compare is refused. The floors are separate constants from the tag constants: a later tag that ships a newer gate raises the tag constant and need not raise the floor. `conductor-version` has no floor. This repository's devDependencies stay at dep-guard 0.23.1 and vault-guard-core 1.15.5, the versions on npm when this entry was written.
+- The Action's default gate versions move to dep-guard 0.24.0, vault-guard 1.16.0 and intent-guard 1.14.0, with their tag constants of the backward-pin rule, and the validate step gains a floor for the four version inputs that holds on every event: `FLOOR_DEP_GUARD`, `FLOOR_VAULT_GUARD` and `FLOOR_INTENT_GUARD` in `action.yml`, at the same three versions, and `FLOOR_CONDUCTOR` at 1.5.0. An input below its floor is refused with exit 1 and a message that names the input, both versions and the two remedies (remove the input, or raise it). The check runs after the pull-request backward-pin rule and uses the same comparison, so an input it cannot compare is refused. The floors are separate constants from the tag constants: a later tag that ships a newer gate raises the tag constant and need not raise the floor. `conductor-version` has a floor of 1.5.0 on every event: on this tag a `conductor-version` input below 1.5.0 is refused on push, schedule and merge-queue runs too, so remove the input or raise it. The floor is in the Action only: a plain `conductor run` is not affected, and neither is a workflow that stays on an older action tag. This repository's devDependencies stay at dep-guard 0.23.1 and vault-guard-core 1.15.5, the versions on npm when this entry was written.
 - Wording only: `conductor init`, the `existing findings:` section of the report and the README said a pull request is judged only on its own change. That is not true of the secrets gate: vault-guard reads the whole tree on a pull request, so a secret still in a committed file on the base branch blocks a pull request that did not touch it, until it is removed or accepted. The `conductor init` note (which now speaks of any run with no base, not only the first), the report line and the README now say so. The README also restates what a `paths:` filter would leave unscanned, and that no gate but the vulnerabilities one reports a split with the base. docs/adopter-runbook.md gains a list of what each gate reads on a pull request, including that merging the base into a branch can make the history gate report a secret already on the base again, and says that a `vault-guard: ignore-next-line` comment counts on the pull request that adds it. docs/limits.md says what the vault-guard and gitleaks scans read, and docs/commands.md what `--base` and `--trust-base` each decide. No gate, finding, count, exit code, verdict token, SARIF or JSON key changes.
 - The Action's default `vault-guard-version` moves to 1.15.5 (from 1.15.4), with the vault-guard tag constant of the backward-pin rule. vault-guard 1.15.5 changes the pre-commit script that vault-guard itself writes for Windows cmd (ASCII text with CRLF line ends, and only exit status 0 passes); no scanner, rule, note code or JSON change was found between the published 1.15.4 and 1.15.5 packages, so the secrets gate under the Action reports what it did before, under the new version number, and no baseline needs regenerating. A pull request that pins `vault-guard-version` to 1.15.4 or lower is refused by the backward-pin rule on a pull-request run; remove the input or raise it to the default. The hook `conductor init --hook` writes is unchanged.
 - CI and tests only, no behaviour change (issue 274): a new CI job, `hook-darwin-group`, runs tests/init.test.ts on a hosted macOS runner, so Darwin's admission of a directory group-writable by wheel or admin, and the hook's `find` checks under BSD find, now run on a hosted job. The job sets `CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE=1`, under which that admission case fails, naming what is missing, instead of being skipped. Without the variable it runs or is skipped as before.

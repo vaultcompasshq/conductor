@@ -63,7 +63,8 @@ inputs:
       judge a pull request are pinned here, in the workflow file, and a
       range would hand that decision to whatever the registry served on the
       morning of the run. The pin is only as protected as the workflow file
-      is; see the note above the install step.
+      is; see the note above the install step. A value below 1.5.0 is
+      refused on every event.
     default: 1.5.0
   dep-guard-version:
     description: >-
@@ -361,12 +362,16 @@ runs:
         TAG_INTENT_GUARD_MAJOR=1
         TAG_INTENT_GUARD_MINOR=14
         TAG_INTENT_GUARD_PATCH=0
-        # THE OLDEST GATE THIS ACTION INSTALLS, ON ANY EVENT. Separate from the
-        # TAG constants above even though, as of this tag, each holds the same
-        # number: a later tag that ships a newer gate raises its TAG constant
-        # and leaves the floor where it is, unless that release too is one an
-        # older gate must not stand in for. The check that reads these comes
-        # after the pull-request rule and says why they exist.
+        # THE OLDEST UMBRELLA AND THE OLDEST OF EACH GATE THIS ACTION INSTALLS,
+        # ON ANY EVENT. Separate from the TAG constants above even though, as
+        # of this tag, each holds the same number: a later tag that ships a
+        # newer umbrella or gate raises its TAG constant and leaves the floor
+        # where it is, unless that release too is one an older version must
+        # not stand in for. The check that reads these comes after the
+        # pull-request rule and says why they exist.
+        FLOOR_CONDUCTOR_MAJOR=1
+        FLOOR_CONDUCTOR_MINOR=5
+        FLOOR_CONDUCTOR_PATCH=0
         FLOOR_DEP_GUARD_MAJOR=0
         FLOOR_DEP_GUARD_MINOR=24
         FLOOR_DEP_GUARD_PATCH=0
@@ -461,15 +466,15 @@ runs:
           fi
         fi
 
-        # A THIRD CHECK, ON EVERY EVENT: none of the three gate inputs may ask
-        # for a gate older than its FLOOR constant.
+        # A THIRD CHECK, ON EVERY EVENT: none of the four inputs may ask for a
+        # version older than its FLOOR constant.
         #
         # WHY. The rule above holds on a pull request only. On a push, a
         # schedule or a merge queue an input could still install any published
-        # gate, and a push to an unprotected branch runs a workflow file its
-        # own author wrote. As of this tag each floor is the first release of
-        # its gate that carries the checks this tag relies on (each gate's own
-        # changelog says which), and an older gate chosen through an input
+        # version, and a push to an unprotected branch runs a workflow file its
+        # own author wrote. As of this tag each gate floor is the first release
+        # of its gate that carries the checks this tag relies on (each gate's
+        # own changelog says which), and an older gate chosen through an input
         # would run without them. So it is refused here and never installed.
         # Each gate's own Action refuses the same versions on every event.
         #
@@ -478,8 +483,11 @@ runs:
         # constant: the default always clears the floor, and nothing the rule
         # above accepts is below it.
         #
-        # THE THREE GATES ONLY. conductor-version has no floor: off a pull
-        # request the shape check is still its only version gate.
+        # THE UMBRELLA TOO. conductor-version has a floor for the same reason:
+        # an older umbrella chosen through the input would run without the
+        # checks this tag relies on. As of this tag its floor is the version
+        # the tag ships. The umbrella is not a gate, so the message names it
+        # as the umbrella; the three gate messages are worded as before.
         #
         # THE SAME COMPARISON, pin_not_backward, so this too accepts only what
         # is provably new enough: a comparison that errors leaves pin_ok at 0
@@ -488,12 +496,17 @@ runs:
           if pin_not_backward "$2" "$3" "$4" "$5"; then
             return 0
           fi
-          printf 'conductor: refused the %s input: it asks for %s, and this action installs no %s older than %s.%s.%s, on any event. %s.%s.%s is the first release with the checks this action tag relies on, and an older gate chosen through the input would run without them. Fix: remove the input, since the default is the version this action tag ships, or raise it to %s.%s.%s or later.\n' \
-            "$1" "$2" "${1%-version}" "$3" "$4" "$5" "$3" "$4" "$5" "$3" "$4" "$5" >&2
+          case "$1" in
+            conductor-version) floor_what=umbrella ;;
+            *) floor_what=gate ;;
+          esac
+          printf 'conductor: refused the %s input: it asks for %s, and this action installs no %s older than %s.%s.%s, on any event. %s.%s.%s is the first release with the checks this action tag relies on, and an older %s chosen through the input would run without them. Fix: remove the input, since the default is the version this action tag ships, or raise it to %s.%s.%s or later.\n' \
+            "$1" "$2" "${1%-version}" "$3" "$4" "$5" "$3" "$4" "$5" "$floor_what" "$3" "$4" "$5" >&2
           printf 'conductor: the line to write: %s: %s.%s.%s\n' "$1" "$3" "$4" "$5" >&2
           floor_status=1
         }
         floor_status=0
+        check_floor conductor-version "$CONDUCTOR_VERSION" "$FLOOR_CONDUCTOR_MAJOR" "$FLOOR_CONDUCTOR_MINOR" "$FLOOR_CONDUCTOR_PATCH"
         check_floor dep-guard-version "$DEP_GUARD_VERSION" "$FLOOR_DEP_GUARD_MAJOR" "$FLOOR_DEP_GUARD_MINOR" "$FLOOR_DEP_GUARD_PATCH"
         check_floor vault-guard-version "$VAULT_GUARD_VERSION" "$FLOOR_VAULT_GUARD_MAJOR" "$FLOOR_VAULT_GUARD_MINOR" "$FLOOR_VAULT_GUARD_PATCH"
         check_floor intent-guard-version "$INTENT_GUARD_VERSION" "$FLOOR_INTENT_GUARD_MAJOR" "$FLOOR_INTENT_GUARD_MINOR" "$FLOOR_INTENT_GUARD_PATCH"
@@ -1278,12 +1291,14 @@ runs:
         # conductor-version input installs whatever it says, and a version older
         # than the one that added --text-report exits 2 on an unknown option:
         # passing it blindly would turn every run pinned there into
-        # could-not-run. The backward-pin rule in the validate step does NOT
-        # cover this. It only guards pull_request events, and it compares
-        # against the TAG_CONDUCTOR constants, which move with a release; a
-        # push run may pin any older version, and a tag whose constants have
-        # not been raised past the flag's version would let one through on a
-        # pull request too. Asking the binary is right for both. An older
+        # could-not-run. The two version rules in the validate step do NOT
+        # cover this. The backward-pin rule only guards pull_request events,
+        # and it compares against the TAG_CONDUCTOR constants, which move with
+        # a release; the every-event floor compares against the
+        # FLOOR_CONDUCTOR constants, which are chosen for another reason. A
+        # tag whose constants have not been raised past the flag's version
+        # would let an older conductor through. Asking the binary is right
+        # whatever those constants hold. An older
         # conductor takes the fallback below: no --text-report, no token, and
         # the comment step renders its report the way it always did, with a
         # second run.
