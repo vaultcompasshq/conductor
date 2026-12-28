@@ -6113,14 +6113,25 @@ What is held, all by reading the file (tests/reusable-workflow.test.ts):
   checkout, which on a pull request is the tree under judgment
   (tests/reusable-workflow.test.ts ("names the Action by the commit id the README recipe names") and tests/reusable-workflow.test.ts ("never names the Action by path, which in a called workflow is the caller's checkout")).
 - The job asks for `contents: read` and `pull-requests: write` and the
-  workflow level for nothing; it takes and reads no secret; every step is
-  an action pinned by full commit id and none is a script; the checkout has
+  workflow level for nothing; it takes and reads no secret; every step
+  but one is an action pinned by full commit id; the checkout has
   `fetch-depth: 0` and `persist-credentials: false`; and there is no
-  `continue-on-error`, no job or step condition, no `needs` and no
-  concurrency group. A skipped job passes a required check, and a
+  `continue-on-error`, no job condition, no `needs` and no concurrency
+  group, and no step condition but the one below. A skipped job passes a required check, and a
   swallowed exit hides a gate that could not run, which is what
   `advisory` exists to avoid (action.yml#inputs.advisory)
-  (tests/reusable-workflow.test.ts ("asks for contents read and pull-requests write on the job, and nothing at the workflow level"), tests/reusable-workflow.test.ts ("takes no secret and reads none"), tests/reusable-workflow.test.ts ("pins every action by a full commit id with a version comment, and runs no script"), tests/reusable-workflow.test.ts ("checks out the whole history and leaves no credentials behind") and tests/reusable-workflow.test.ts ("has no continue-on-error, no job condition, no needs and no concurrency group")).
+  (tests/reusable-workflow.test.ts ("asks for contents read and pull-requests write on the job, and nothing at the workflow level"), tests/reusable-workflow.test.ts ("takes no secret and reads none"), tests/reusable-workflow.test.ts ("pins every action by a full commit id with a version comment, and runs one script"), tests/reusable-workflow.test.ts ("checks out the whole history and leaves no credentials behind") and tests/reusable-workflow.test.ts ("has no continue-on-error, no job condition, no needs and no concurrency group")).
+- The one script, and the one step with a condition, installs gitleaks and
+  osv-scanner. Its script is the install step of docs/adopter-runbook.md,
+  character for character, so the versions, download addresses and sha256
+  checks cannot move in one file and not the other. It runs only when the
+  `install-external-gates` input is true and the runner is Linux on X64,
+  the one platform those binaries are for, and it sits directly before the
+  Action step. A skipped install is not a skipped gate: on a runner where
+  it is skipped, an enabled external gate with no binary on PATH is
+  could-not-run and fails the run, and a failed download or checksum fails
+  the job
+  (tests/reusable-workflow.test.ts ("is the runbook install step, script for script"), tests/reusable-workflow.test.ts ("names a version, a download address and a sha256 for each binary, and hands the directory on by GITHUB_PATH"), tests/reusable-workflow.test.ts ("runs only when the input is true and the runner is Linux on X64") and tests/reusable-workflow.test.ts ("comes after setup-node and directly before the Action step")).
 - Every input it hands the Action is declared in `action.yml` and comes
   from the workflow input of the same name, with the Action's own default
   except `pr-comment`, and its one output is the Action's
@@ -6138,8 +6149,10 @@ documented; that a caller granting less than the job asks for is refused
 rather than run with less; what happens to the `pull-requests: write`
 request on a pull request from a fork, where the token is read-only; that
 the boolean and number inputs reach the Action as the strings it compares
-against; and that the `verdict` output reaches a later job of the caller
-when the called job failed. The tests also compare against `action.yml` in
+against; that the `verdict` output reaches a later job of the caller
+when the called job failed; and that the install step's condition is true
+on a hosted Linux X64 runner and false elsewhere, and that its downloads
+and checksums still succeed there. The tests also compare against `action.yml` in
 this tree, not against `action.yml` at the pinned commit, so an input
 added here after the pinned release and passed by the workflow would be
 unknown to the Action the workflow actually runs.

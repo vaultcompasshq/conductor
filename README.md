@@ -1402,8 +1402,10 @@ fix to it has to be made in each copy. This repository ships that job as a
 reusable workflow, `.github/workflows/gates.yml`, so a repository can call
 it instead of carrying it. It is not a package and not a second way to run
 the gates: its one job is the three steps of the recipe above (the same
-checkout, the same setup-node, the same Action at the same commit id), and
-what `conductor run` reports and exits with is unchanged.
+checkout, the same setup-node, the same Action at the same commit id), with
+the [adopter runbook](docs/adopter-runbook.md)'s install of gitleaks and
+osv-scanner before the Action, and what `conductor run` reports and exits
+with is unchanged.
 
 The caller's whole workflow:
 
@@ -1460,12 +1462,26 @@ Inputs, all optional:
 | `stage` | string | `ci` | The Action's `stage` input. |
 | `preview` | boolean | `true` | The Action's `preview` input. |
 | `working-directory` | string | `.` | The Action's `working-directory` input. The checkout in this job is always at the workspace root. |
+| `install-external-gates` | boolean | `true` | Installs gitleaks and osv-scanner before the Action, at the versions and sha256 checks the adopter runbook pins. Only on a Linux X64 runner; see below. |
 | `runs-on` | string | `ubuntu-latest` | The runner label of the job: a GitHub-hosted label, or the one label of a self-hosted runner. One label only; a list of labels is not supported. |
 | `node-version` | string | `22.23.4` | The Node.js version `actions/setup-node` installs. |
 | `timeout-minutes` | number | `30` | The time limit of the Action step. The reasoning for 30 is above; do not lower it below the sum of your gates' limits. |
 
 The Action's `base-ref`, `trust-base`, `spec` and `output` inputs are not
 offered. A repository that sets one of them calls the Action itself.
+
+**The two external gates.** With `install-external-gates` left at `true`,
+the job downloads gitleaks and osv-scanner before the Action, checks each
+against a pinned sha256 and puts them on PATH. It is the install step of the
+[adopter runbook](docs/adopter-runbook.md), copied, and a test holds the two
+scripts equal. A failed download or checksum fails the job: the gates did
+not run, and the check is red. The binaries it pins are for Linux on X64
+only, so the step runs only on such a runner (`ubuntu-latest` is one). On
+any other runner, an ARM or macOS one for example, the step is skipped
+whatever the input says, and the runner must bring gitleaks and osv-scanner
+on PATH itself; without them an enabled external gate is could-not-run. Set
+the input to `false` when the policy enables neither gate, or when the
+runner already has the versions you want.
 
 One output, `verdict`: the Action's own `verdict` output, the verdict token
 of the run that decided the job's result (`pass`, `advisory-blocked (2)`,
@@ -1517,11 +1533,14 @@ Calling it costs what the job above costs.
 
 **When not to use it.** Keep the plain Action, in a job of your own, when:
 
-- the job needs a step before the gates. The workflow runs nothing of the
-  caller's, and it installs neither gitleaks nor osv-scanner, so a policy
-  that enables either needs a runner that already has it on PATH;
-- you upload the SARIF log to code scanning, which needs a step after the
-  Action in the same job and `security-events: write`;
+- the job needs a step of your own before the gates. The workflow runs
+  nothing of the caller's;
+- the policy enables gitleaks or osv-scanner and the runner is not Linux on
+  X64 and does not already have them on PATH: the workflow installs them
+  only there;
+- you want code scanning alerts. Uploading the SARIF log needs a step after
+  the Action in the same job and `security-events: write`, and the workflow
+  has neither;
 - the runner needs setup of its own, or more than one label;
 - you pin a gate forward with one of the four version inputs, or set
   `base-ref`, `trust-base`, `spec` or `output`;

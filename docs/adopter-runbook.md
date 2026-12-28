@@ -228,11 +228,11 @@ been run together on a real runner as one file, and the README says the same
 of the stage expression. Check the first run of each trigger against the
 table below before you rely on it.
 
-A repository that needs none of the extra parts of this workflow (no
-external gate to install, no SARIF upload, pull requests only) can call the
+A repository that does not upload the SARIF log can call the
 [reusable workflow](../README.md#the-advisory-job-as-a-reusable-workflow)
-this repository ships instead of carrying the job. The check is then named
-`gates / conductor`, which matters at step 7.
+this repository ships instead of carrying the job. It runs the install step
+above on a Linux X64 runner and takes `stage` as an input; it has no upload
+step. The check is then named `gates / conductor`, which matters at step 7.
 
 Leave the four `*-version` inputs out, so the gates follow the action pin.
 Drop the install step if the policy enables neither external gate. If you

@@ -38,8 +38,8 @@ against the previous version is a major release:
   two outputs, `sarif` and `verdict`. The `verdict` output is one token from
   the closed set described under "The verdict token" in
   [Commands](../commands.md).
-- **The reusable workflow.** The inputs and the `verdict` output of
-  `.github/workflows/gates.yml`, and the id of its one job, `conductor`,
+- **The reusable workflow.** The inputs (`install-external-gates` among
+  them) and the `verdict` output of `.github/workflows/gates.yml`, and the id of its one job, `conductor`,
   which is the second half of the check name a caller's branch protection
   matches.
 - **Rule ids.** Every id in `src/rule-ids.ts` is a SARIF rule or notification

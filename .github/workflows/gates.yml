@@ -31,9 +31,15 @@ name: Conductor gates (reusable)
 # it; the commit to call is one where the pin below already names the
 # release you want. The comment after the pin says which release that is.
 #
-# WHAT THIS FILE DOES NOT DO. It installs neither gitleaks nor osv-scanner,
-# uploads no SARIF log, and runs no step of the caller's. A repository that
-# needs any of those keeps the README's job and calls the Action itself.
+# THE TWO EXTERNAL GATES. Before the Action the job installs gitleaks and
+# osv-scanner, the way docs/adopter-runbook.md does, on a Linux X64 runner
+# and unless the caller turns install-external-gates off. On any other
+# runner that step is skipped and the runner must have both on PATH already.
+#
+# WHAT THIS FILE DOES NOT DO. It uploads no SARIF log, which would need
+# security-events write from every caller, and runs no step of the
+# caller's. A repository that needs either keeps the README's job and calls
+# the Action itself.
 #
 # NO continue-on-error ANYWHERE, for the reason the README gives: it hides a
 # gate that could not run behind a green check. The advisory input is what
@@ -92,6 +98,17 @@ on:
         type: string
         required: false
         default: .
+      install-external-gates:
+        description: >-
+          true installs gitleaks and osv-scanner before the Action, at the
+          versions and checksums docs/adopter-runbook.md pins. Only on a
+          Linux X64 runner: on any other runner the step is skipped whatever
+          this says, and the runner must bring both binaries on PATH itself.
+          Set it to false when the policy enables neither gate, or when the
+          runner already has them.
+        type: boolean
+        required: false
+        default: true
       runs-on:
         description: >-
           The runner label for the job. One label, as a string: a
@@ -160,7 +177,31 @@ jobs:
           # cannot have a cache restored into this job before the gates.
           package-manager-cache: false
       # Nothing from the caller's repository runs before the Action in this
-      # job: no install, build or test step.
+      # job: no install of its dependencies, no build and no test step.
+      # THE ONE STEP WITH A CONDITION, AND THE ONE SCRIPT. It is the install
+      # step of docs/adopter-runbook.md, step 2, copied as it stands: the same
+      # versions, download addresses and sha256 checks, and the same handing
+      # of the directory to later steps through GITHUB_PATH. A test compares
+      # the two scripts, so one cannot move without the other. The two
+      # binaries it pins are Linux on X64 only, so it runs there and is
+      # skipped on every other runner, which must then bring gitleaks and
+      # osv-scanner on PATH itself. No continue-on-error: a failed download
+      # or checksum fails the job, which is a run that could not run and is
+      # reported as one.
+      - name: Install gitleaks and osv-scanner
+        if: inputs.install-external-gates && runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/external-gates"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+          curl -sSLO --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks_8.30.1_linux_x64.tar.gz -C "$bin" gitleaks
+          curl -sSL --retry 3 -o "$bin/osv-scanner" https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64
+          echo "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108  $bin/osv-scanner" | sha256sum -c -
+          chmod +x "$bin/osv-scanner"
+          echo "$bin" >> "$GITHUB_PATH"
       - id: conductor
         # A backstop for a hung job, not the primary control: the Action
         # already limits each gate. The enabled gates' own limits (all five

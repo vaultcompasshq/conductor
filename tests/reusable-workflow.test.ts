@@ -70,6 +70,8 @@ const steps = job?.steps ?? [];
 const ACTION = 'vaultcompasshq/conductor@';
 const actionStep = steps.find((step) => step.uses?.startsWith(ACTION));
 
+const INSTALL_STEP = 'Install gitleaks and osv-scanner';
+
 // The workflow text with comments removed, whole-line and trailing. The
 // header comment names continue-on-error and "uses: ./" in order to say they
 // are absent, so a search for either has to read what runs, not what is said.
@@ -132,6 +134,7 @@ describe('the reusable gates workflow', () => {
       stage: ['string', false, 'ci'],
       preview: ['boolean', false, true],
       'working-directory': ['string', false, '.'],
+      'install-external-gates': ['boolean', false, true],
       'runs-on': ['string', false, 'ubuntu-latest'],
       'node-version': ['string', false, '22.23.4'],
       'timeout-minutes': ['number', false, 30],
@@ -157,10 +160,10 @@ describe('the reusable gates workflow', () => {
     expect(executable).not.toMatch(/GH_TOKEN|GITHUB_TOKEN|github\.token/);
   });
 
-  it('pins every action by a full commit id with a version comment, and runs no script', () => {
-    expect(steps).toHaveLength(3);
-    for (const step of steps) {
-      expect(step.run).toBeUndefined();
+  it('pins every action by a full commit id with a version comment, and runs one script', () => {
+    expect(steps).toHaveLength(4);
+    expect(steps.filter((step) => step.run !== undefined).map((step) => step.name)).toEqual([INSTALL_STEP]);
+    for (const step of steps.filter((entry) => entry.run === undefined)) {
       expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
     }
     const usesLines = text.split('\n').filter((line) => /^\s*(- )?uses:/.test(line));
@@ -184,9 +187,8 @@ describe('the reusable gates workflow', () => {
     expect(executable).not.toMatch(/continue-on-error/);
     expect(job?.if).toBeUndefined();
     expect(job?.needs).toBeUndefined();
-    for (const step of steps) {
-      expect(step.if).toBeUndefined();
-    }
+    // One step has a condition, the external gates install, held below.
+    expect(steps.filter((step) => step.if !== undefined).map((step) => step.name)).toEqual([INSTALL_STEP]);
     expect(workflow.concurrency).toBeUndefined();
     expect(job?.concurrency).toBeUndefined();
   });
@@ -229,6 +231,57 @@ describe('the reusable gates workflow', () => {
       expect([name, match?.[1]]).toEqual([name, name]);
       expect(Object.keys(action.outputs ?? {})).toContain(name);
     }
+  });
+});
+
+describe('the external gates install step', () => {
+  const install = steps.find((step) => step.name === INSTALL_STEP);
+  const runbook = readFileSync(path.join(ROOT, 'docs', 'adopter-runbook.md'), 'utf8');
+
+  // The runbook's workflow: the first yaml block of its step 2.
+  function runbookInstall(): Step | undefined {
+    const sectionStart = runbook.indexOf('## 2. Add one workflow, in advisory mode');
+    const open = runbook.indexOf('```yaml', sectionStart);
+    const close = runbook.indexOf('```', open + 7);
+    expect(sectionStart).toBeGreaterThan(-1);
+    expect(open).toBeGreaterThan(sectionStart);
+    expect(close).toBeGreaterThan(open);
+    const parsed = parseYaml(runbook.slice(open + 7, close)) as Workflow;
+    return Object.values(parsed.jobs)
+      .flatMap((entry) => entry.steps ?? [])
+      .find((step) => step.name === INSTALL_STEP);
+  }
+
+  it('is the runbook install step, script for script', () => {
+    const theirs = runbookInstall();
+    expect(theirs?.run).toBeDefined();
+    expect(install?.run).toBe(theirs?.run);
+  });
+
+  it('names a version, a download address and a sha256 for each binary, and hands the directory on by GITHUB_PATH', () => {
+    // Not a second copy of the pins: the equality above holds the values.
+    // This holds that the script still has the parts worth comparing, so an
+    // emptied step in both files does not pass.
+    const script = install?.run ?? '';
+    expect(script).toMatch(/https:\/\/github\.com\/gitleaks\/gitleaks\/releases\/download\/v\d+\.\d+\.\d+\/gitleaks_\d+\.\d+\.\d+_linux_x64\.tar\.gz/);
+    expect(script).toMatch(/https:\/\/github\.com\/google\/osv-scanner\/releases\/download\/v\d+\.\d+\.\d+\/osv-scanner_linux_amd64/);
+    expect(script.match(/echo "[0-9a-f]{64} {2}\S+" \| sha256sum -c -/g)).toHaveLength(2);
+    expect(script).toContain('set -euo pipefail');
+    expect(script).toContain('echo "$bin" >> "$GITHUB_PATH"');
+  });
+
+  it('runs only when the input is true and the runner is Linux on X64', () => {
+    expect(install?.if).toBe("inputs.install-external-gates && runner.os == 'Linux' && runner.arch == 'X64'");
+    expect(install?.uses).toBeUndefined();
+    expect(install?.with).toBeUndefined();
+    expect(Object.keys(install ?? {}).sort()).toEqual(['if', 'name', 'run']);
+  });
+
+  it('comes after setup-node and directly before the Action step', () => {
+    const at = steps.findIndex((step) => step.name === INSTALL_STEP);
+    expect(at).toBe(2);
+    expect(steps[at + 1]).toBe(actionStep);
+    expect(steps.indexOf(actionStep as Step)).toBe(steps.length - 1);
   });
 });
 
