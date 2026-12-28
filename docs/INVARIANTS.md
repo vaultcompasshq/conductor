@@ -7403,7 +7403,9 @@ the installed binary (`run --help` contains `--text-report`) rather than
 comparing version numbers: the backward-pin rule in the validate step only
 guards `pull_request` events and compares against `TAG_CONDUCTOR_*`
 constants that move with a release, so it does not by itself guarantee the
-flag. An older binary gets no token and the comment step's old render run,
+flag. The every-event floor (`FLOOR_CONDUCTOR_*`) is set for another reason
+and is not tied to the release that added the flag, so it does not
+guarantee it either. An older binary gets no token and the comment step's old render run,
 marked by the `report-fallback` step output. That path has no token, so the
 comment/verdict agreement claimed above holds for every installed conductor
 that has the flag and, by construction, says nothing for one that does not.
@@ -7749,7 +7751,9 @@ comment still carry them). On a pull request the validate step refuses a
 As of v1.0.0 those constants and the input's default were 1.0.0, the first
 conductor that writes the pointer (they have only risen since), so a pull-request run can no longer
 pair the Action with a conductor older than the pointer, and only an
-explicit trust-base input off a pull request can. Between the fix and
+explicit trust-base input off a pull request could. Since v1.5.0 that is
+refused too: the every-event floor in the same step (`FLOOR_CONDUCTOR_*`)
+refuses a `conductor-version` below 1.5.0 on any event. Between the fix and
 v1.0.0 those constants were still 0.19.2, which writes no pointer, so a
 trust-base run of the Action at a commit in that range shows the
 could-not-be-read line rather than the control changes.
