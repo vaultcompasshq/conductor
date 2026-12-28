@@ -221,7 +221,10 @@ check every hit, in the same pull request:
   Inside a called workflow the Action cannot be named by path, so this file
   names the last released tag by commit id, the same id as the README's
   recipes, and it moves in the same pull request as they do, after the tag
-  exists. `tests/reusable-workflow.test.ts` fails when the two differ.
+  exists. `tests/reusable-workflow.test.ts` fails when the two differ, and
+  holds the checkout and setup-node ids to the README recipe as well: a
+  bump of `gates.yml`, by Dependabot or by hand, must move the README
+  recipes and the runbook in the same pull request.
 - `README.md`, the `gates.yml@` ref of the caller example under "The
   advisory job as a reusable workflow". It is the placeholder
   `<40-character SHA>` until a commit on `main` carries the workflow with

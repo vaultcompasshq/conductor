@@ -149,6 +149,28 @@ describe('the reusable gates workflow', () => {
     expect([...referenced].sort()).toEqual(Object.keys(inputs).sort());
   });
 
+  it('has exactly the keys it is documented to have, at every level', () => {
+    // An exact list at each level, so a key cannot be added quietly. env is
+    // the one that matters most: docs/pull-request-trust-boundary.md names a
+    // workflow step that blanks GITHUB_BASE_REF in its own env as a way
+    // around pull-request mode, and an env: here, on the workflow, the job or
+    // a step, would do that for every caller at once. container, services,
+    // environment and defaults change where and as what the gates run.
+    expect(Object.keys(workflow).sort()).toEqual(['jobs', 'name', 'on', 'permissions']);
+    expect(Object.keys(job ?? {}).sort()).toEqual(['outputs', 'permissions', 'runs-on', 'steps']);
+    expect(steps.map((step) => Object.keys(step).sort())).toEqual([
+      ['uses', 'with'],
+      ['uses', 'with'],
+      ['if', 'name', 'run'],
+      ['id', 'timeout-minutes', 'uses', 'with'],
+    ]);
+    expect(steps[0]?.uses).toMatch(/^actions\/checkout@/);
+    expect(steps[1]?.uses).toMatch(/^actions\/setup-node@/);
+    expect(Object.keys(steps[1]?.with ?? {}).sort()).toEqual(['node-version', 'package-manager-cache']);
+    expect(steps[1]?.with?.['package-manager-cache']).toBe(false);
+    expect(steps[3]).toBe(actionStep);
+  });
+
   it('asks for contents read and pull-requests write on the job, and nothing at the workflow level', () => {
     expect(workflow.permissions).toEqual({});
     expect(job?.permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
@@ -201,6 +223,10 @@ describe('the reusable gates workflow', () => {
 
   it('hands the Action only inputs action.yml declares, each from the input of the same name', () => {
     const passed = actionStep?.with ?? {};
+    // THE EXACT LIST. A new name here must be an input of action.yml AT THE
+    // PINNED COMMIT, the one the uses: line names, not only in this tree: the
+    // loop below reads the tree, and the Action the workflow runs is the last
+    // release. Check with git show <pinned id>:action.yml before adding one.
     expect(Object.keys(passed).sort()).toEqual(
       ['advisory', 'pr-comment', 'pr-comment-marker', 'preview', 'stage', 'working-directory'].sort()
     );
@@ -285,35 +311,62 @@ describe('the external gates install step', () => {
   });
 });
 
+// What to do when one of the comparisons with the README recipe fails. This
+// repository's own Dependabot moves the ids in gates.yml on its own, and the
+// workflow is documented as the README's job, so the three places move
+// together or not at all.
+const MOVE_TOGETHER =
+  'gates.yml and the README advisory recipe name different commit ids. A bump of ' +
+  '.github/workflows/gates.yml (by Dependabot or by hand) must move the README recipes and ' +
+  'docs/adopter-runbook.md in the same pull request; see CONTRIBUTING.md, "Everywhere a version is pinned".';
+
+function sameId(what: string, inWorkflow: unknown, inReadme: unknown): void {
+  if (inWorkflow === undefined || inReadme === undefined || inWorkflow !== inReadme) {
+    throw new Error(`${what}: gates.yml has ${String(inWorkflow)}, the README recipe has ${String(inReadme)}. ${MOVE_TOGETHER}`);
+  }
+}
+
 describe('the reusable gates workflow and the README', () => {
-  const recipe = readmeRecipe();
-  const recipeSteps = Object.values(recipe.jobs).flatMap((entry) => entry.steps ?? []);
-  const recipeAction = recipeSteps.find((step) => step.uses?.startsWith(ACTION));
+  // Read inside the tests, never while the file is collected: a renamed
+  // README heading then fails as the named test below, not as a suite that
+  // could not be loaded.
+  const recipe = (): Workflow => readmeRecipe();
+  const recipeSteps = (): Step[] => Object.values(recipe().jobs).flatMap((entry) => entry.steps ?? []);
+  const recipeAction = (): Step | undefined => recipeSteps().find((step) => step.uses?.startsWith(ACTION));
+
+  it('finds the advisory recipe in the README', () => {
+    expect(Object.keys(recipe().jobs)).toHaveLength(1);
+    expect(recipeSteps()).toHaveLength(3);
+    expect(recipeAction()).toBeDefined();
+  });
 
   it('names the Action by the commit id the README recipe names', () => {
-    expect(actionStep?.uses).toBeDefined();
-    expect(recipeAction?.uses).toBeDefined();
-    expect(actionStep?.uses).toBe(recipeAction?.uses);
+    // A bump of the Action pin in gates.yml must move the README recipes and
+    // the runbook in the same pull request (MOVE_TOGETHER says so on failure).
+    sameId('the Action pin', actionStep?.uses, recipeAction()?.uses);
     // And the same trailing version comment, since a reader takes the release
     // from it.
     const line = (source: string): string | undefined =>
       source.split('\n').find((entry) => entry.includes(`uses: ${String(actionStep?.uses)}`))?.trim().replace(/^- /, '');
-    expect(line(text)).toBeDefined();
-    expect(line(text)).toBe(line(readme));
+    sameId('the Action pin and its version comment', line(text), line(readme));
   });
 
   it('is the README advisory job: the same checkout, setup-node, permissions and time limit', () => {
-    const recipeJob = Object.values(recipe.jobs)[0];
+    const recipeJob = Object.values(recipe().jobs)[0];
+    const theirs = recipeSteps();
     expect(recipeJob?.permissions).toEqual(job?.permissions);
     expect(recipeJob?.['runs-on']).toBe(inputs['runs-on']?.default);
-    expect(recipeSteps).toHaveLength(3);
-    expect(recipeSteps[0]).toEqual(steps[0]);
-    expect(recipeSteps[1]?.uses).toBe(steps[1]?.uses);
-    expect(recipeSteps[1]?.with).toEqual({ ...steps[1]?.with, 'node-version': inputs['node-version']?.default });
-    expect(recipeAction?.['timeout-minutes']).toBe(inputs['timeout-minutes']?.default);
+    expect(theirs).toHaveLength(3);
+    // The checkout and setup-node ids. A bump of either in gates.yml must
+    // move the README recipes and the runbook in the same pull request.
+    sameId('the checkout id', steps[0]?.uses, theirs[0]?.uses);
+    sameId('the setup-node id', steps[1]?.uses, theirs[1]?.uses);
+    expect(theirs[0]).toEqual(steps[0]);
+    expect(theirs[1]?.with).toEqual({ ...steps[1]?.with, 'node-version': inputs['node-version']?.default });
+    expect(recipeAction()?.['timeout-minutes']).toBe(inputs['timeout-minutes']?.default);
     // The recipe sets advisory and pr-comment; the caller example sets
     // advisory and takes pr-comment from the default here.
-    expect(recipeAction?.with).toEqual({ 'pr-comment': true, advisory: true });
+    expect(recipeAction()?.with).toEqual({ 'pr-comment': true, advisory: true });
   });
 
   it('is named in the README only by a full commit id or the marked placeholder', () => {

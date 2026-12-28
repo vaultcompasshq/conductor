@@ -1449,8 +1449,11 @@ granted more than its caller grants. The job in the workflow asks for
 `contents: read` and `pull-requests: write`, so the calling job (or the
 calling workflow) must grant both, as above, also when `pr-comment` is
 `false`; where the caller grants less, GitHub refuses to start the run
-rather than running with less. The workflow takes no secret. Do not pass
-`secrets: inherit`.
+rather than running with less. A pull request from a fork has a read-only
+token whatever the caller grants, and whether this job then starts at all
+has not been tested yet: a public repository that takes pull requests from
+forks should keep the plain Action until it has. The workflow takes no
+secret. Do not pass `secrets: inherit`.
 
 Inputs, all optional:
 
@@ -1525,7 +1528,11 @@ step before the Action, and the Action's commit id are read from the commit
 the caller named, not from the caller's repository. **Pin the workflow by
 full commit id**, as you would the Action. A branch or a tag after the `@`
 moves when someone pushes it, and then the job that judges your pull
-requests changes with no change in your repository.
+requests changes with no change in your repository. An update bot such as
+Dependabot reads the trailing version comment and will move the ref to the
+commit of a release tag, and the workflow at a tag's commit runs the Action
+of the release before it. To see which Action a given commit runs, read the
+`uses:` line of `.github/workflows/gates.yml` at that commit.
 
 **It runs in your repository, on your runner and your minutes.** A called
 workflow's job is billed and queued like any other job of the caller.
@@ -1544,9 +1551,21 @@ Calling it costs what the job above costs.
 - the runner needs setup of its own, or more than one label;
 - you pin a gate forward with one of the four version inputs, or set
   `base-ref`, `trust-base`, `spec` or `output`;
-- you want a condition, a matrix or a concurrency group the workflow does
-  not carry. A `concurrency:` on the calling job or workflow is yours to
-  add; the workflow sets none.
+- the job needs a container, services or a deployment environment.
+
+A calling job may carry its own `if:`, `strategy:`, `needs:`,
+`concurrency:` and `permissions:`; the workflow sets no concurrency group
+of its own. Two of those change the check a branch protection rule waits
+for:
+
+- **A matrix on the calling job changes the check name.** Each leg reports
+  as `gates (x) / conductor`, with the matrix value in the brackets, so a
+  required check named `gates / conductor` never reports.
+- **A calling job skipped by its `if:` is reported to post under the
+  calling job's name alone**, `gates`, with no `/ conductor`, so a required
+  check named `gates / conductor` would stay pending. This is reported
+  behaviour, not yet tested here. It is also the "skipped job" trap above
+  from the other side: do not put a condition on the calling job.
 
 ### Adopting conductor
 

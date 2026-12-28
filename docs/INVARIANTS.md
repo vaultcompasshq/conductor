@@ -6146,8 +6146,18 @@ NOT pinned by any test, because none of it can be observed without a run
 on a hosted runner from a calling repository, and there has been none: that
 GitHub accepts the file as a called workflow; that the check is named as
 documented; that a caller granting less than the job asks for is refused
-rather than run with less; what happens to the `pull-requests: write`
-request on a pull request from a fork, where the token is read-only; that
+rather than run with less; whether the job starts at all on a pull
+request from a fork, where the token is read-only whatever the caller
+grants and the job asks for `pull-requests: write` (the README tells a
+public repository that takes fork pull requests to keep the plain Action
+until this is known); that `github.base_ref` and the event payload inside
+the called job are the caller's, which GitHub's documentation says and the
+Action's fetch of the base branch depends on; that `runs-on` and the step
+`timeout-minutes` accept the input expressions; that the `GITHUB_PATH`
+entry the install step writes reaches the Action's own steps; that an
+organisation with an Actions allow-list must allow this workflow and the
+three actions it uses, or the run is refused; what a calling job skipped by
+its own `if:` reports as, which the README gives as reported behaviour; that
 the boolean and number inputs reach the Action as the strings it compares
 against; that the `verdict` output reaches a later job of the caller
 when the called job failed; and that the install step's condition is true
