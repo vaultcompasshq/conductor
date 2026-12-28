@@ -73,7 +73,7 @@ import {
 } from './policy.js';
 import type { CliOverrides, GateRole, GateStage, Policy } from './policy.js';
 import { refuseAdoptionProposal } from './adoption-proposal.js';
-import { summaryField } from './escape.js';
+import { escapeNonAscii, oneLine, summaryField } from './escape.js';
 import { diffPolicies, previewPolicy, previewRoles } from './policy-diff.js';
 import { asProposal, refusedTrustBase, runAll } from './run.js';
 import type { RunOptions, RunTrustBase } from './run.js';
@@ -352,11 +352,14 @@ const DOCTOR_HELP_NOTES = [
   'What it runs: a gate binary found on PATH outside the repository, with',
   '--version, and nothing else: no git, and nothing from the repository. That',
   'gate is started from a directory outside the repository, with a PATH that',
-  'has no entry inside it. A gate in node_modules/.bin is not run: its version',
-  'is read from its package.json. A program a policy command: names is',
-  'not run unless --run-policy-commands is passed. A gate the policy does not',
-  'enable is not looked for. A copy on PATH that is inside the repository is',
-  'not run.',
+  'has no entry inside it and without OLDPWD, INIT_CWD and NODE_PATH; the rest',
+  'of the environment is passed through. A gate in node_modules/.bin is not',
+  'run: its version is read from its package.json. A program a policy',
+  'command: names is not run unless --run-policy-commands is passed, and then',
+  'only that program. A gate the policy does not enable is not looked for. A',
+  'copy on PATH that is inside the repository is not run, where the repository',
+  'is every directory above that has a .git entry. With no .git entry above,',
+  'only a copy under the working directory is not run.',
   '',
   'States: current, behind, ahead, not-installed, disabled,',
   'policy-command-not-run, version-unknown, lookup-failed.',
@@ -1372,7 +1375,10 @@ export function buildProgram(): Command {
       '--run-policy-commands',
       'also run, with --version, a program that a gate\'s command: in .guardrails.yaml names. Off by default: that program is chosen by the repository, and without this flag such a gate is reported as policy-command-not-run.'
     )
-    .option('--project <dir>', PROJECT_OPTION_HELP)
+    .option(
+      '--project <dir>',
+      'report on the repository this directory is in, instead of the current one. The root is found by walking up the file system for a .git entry; git is not started. A path that is not in a repository is refused.'
+    )
     .addHelpText('after', DOCTOR_HELP_NOTES)
     .exitOverride()
     .action(async (options: { minAgeDays: string; json?: boolean; project?: string; runPolicyCommands?: boolean }) => {
@@ -1383,37 +1389,38 @@ export function buildProgram(): Command {
         // THE ONLY IMPORT OF src/doctor.ts, and through it of the registry
         // lookup: inside this action, so no other command loads either
         // (tests/doctor-cli.test.ts).
-        const { fetchGet, findRepositoryRoot, renderDoctorText, runDoctor } = await import('./doctor.js');
+        const { fetchGet, findRepositoryRoots, renderDoctorText, runDoctor } = await import('./doctor.js');
         // THE ROOT IS FOUND WITH THE FILE SYSTEM ALONE, never with
         // repoRoot(): that starts git, found on PATH and run in the
         // checkout, and doctor starts nothing a checkout could have placed.
         // run and init keep repoRoot(). An explicit --project that is not a
-        // directory in a repository is a usage error, as on run and init.
+        // directory under a .git entry is a usage error.
         // With none, a directory outside any repository is not an error
         // here: "what is installed on this machine" has an answer without
         // one, from PATH alone.
-        let root: string | null;
+        let start = process.cwd();
         if (options.project !== undefined) {
-          const resolved = path.resolve(process.cwd(), options.project);
+          start = path.resolve(process.cwd(), options.project);
           let isDirectory = false;
           try {
-            isDirectory = statSync(resolved).isDirectory();
+            isDirectory = statSync(start).isDirectory();
           } catch {
             // Not there at all: the same refusal.
           }
           if (!isDirectory) {
-            throw new Error(`--project ${options.project}: not a directory (resolved to ${resolved}).`);
+            throw new Error(`--project ${options.project}: not a directory (resolved to ${start}).`);
           }
-          root = findRepositoryRoot(resolved);
-          if (root === null) {
-            throw new Error(`--project ${options.project}: not inside a git repository (resolved to ${resolved}).`);
-          }
-        } else {
-          root = findRepositoryRoot(process.cwd());
+        }
+        // Nearest first. The first is the root; all of them are what a
+        // program must be outside of to be run.
+        const roots = findRepositoryRoots(start);
+        if (options.project !== undefined && roots.length === 0) {
+          throw new Error(`--project ${options.project}: not inside a git repository (resolved to ${start}).`);
         }
         const report = await runDoctor({
-          repoRoot: root,
-          cwd: process.cwd(),
+          repoRoot: roots[0] ?? null,
+          boundary: roots,
+          cwd: start,
           pathValue: process.env.PATH ?? '',
           self: { version: pkg.version, entry: fileURLToPath(import.meta.url) },
           minAgeDays: Number(options.minAgeDays),
@@ -1424,7 +1431,9 @@ export function buildProgram(): Command {
         process.stdout.write(options.json === true ? `${JSON.stringify(report)}\n` : renderDoctorText(report));
         process.exitCode = report.exitCode;
       } catch (err) {
-        process.exitCode = fail(`conductor: ${err instanceof Error ? err.message : String(err)}`);
+        // One line of printable ASCII: the message can carry the --project
+        // value and the path it resolved to, which are text like any other.
+        process.exitCode = fail(escapeNonAscii(oneLine(`conductor: ${err instanceof Error ? err.message : String(err)}`)));
       }
     });
 

@@ -8861,8 +8861,14 @@ file does not exist:
    or no flag: tests/doctor.test.ts ("does not look for a gate the policy
    disables: not in node_modules, not on PATH, not at its command");
  - git is never started. The repository root is found with the file system
-   alone (src/doctor.ts#findRepositoryRoot): the nearest directory upward
-   with a `.git` directory or file, whose contents are not read. The root
+   alone (src/doctor.ts#findRepositoryRoots): the nearest directory upward
+   with an entry named `.git`, of any kind, which is asked only whether it
+   exists and is never opened or followed. The walk goes up only where
+   `.git` plainly does not exist, and stops, taking that directory as a
+   root, where that cannot be told: tests/doctor.test.ts ("takes any .git
+   entry as a root marker, a link included, without following it") and,
+   skipped when the tests run as root, tests/doctor.test.ts (describe block
+   "the repository root is found without starting git"). The root
    used to come from `git rev-parse`, which starts a `git` found on
    `PATH` with the checkout as its working directory, so a checkout that
    carried a program of that name behind a relative or in-tree `PATH`
@@ -8892,6 +8898,18 @@ file does not exist:
    run time to fold case and is skipped elsewhere, tests/doctor.test.ts
    (describe block "containment is decided by file identity, not by how a
    path is spelled");
+ - THE REPOSITORY, for that decision, IS EVERY DIRECTORY ABOVE THAT HAS A
+   `.git` ENTRY, not the nearest alone (src/doctor.ts#findRepositoryRoots
+   hands all of them to src/doctor.ts#runDoctor as the boundary). The
+   nearest is where the policy file and `node_modules` are looked for; a
+   program or `PATH` entry inside any of them is refused, so a nested
+   checkout or a submodule cannot run a program its parent tree holds, and
+   a nearer `.git` in an unpacked tree does not make the rest of that tree
+   read as outside: tests/doctor.test.ts ("names every directory above that
+   has a .git entry, nearest first"), tests/doctor.test.ts ("does not run a
+   program the parent tree holds from a nested checkout") and, through the
+   built CLI, tests/doctor-cli.test.ts ("from a nested checkout, does not
+   run a program the parent checkout holds");
  - what is vetted is what is spawned: the probe's command is resolved to
    one absolute path, the check reads that path, and the spawn is handed
    it: tests/doctor.test.ts ("runs the resolved file, not the link it was
@@ -8910,12 +8928,33 @@ file does not exist:
    so a relative program in the tree is not reached"). A policy command
    under the flag keeps the repository as its working directory:
    tests/doctor.test.ts ("keeps the repository as the working directory for
-   a policy command under --run-policy-commands");
+   a policy command under --run-policy-commands"). `NODE_PATH` is removed
+   as well, the rest of the user's environment is passed through, and the
+   name the gate was found under goes along as `argv[0]` only
+   (src/resolve.ts#VersionProbe; a run never sets it), while the file
+   spawned stays the resolved one: tests/doctor.test.ts ("the resolved path
+   to run, the name it was found under as argv0, a neutral directory, and
+   an environment without NODE_PATH"). That test reads what doctor hands
+   the probe; the spawn option itself is one line in
+   src/gate-runner.ts#probeInstalledVersion's callee and is not observed by
+   a test, since a script's interpreter replaces `argv[0]`;
+ - `--run-policy-commands` runs the program the policy names and no other.
+   For a command that cannot be asked its version safely, resolution offers
+   a sibling to ask, found in `node_modules/.bin` or on `PATH`; doctor
+   does not run it and reports `version-unknown`: tests/doctor.test.ts
+   ("does not run the sibling resolution offers for a command that cannot
+   be asked its version");
  - the policy file and the root package.json are read only as regular files
    under a size cap, never through a link, so a link to a device cannot
    hold the command: tests/doctor.test.ts ("does not read a root
    package.json through a link") and tests/doctor.test.ts ("does not read a
-   policy file through a link, and says the policy could not be read").
+   policy file through a link, and says the policy could not be read"). The
+   policy's cap is its own and small (src/doctor.ts#MAX_POLICY_BYTES),
+   because the file goes to a YAML parser that a file under the larger cap
+   can hold for minutes; over it the file is not parsed and the report says
+   why (src/doctor.ts#PolicyUnreadableReason): tests/doctor.test.ts ("hands
+   a policy file to the parser only up to 64 KiB: one byte over is not
+   parsed at all").
 
 So what doctor starts by default is a gate binary on `PATH` outside the
 repository, with `--version`, through the same probe
@@ -8943,9 +8982,18 @@ in, or above it, is what the neutral working directory is meant to take the
 repository away from, and one that reads `PWD` gets the same answer, but
 one that finds the checkout some other way is not covered. That an
 environment variable the user's shell already carries (`NODE_OPTIONS`,
-say) is cleared. That a directory which is not a clone cannot plant a
-nearer root: git does not check out a path named `.git`, an unpacked
-archive can hold one. That a workspace-linked gate gets a version: it is
+say) is cleared: `OLDPWD`, `INIT_CWD` and `NODE_PATH` are removed, `PATH`
+and `PWD` are set, and everything else is passed through. That a tree with
+no `.git` entry anywhere above the working directory is treated as a
+repository: there the boundary is the working directory alone, so in a tree
+unpacked from an archive, with the working directory in a subdirectory and
+a `PATH` entry of the user's pointing elsewhere into that tree, that
+program is run (tests/doctor.test.ts ("with no .git above, refuses only a
+program under the working directory, and says working directory") pins
+both halves). That a policy file under 64 KiB cannot be slow to parse: the
+cap bounds the input, not the parser. That a launcher is told the name of a
+policy command or sees anything but the resolved path as the file it runs.
+That a workspace-linked gate gets a version: it is
 `version-unknown` for as long as the layout stays, which exits 2. That the registry's answer is true:
 it is read over TLS from one fixed host and nothing in it is verified
 further. That the suggested command suits a machine whose `PATH` holds

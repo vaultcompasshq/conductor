@@ -1966,6 +1966,8 @@ function probeVersion(
         cwd: repoRoot,
         encoding: 'utf8',
         ...limits.options,
+        // Set only by conductor doctor (VersionProbe.argv0); absent on a run.
+        ...(binary.versionProbe.argv0 === undefined ? {} : { argv0: binary.versionProbe.argv0 }),
       })
     : notStartedResult();
   // FIRST, before the status: a probe that handled SIGTERM can exit 0 with a

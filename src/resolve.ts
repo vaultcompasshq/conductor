@@ -87,6 +87,13 @@ export interface Candidate {
 export interface VersionProbe {
   command: string;
   argv: string[];
+  /**
+   * argv[0] for the probe when it is not the command itself. Resolution
+   * never sets it, so a run's probe is unchanged; conductor doctor does,
+   * where it spawns the resolved file and passes the name it was found
+   * under.
+   */
+  argv0?: string;
 }
 
 /** One args entry of a gate-named command that could name a path (`dataArgumentPaths`). */

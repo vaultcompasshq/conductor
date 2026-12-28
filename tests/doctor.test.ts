@@ -7,9 +7,11 @@ import {
   detectPackageManager,
   doctorExitCode,
   findRepositoryRoot,
+  findRepositoryRoots,
   insideRepository,
   installCommand,
   localPackageVersion,
+  MAX_POLICY_BYTES,
   parseInstalledVersion,
   pathOutsideRepository,
   compareWithPublished,
@@ -17,7 +19,7 @@ import {
   runDoctor,
   selfInstallKind,
 } from '../src/doctor.js';
-import type { DoctorPackage, DoctorReport, DoctorState } from '../src/doctor.js';
+import type { DoctorOptions, DoctorPackage, DoctorReport, DoctorState } from '../src/doctor.js';
 import { FAMILY_NAMES, FAMILY_PACKAGES, parseReleaseVersion, registryUrl } from '../src/registry-lookup.js';
 import type { FamilyName, HttpGet } from '../src/registry-lookup.js';
 import { stubGate } from './helpers/stub-gate.js';
@@ -174,12 +176,17 @@ function doctor(
     selfEntry?: string;
     runPolicyCommands?: boolean;
     pathValue?: string;
+    boundary?: readonly string[];
+    cwd?: string;
+    probe?: DoctorOptions['probe'];
   } = {}
 ): Promise<DoctorReport> {
   return runDoctor({
     repoRoot: extra.repoRoot === undefined ? on.repo : extra.repoRoot,
-    cwd: on.repo,
+    cwd: extra.cwd ?? on.repo,
     pathValue: extra.pathValue ?? on.globalBin,
+    ...(extra.boundary === undefined ? {} : { boundary: extra.boundary }),
+    ...(extra.probe === undefined ? {} : { probe: extra.probe }),
     self: { version: extra.selfVersion ?? '1.0.0', entry: extra.selfEntry ?? on.selfEntry },
     minAgeDays: extra.minAgeDays ?? 7,
     nowMs: NOW,
@@ -570,10 +577,10 @@ describe('the policy file decides what a run would use', () => {
 
     const report = await doctor(on, registry({}).get);
 
-    expect(report.policyReadable).toBe(false);
+    expect(report).toMatchObject({ policyReadable: false, policyUnreadableReason: 'not-a-valid-policy' });
     expect(report.packages.map((each) => each.state)).toEqual(['current', 'current', 'current', 'current']);
     expect(renderDoctorText(report).split('\n')[1]).toBe(
-      'conductor doctor: .guardrails.yaml could not be read, so a command override in it was not applied.'
+      'conductor doctor: .guardrails.yaml was not used (it does not parse as a policy), so the gates were resolved without it: no command override in it was applied and no gate was read as disabled.'
     );
   });
 
@@ -585,7 +592,7 @@ describe('the policy file decides what a run would use', () => {
     expect(report.repository).toBe(false);
     expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', lookedIn: ['PATH'] });
     expect(renderDoctorText(report).split('\n')[1]).toBe(
-      'conductor doctor: not in a git repository, so the gates were looked for on PATH only.'
+      'conductor doctor: not in a git repository, so the gates were looked for on PATH only, and only a program under the working directory is not run.'
     );
   });
 });
@@ -1034,6 +1041,96 @@ describe('the repository root is found without starting git', () => {
     expect(findRepositoryRoot(top)).toBe(top);
     expect(findRepositoryRoot(withFile)).toBe(withFile);
   });
+
+  it('takes any .git entry as a root marker, a link included, without following it', () => {
+    const top = tempDir();
+    symlinkSync(path.join(tempDir(), 'no-such-git-directory'), path.join(top, '.git'));
+    mkdirSync(path.join(top, 'src'));
+
+    expect(findRepositoryRoots(path.join(top, 'src'))).toEqual([top]);
+  });
+
+  it('names every directory above that has a .git entry, nearest first', () => {
+    const parent = tempDir();
+    mkdirSync(path.join(parent, '.git'));
+    const nested = path.join(parent, 'vendor', 'nested');
+    mkdirSync(path.join(nested, 'src'), { recursive: true });
+    writeFileSync(path.join(nested, '.git'), 'gitdir: ../../.git/modules/nested\n');
+
+    expect(findRepositoryRoots(path.join(nested, 'src'))).toEqual([nested, parent]);
+    expect(findRepositoryRoot(path.join(nested, 'src'))).toBe(nested);
+    expect(findRepositoryRoots(path.join(parent, 'vendor'))).toEqual([parent]);
+  });
+
+  // Not constructible as root, which may search any directory.
+  const asOrdinaryUser = typeof process.getuid === 'function' && process.getuid() !== 0 ? it : it.skip;
+
+  asOrdinaryUser('stops where it cannot tell whether .git exists, and takes that directory as a root', () => {
+    const top = tempDir();
+    mkdirSync(path.join(top, '.git'));
+    const locked = path.join(top, 'locked');
+    const inner = path.join(locked, 'inner');
+    mkdirSync(inner, { recursive: true });
+    chmodSync(locked, 0o000);
+    try {
+      // lstat of inner/.git is refused, not "no such file": the walk does
+      // not go on up to top as if nothing were there.
+      expect(findRepositoryRoots(inner)).toEqual([inner]);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+    expect(findRepositoryRoots(inner)).toEqual([top]);
+  });
+});
+
+describe('the boundary is every checkout above, or the working directory when there is none', () => {
+  it('does not run a program the parent tree holds from a nested checkout', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    mkdirSync(path.join(on.repo, '.git'));
+    markerProgram(path.join(on.repo, 'tools', 'bin', 'dep-guard'), on.marker, '1.0.0');
+    const nested = path.join(on.repo, 'vendor', 'nested');
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(path.join(nested, '.git'), 'gitdir: ../../.git/modules/nested\n');
+    const pathValue = path.join(on.repo, 'tools', 'bin') + path.delimiter + on.globalBin;
+
+    const report = await doctor(on, registry({}).get, { repoRoot: nested, cwd: nested, boundary: findRepositoryRoots(nested), pathValue });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', versionUnknownReason: 'inside-repository-not-run', executed: false });
+    expect(byName(report, 'vault-guard')).toMatchObject({ state: 'current', executed: true });
+    expect(existsSync(on.marker)).toBe(false);
+    expect(insideRepository(path.join(on.repo, 'tools', 'bin', 'dep-guard'), [nested])).toBe(false);
+    expect(insideRepository(path.join(on.repo, 'tools', 'bin', 'dep-guard'), [nested, on.repo])).toBe(true);
+    expect(insideRepository(path.join(on.repo, 'tools', 'bin', 'dep-guard'), [])).toBe(true);
+    expect(pathOutsideRepository(pathValue, [nested, on.repo])).toBe(on.globalBin);
+  });
+
+  it('with no .git above, refuses only a program under the working directory, and says working directory', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0' } });
+    const cwd = path.join(on.repo, 'sub');
+    markerProgram(path.join(cwd, 'bin', 'dep-guard'), on.marker, '1.0.0');
+    // In the same unpacked tree, but not under the working directory: with
+    // no repository to mark the tree, this one is run. A stated limit.
+    const sibling = path.join(on.repo, 'started-sibling.log');
+    markerProgram(path.join(on.repo, 'tools', 'bin', 'intent-guard'), sibling, '1.0.0');
+    expect(findRepositoryRoots(cwd)).toEqual([]);
+
+    const report = await doctor(on, registry({}).get, {
+      repoRoot: null,
+      cwd,
+      boundary: [],
+      pathValue: [path.join(cwd, 'bin'), path.join(on.repo, 'tools', 'bin'), on.globalBin].join(path.delimiter),
+    });
+    const text = renderDoctorText(report);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', versionUnknownReason: 'inside-repository-not-run', executed: false });
+    expect(text).toContain(
+      'dep-guard (PATH), published 1.0.0: version-unknown (the copy on PATH is under the working directory, and doctor does not run a program from there).'
+    );
+    expect(text).not.toContain('inside the repository');
+    expect(existsSync(on.marker)).toBe(false);
+    expect(byName(report, 'intent-guard')).toMatchObject({ state: 'current', executed: true });
+    expect(existsSync(sibling)).toBe(true);
+  });
 });
 
 describe('containment is decided by file identity, not by how a path is spelled', () => {
@@ -1180,6 +1277,75 @@ describe('a gate that is run is run away from the repository', () => {
   });
 });
 
+describe('--run-policy-commands runs the program the policy names and no other', () => {
+  it('does not run the sibling resolution offers for a command that cannot be asked its version', async () => {
+    const on = machine({ local: { 'intent-guard': '1.0.0' }, global: { 'dep-guard': '1.0.0', 'vault-guard': '1.0.0' } });
+    // A per-command binary: not safe to ask, so resolution looks for the
+    // unified binary beside it, in node_modules/.bin first and then on PATH.
+    const command = markerProgram(path.join(on.repo, 'tools', 'intent-guard-check'), on.marker, '1.0.0');
+    const onPath = path.join(on.globalBin, '..', 'started-on-path.log');
+    markerProgram(path.join(on.globalBin, 'intent-guard'), onPath, '1.0.0');
+    writeFileSync(
+      path.join(on.repo, '.guardrails.yaml'),
+      policyFile(['  dependencies:', '    product: dep-guard', '  secrets:', '    product: vault-guard', '  intent:', '    product: intent-guard', '    command: ' + command])['.guardrails.yaml'] as string
+    );
+
+    const report = await doctor(on, registry({}).get, { runPolicyCommands: true });
+
+    expect(byName(report, 'intent-guard')).toMatchObject({
+      state: 'version-unknown',
+      versionUnknownReason: 'no-safe-probe',
+      source: 'policy',
+      executed: false,
+    });
+    expect(renderDoctorText(report)).toContain(
+      'intent-guard (the policy command), published 1.0.0: version-unknown (the program found cannot itself be asked its version safely, and doctor runs no other in its place).'
+    );
+    expect(existsSync(on.marker)).toBe(false);
+    expect(existsSync(onPath)).toBe(false);
+  });
+});
+
+describe('what the probe is handed', () => {
+  it('the resolved path to run, the name it was found under as argv0, a neutral directory, and an environment without NODE_PATH', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    const launcher = path.join(on.globalBin, '..', 'lib', 'launcher');
+    mkdirSync(path.dirname(launcher), { recursive: true });
+    writeFileSync(launcher, '#!/bin/sh\necho 1.0.0\n');
+    chmodSync(launcher, 0o755);
+    const found = path.join(on.globalBin, 'dep-guard');
+    symlinkSync(launcher, found);
+    const calls: Array<{ probe: unknown; cwd: string; env: NodeJS.ProcessEnv | undefined }> = [];
+    const saved = process.env.NODE_PATH;
+    process.env.NODE_PATH = path.join(on.repo, 'node_modules');
+    try {
+      await doctor(on, registry({}).get, {
+        probe: (binary, _product, cwd, _timeoutMs, env) => {
+          calls.push({ probe: binary.versionProbe, cwd, env });
+          return '1.0.0';
+        },
+      });
+    } finally {
+      if (saved === undefined) {
+        delete process.env.NODE_PATH;
+      } else {
+        process.env.NODE_PATH = saved;
+      }
+    }
+
+    const call = calls[0];
+    expect(call?.probe).toEqual({ command: realpathSync.native(launcher), argv: ['--version'], argv0: found });
+    expect(call?.cwd).toBe(path.parse(launcher).root);
+    expect(call?.env?.PATH).toBe(on.globalBin);
+    expect(call?.env?.PWD).toBe(path.parse(launcher).root);
+    expect(Object.keys(call?.env ?? {})).not.toContain('NODE_PATH');
+    expect(Object.keys(call?.env ?? {})).not.toContain('OLDPWD');
+    expect(Object.keys(call?.env ?? {})).not.toContain('INIT_CWD');
+    // The rest of the environment is passed through.
+    expect(call?.env?.HOME).toBe(process.env.HOME);
+  });
+});
+
 describe('files of the repository are read guardedly', () => {
   it('does not read a root package.json through a link', () => {
     const on = machine({ files: { 'elsewhere.json': JSON.stringify({ packageManager: 'pnpm@9.15.9' }) } });
@@ -1198,8 +1364,33 @@ describe('files of the repository are read guardedly', () => {
 
     const report = await doctor(on, registry({}).get);
 
-    expect(report.policyReadable).toBe(false);
+    expect(report).toMatchObject({ policyReadable: false, policyUnreadableReason: 'not-a-regular-file' });
     expect(report.packages.map((each) => each.state)).toEqual(['current', 'current', 'current', 'current']);
+    expect(renderDoctorText(report)).toContain('.guardrails.yaml was not used (it is a link or not a regular file, and doctor follows nothing)');
+  });
+
+  it('hands a policy file to the parser only up to 64 KiB: one byte over is not parsed at all', async () => {
+    const policy = policyFile(['  dependencies:', '    product: dep-guard', '    enabled: false', '  secrets:', '    product: vault-guard', '  intent:', '    product: intent-guard'])['.guardrails.yaml'] as string;
+    const padded = (bytes: number): string => policy + '#' + 'x'.repeat(bytes - Buffer.byteLength(policy) - 2) + '\n';
+    expect(MAX_POLICY_BYTES).toBe(64 * 1024);
+
+    // At the cap the file is parsed: the gate it disables is disabled.
+    const at = machine({ global: ALL_CURRENT, files: { '.guardrails.yaml': padded(MAX_POLICY_BYTES) } });
+    const parsed = await doctor(at, registry({}).get);
+    expect(parsed).toMatchObject({ policyReadable: true, policyUnreadableReason: null });
+    expect(byName(parsed, 'dep-guard').state).toBe('disabled');
+
+    // One byte over, the same policy is not parsed: nothing in it applies.
+    const over = machine({ global: ALL_CURRENT, files: { '.guardrails.yaml': padded(MAX_POLICY_BYTES + 1) } });
+    const refused = await doctor(over, registry({}).get);
+    expect(refused).toMatchObject({ policyReadable: false, policyUnreadableReason: 'too-large' });
+    expect(byName(refused, 'dep-guard')).toMatchObject({ state: 'current', enabled: null });
+    expect(renderDoctorText(refused)).toContain('.guardrails.yaml was not used (it is over 64 KiB, the most doctor reads)');
+
+    // And a file over the cap that no parser would accept is too-large, not
+    // a parse failure: the parser never saw it.
+    const junk = machine({ global: ALL_CURRENT, files: { '.guardrails.yaml': 'gates: [\n' + '&a [*a,'.repeat(20_000) } });
+    expect(await doctor(junk, registry({}).get)).toMatchObject({ policyReadable: false, policyUnreadableReason: 'too-large' });
   });
 });
 
@@ -1226,6 +1417,7 @@ describe('--json', () => {
       registry: 'https://registry.npmjs.org',
       repository: true,
       policyReadable: true,
+      policyUnreadableReason: null,
       packageManager: { project: 'pnpm', global: 'pnpm', basis: 'lockfile' },
       packages: [
         {

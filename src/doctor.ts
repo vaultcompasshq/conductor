@@ -25,7 +25,9 @@
 //    (insideRepository, by file identity), and then from a neutral working
 //    directory with a PATH that has no entry inside the repository;
 //  - git is never started: the repository root is found with the file
-//    system alone (findRepositoryRoot).
+//    system alone (findRepositoryRoots), and "inside the repository" means
+//    inside ANY directory above that has a .git entry, so a nested checkout
+//    cannot run a program its parent tree holds.
 //
 // So the only programs doctor starts by default are gate binaries on PATH
 // outside the repository, each with --version under a time limit.
@@ -132,6 +134,17 @@ export interface DoctorPackage {
   lookedIn: string[];
 }
 
+/** Why a policy file that is there was not used. Fixed words; nothing from the file. */
+export type PolicyUnreadableReason =
+  /** A link, a directory, a device: doctor reads a regular file only and follows nothing. */
+  | 'not-a-regular-file'
+  /** Over MAX_POLICY_BYTES. */
+  | 'too-large'
+  /** It could not be examined at all (a permission, say). */
+  | 'unreadable'
+  /** It does not parse, does not pass the schema, or could not be opened. */
+  | 'not-a-valid-policy';
+
 export interface DoctorReport {
   schema: 'conductor-doctor/1';
   /** ISO 8601, UTC: the time the ages were measured against. */
@@ -140,8 +153,10 @@ export interface DoctorReport {
   registry: string;
   /** False when the command ran outside a git repository and looked on PATH only. */
   repository: boolean;
-  /** False only when a policy file is there and could not be read. */
+  /** False when a policy file is there and was not used; policyUnreadableReason says why. */
   policyReadable: boolean;
+  /** Null when the policy was read or there is none. */
+  policyUnreadableReason: PolicyUnreadableReason | null;
   packageManager: { project: PackageManager; global: 'pnpm' | 'npm'; basis: 'packageManager' | 'lockfile' | 'default' };
   packages: DoctorPackage[];
   exitCode: number;
@@ -166,6 +181,15 @@ export interface DoctorOptions {
    * --version. Off by default, since that program is the repository's choice.
    */
   runPolicyCommands?: boolean;
+  /**
+   * Every directory a program must be outside of to be run: each directory,
+   * from the working directory upward, that has a .git entry
+   * (findRepositoryRoots). Absent or empty means the root alone, or the
+   * working directory when there is no root.
+   */
+  boundary?: readonly string[];
+  /** A test hook: the probe, in place of the gate runner's. No CLI path sets it. */
+  probe?: typeof probeInstalledVersion;
 }
 
 const ROLE_FOR_GATE: Record<Exclude<FamilyName, 'conductor'>, GateRole> = {
@@ -312,64 +336,96 @@ interface Installed {
   executed: boolean;
 }
 
-/** The largest policy file or package.json doctor reads. */
+/** The largest package.json doctor reads. */
 const MAX_READ_BYTES = 1024 * 1024;
 
 /**
- * The policy, read only when the file is a regular file under the size cap:
- * a link is not followed, so one pointing at a device or a pipe cannot hold
- * the command. No file is no policy; anything else that is not readable is
- * an unreadable policy, and resolution goes on without it.
+ * The largest policy file doctor reads. Far smaller than the package.json
+ * cap, on purpose: the policy goes through a YAML parser and a schema, and a
+ * file of a few hundred kilobytes shaped for it (tens of thousands of keys,
+ * or of anchored scalars) holds that parser for minutes. A real policy is a
+ * few kilobytes.
  */
-function readPolicy(repoRoot: string | null): { policy: Policy | null; readable: boolean } {
+export const MAX_POLICY_BYTES = 64 * 1024;
+
+/**
+ * The policy, read only when the file is a regular file under its size cap:
+ * a link is not followed, so one pointing at a device or a pipe cannot hold
+ * the command, and an oversized file is never handed to the parser. No file
+ * is no policy; a file that is there and was not used comes back with the
+ * reason, and resolution goes on without it.
+ */
+function readPolicy(repoRoot: string | null): { policy: Policy | null; problem: PolicyUnreadableReason | null } {
   if (repoRoot === null) {
-    return { policy: null, readable: true };
+    return { policy: null, problem: null };
   }
   try {
     const info = lstatSync(path.join(repoRoot, POLICY_FILE_NAME));
-    if (!info.isFile() || info.size > MAX_READ_BYTES) {
-      return { policy: null, readable: false };
+    if (!info.isFile()) {
+      return { policy: null, problem: 'not-a-regular-file' };
+    }
+    if (info.size > MAX_POLICY_BYTES) {
+      return { policy: null, problem: 'too-large' };
     }
   } catch (error) {
-    return { policy: null, readable: (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' };
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    return { policy: null, problem: code === 'ENOENT' || code === 'ENOTDIR' ? null : 'unreadable' };
   }
   try {
-    return { policy: loadPolicy(repoRoot), readable: true };
+    return { policy: loadPolicy(repoRoot), problem: null };
   } catch (error) {
-    return { policy: null, readable: error instanceof MissingPolicyError };
+    return { policy: null, problem: error instanceof MissingPolicyError ? null : 'not-a-valid-policy' };
   }
 }
 
 /**
- * The repository root above a directory, FOUND WITH THE FILE SYSTEM ALONE:
- * the nearest directory, from start upward, that has a .git entry which is a
- * directory or a file (a linked worktree and a submodule have a file). Null
- * when there is none.
+ * Every directory, from start upward, that has a .git entry, nearest first,
+ * FOUND WITH THE FILE SYSTEM ALONE. Empty when there is none.
  *
  * Not "git rev-parse": that starts git, found on PATH and run in the
  * checkout, and a checkout can carry a program of that name; and git reads
  * the checkout's own configuration, where core.worktree can name another
- * directory as the root. The .git entry is only checked for existing: its
- * contents are never read or followed. git does not check out a path named
- * .git, so a clone cannot plant a nearer root of its own.
+ * directory as the root.
+ *
+ * ANY .git entry marks a root: a directory, a file (a linked worktree, a
+ * submodule) or a link. It is asked only whether it exists, with lstat; it
+ * is never opened and a link is never followed. The walk goes up only where
+ * .git plainly does not exist. Where that cannot be told (a directory that
+ * may not be searched, say), the walk STOPS and that directory is a root:
+ * going on past it would be guessing that nothing is there.
+ *
+ * The first entry is THE repository root, where the policy file and
+ * node_modules are looked for. All of them together are the boundary a
+ * program must be outside of to be run (insideRepository): a nested
+ * checkout or a submodule sits inside its parent's tree, and a nearer .git
+ * (which an unpacked archive can hold, though a clone cannot) must not make
+ * the rest of that tree read as outside.
  */
-export function findRepositoryRoot(start: string): string | null {
+export function findRepositoryRoots(start: string): string[] {
+  const roots: string[] = [];
   let dir = path.resolve(start);
   for (;;) {
     try {
-      const info = lstatSync(path.join(dir, '.git'));
-      if (info.isDirectory() || info.isFile()) {
-        return dir;
+      lstatSync(path.join(dir, '.git'));
+      roots.push(dir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        roots.push(dir);
+        return roots;
       }
-    } catch {
-      // No .git here: look one directory up.
     }
     const parent = path.dirname(dir);
     if (parent === dir) {
-      return null;
+      return roots;
     }
     dir = parent;
   }
+}
+
+/** The repository root above a directory (the nearest of findRepositoryRoots), or null. */
+export function findRepositoryRoot(start: string): string | null {
+  return findRepositoryRoots(start)[0] ?? null;
 }
 
 /** Whether target is dir itself or under it, as strings. Only for two paths resolved the same way. */
@@ -400,9 +456,11 @@ function identityOf(target: string): string | null {
  * cannot be resolved or identified is inside: not running is the safe
  * reading.
  */
-export function insideRepository(file: string, root: string): boolean {
-  const rootIdentity = identityOf(root);
-  if (rootIdentity === null) {
+export function insideRepository(file: string, root: string | readonly string[]): boolean {
+  const roots = typeof root === 'string' ? [root] : root;
+  const rootIdentities = roots.map(identityOf);
+  // A root that cannot be identified vouches for nothing, and so does no root at all.
+  if (rootIdentities.length === 0 || rootIdentities.includes(null)) {
     return true;
   }
   const written = path.resolve(file);
@@ -416,7 +474,7 @@ export function insideRepository(file: string, root: string): boolean {
     let dir = start;
     for (;;) {
       const identity = identityOf(dir);
-      if (identity === null || identity === rootIdentity) {
+      if (identity === null || rootIdentities.includes(identity)) {
         return true;
       }
       const parent = path.dirname(dir);
@@ -436,7 +494,7 @@ export function insideRepository(file: string, root: string): boolean {
  * node_modules/.bin at the front of it, so without this a program outside
  * the tree could still start one inside it.
  */
-export function pathOutsideRepository(pathValue: string, root: string): string {
+export function pathOutsideRepository(pathValue: string, root: string | readonly string[]): string {
   return pathValue
     .split(path.delimiter)
     .filter((entry) => entry !== '' && path.isAbsolute(entry) && !insideRepository(entry, root))
@@ -588,7 +646,11 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
     return { ...found, install, reason: 'no-safe-probe' };
   }
   const timeoutMs = options.probeTimeoutMs ?? 10_000;
-  const outsidePath = pathOutsideRepository(searchPath, root);
+  const probe = options.probe ?? probeInstalledVersion;
+  // The boundary: the root and every directory above it that has a .git
+  // entry. With no repository at all it is the working directory alone.
+  const bounds = [root, ...(options.boundary ?? [])];
+  const outsidePath = pathOutsideRepository(searchPath, bounds);
   const finish = (probed: string | null): Installed => {
     const version = probed === null ? null : parseInstalledVersion(probed);
     return { ...found, install, version, reason: version === null ? 'probe-failed' : null, executed: true };
@@ -597,7 +659,15 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
     // A policy command, reached only under --run-policy-commands: the one
     // case a program the repository names is run, and it is run as a run
     // would run its probe, from the repository root.
-    return finish(probeInstalledVersion(binary, name, root, timeoutMs, { ...process.env, PATH: outsidePath }));
+    //
+    // ONLY THE PROGRAM THE POLICY NAMES. For a command that cannot be asked
+    // its version safely, resolution offers a sibling to ask instead, found
+    // in node_modules/.bin or on PATH; the flag is consent to run the named
+    // program and nothing else, so that sibling is not run.
+    if (binary.versionProbe.command !== binary.command) {
+      return { ...found, install, reason: 'no-safe-probe' };
+    }
+    return finish(probe(binary, name, root, timeoutMs, { ...process.env, PATH: outsidePath }));
   }
   // A PATH copy. WHAT IS VETTED IS WHAT IS SPAWNED: the probe's command is
   // resolved to one absolute path first, the containment check reads that
@@ -610,7 +680,7 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
   } catch {
     return { ...found, install, reason: 'inside-repository-not-run' };
   }
-  if ([binary.command, binary.program, binary.versionProbe.command, command].some((each) => insideRepository(each, root))) {
+  if ([binary.command, binary.program, binary.versionProbe.command, command].some((each) => insideRepository(each, bounds))) {
     return { ...found, install, reason: 'inside-repository-not-run' };
   }
   if (outsidePath === '') {
@@ -619,15 +689,26 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
   // A NEUTRAL WORKING DIRECTORY, never the checkout: the root of the file
   // system the program is on. A script that starts something relative to
   // where it is run, and a version manager that reads a file from there or
-  // above, then find nothing the repository wrote. PWD says the same, and
-  // the two variables that name the directory conductor was started from
-  // are dropped.
+  // above, then find nothing the repository wrote. PWD says the same; the
+  // two variables that name the directory conductor was started from are
+  // dropped, and so is NODE_PATH, which names directories Node loads
+  // modules from. The rest of the user's environment is passed through.
   const neutral = path.parse(command).root;
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: outsidePath, PWD: neutral };
   delete env.OLDPWD;
   delete env.INIT_CWD;
+  delete env.NODE_PATH;
+  // The resolved path is what runs. The name it was found under goes along
+  // as argv[0] only, for a launcher that decides what to be from the name
+  // it was called by; a script's interpreter line replaces it anyway.
   return finish(
-    probeInstalledVersion({ ...binary, versionProbe: { command, argv: binary.versionProbe.argv } }, name, neutral, timeoutMs, env)
+    probe(
+      { ...binary, versionProbe: { command, argv: binary.versionProbe.argv, argv0: binary.versionProbe.command } },
+      name,
+      neutral,
+      timeoutMs,
+      env
+    )
   );
 }
 
@@ -703,7 +784,7 @@ export function doctorExitCode(packages: readonly DoctorPackage[]): number {
 
 /** The whole command, less argument parsing and printing. Never throws for a lookup. */
 export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
-  const { policy, readable } = readPolicy(options.repoRoot);
+  const { policy, problem } = readPolicy(options.repoRoot);
   const manager = detectPackageManager(options.repoRoot);
   // Probes first, lookups after: a probe is a synchronous spawn, and a
   // lookup's clock must not run while one holds the process.
@@ -740,7 +821,8 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     minAgeDays: options.minAgeDays,
     registry: REGISTRY_ORIGIN,
     repository: options.repoRoot !== null,
-    policyReadable: readable,
+    policyReadable: problem === null,
+    policyUnreadableReason: problem,
     packageManager: manager,
     packages,
     exitCode: doctorExitCode(packages),
@@ -778,7 +860,7 @@ function placeWords(each: DoctorPackage): string {
   return each.source === null ? '' : resolutionPlace(each.source);
 }
 
-function unknownWords(each: DoctorPackage): string {
+function unknownWords(each: DoctorPackage, repository: boolean): string {
   switch (each.versionUnknownReason) {
     case 'bin-outside-node-modules':
       return 'its node_modules/.bin entry leads outside node_modules, and doctor does not run it';
@@ -798,9 +880,11 @@ function unknownWords(each: DoctorPackage): string {
     case 'version-not-a-version':
       return 'the version in its package.json is not a version, and doctor does not run it';
     case 'inside-repository-not-run':
-      return 'the copy on PATH is inside the repository, and doctor does not run a program from the repository';
+      return repository
+        ? 'the copy on PATH is inside the repository, and doctor does not run a program from the repository'
+        : 'the copy on PATH is under the working directory, and doctor does not run a program from there';
     case 'no-safe-probe':
-      return 'the binary found cannot be asked its version safely';
+      return 'the program found cannot itself be asked its version safely, and doctor runs no other in its place';
     default:
       return each.source === 'self' ? 'its own version is not a version' : 'it did not answer --version with a version';
   }
@@ -859,7 +943,7 @@ function packageLine(each: DoctorPackage, report: DoctorReport): string {
         'program the repository names. Pass --run-policy-commands to run it with --version.' + failed + newer
       );
     case 'version-unknown':
-      return subject + published + ': version-unknown (' + unknownWords(each) + ').' + failed + newer;
+      return subject + published + ': version-unknown (' + unknownWords(each, report.repository) + ').' + failed + newer;
     case 'lookup-failed':
       return (
         subject + ': lookup-failed (' +
@@ -882,10 +966,24 @@ export function renderDoctorText(report: DoctorReport): string {
       report.registry.replace('https://', '') + '; prereleases and deprecated versions are not counted.',
   ];
   if (!report.repository) {
-    lines.push('conductor doctor: not in a git repository, so the gates were looked for on PATH only.');
+    lines.push(
+      'conductor doctor: not in a git repository, so the gates were looked for on PATH only, and only a program under the ' +
+        'working directory is not run.'
+    );
   }
   if (!report.policyReadable) {
-    lines.push('conductor doctor: ' + POLICY_FILE_NAME + ' could not be read, so a command override in it was not applied.');
+    const why =
+      report.policyUnreadableReason === 'not-a-regular-file'
+        ? 'it is a link or not a regular file, and doctor follows nothing'
+        : report.policyUnreadableReason === 'too-large'
+          ? 'it is over ' + MAX_POLICY_BYTES / 1024 + ' KiB, the most doctor reads'
+          : report.policyUnreadableReason === 'unreadable'
+            ? 'it could not be examined'
+            : 'it does not parse as a policy';
+    lines.push(
+      'conductor doctor: ' + POLICY_FILE_NAME + ' was not used (' + why + '), so the gates were resolved without it: no command ' +
+        'override in it was applied and no gate was read as disabled.'
+    );
   }
   for (const each of report.packages) {
     lines.push(packageLine(each, report));

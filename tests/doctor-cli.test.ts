@@ -410,6 +410,43 @@ describe('conductor doctor through the CLI', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it('from a nested checkout, does not run a program the parent checkout holds', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const bin = tempDir();
+    stubGate(bin, 'vault-guard', { version: '2.0.0' });
+    stubGate(bin, 'intent-guard', { version: '2.0.0' });
+    const marker = path.join(tempDir(), 'started.log');
+    const parent = repo();
+    markerProgram(path.join(parent, 'tools', 'bin', 'dep-guard'), marker, '2.0.0');
+    const nested = path.join(parent, 'vendor', 'nested');
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(path.join(nested, '.git'), 'gitdir: ../../.git/modules/nested\n');
+
+    const result = runCli(nested, ['doctor'], path.join(parent, 'tools', 'bin') + path.delimiter + bin, fake.env, false);
+
+    expect(result.stdout).toContain(
+      'dep-guard (PATH), published 2.0.0: version-unknown (the copy on PATH is inside the repository, and doctor does not run a program from the repository).'
+    );
+    expect(result.stdout).toContain('vault-guard 2.0.0 (PATH), published 2.0.0: current.');
+    expect(result.status).toBe(2);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('prints a refused --project as one line of printable ASCII', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const hostile = 'no' + String.fromCharCode(27) + '[2Kwhere\nconductor doctor: 4 current.';
+
+    const result = runCli(repo(), ['doctor', '--project', hostile], allGates(tempDir()), fake.env);
+
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/^[\x20-\x7e]*\n$/);
+    // Neither the escape character nor the line break is printed: each is a space.
+    expect(result.stderr).toContain('conductor: --project no [2Kwhere conductor doctor: 4 current.: not a directory (resolved to ');
+    expect(result.stderr.split('\n')).toHaveLength(2);
+    expect(fake.requests()).toEqual([]);
+  });
+
   it('prints one line of JSON under --json, with the exit code in it', () => {
     const fake = fakeRegistry({ ...EVERYTHING_CURRENT, 'vault-guard': { '2.1.0': 30 } });
 
@@ -436,7 +473,9 @@ describe('conductor doctor through the CLI', () => {
 
     const result = runCli(outside, ['doctor'], allGates(tempDir()), fake.env);
 
-    expect(result.stdout).toContain('conductor doctor: not in a git repository, so the gates were looked for on PATH only.');
+    expect(result.stdout).toContain(
+      'conductor doctor: not in a git repository, so the gates were looked for on PATH only, and only a program under the working directory is not run.'
+    );
     expect(result.stdout).toContain('conductor doctor: 4 current.');
     expect(result.status).toBe(0);
   });

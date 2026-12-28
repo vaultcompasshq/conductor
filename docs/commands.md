@@ -821,7 +821,9 @@ design. `conductor run` also prints the token on its job-log line,
 `conductor doctor` says which version of conductor and of each family gate
 (dep-guard, vault-guard, intent-guard) this machine or repository runs, and
 whether each is behind what is published (issue 185). It reports. It never
-installs, writes or changes anything, and it does not run a gate.
+installs, writes or changes anything, and it never runs a gate's checks: the
+one thing it may start is a gate binary with `--version`, and only under
+the conditions in "What doctor runs" below.
 
 ```
 $ conductor doctor
@@ -850,10 +852,26 @@ with `--version`, under a 10 second limit, and nothing else unless
 `--run-policy-commands` is passed. In particular:
 
 - No git is started. The repository root is the nearest directory, from the
-  working directory (or `--project`) upward, that has a `.git` directory or
-  file, found with the file system alone; the `.git` entry is not read, so a
-  `core.worktree` in its configuration moves nothing. `conductor run` and
-  `conductor init` find the root with git, as before.
+  working directory (or `--project`) upward, that has an entry named
+  `.git`, found with the file system alone. Any entry counts: a directory,
+  a file, a link. It is only asked whether it exists; it is not opened and a
+  link is not followed, so a `core.worktree` in its configuration moves
+  nothing. The walk goes up only from a directory where `.git` plainly does
+  not exist; where that cannot be told (a directory that may not be
+  searched), it stops and takes that directory as the root. `conductor run`
+  and `conductor init` find the root with git, as before.
+- "Inside the repository", below, means inside ANY directory from the
+  working directory upward that has a `.git` entry, not only the nearest.
+  So in a nested checkout or a submodule, a program the parent tree holds is
+  not run either. The nearest one is still the root: the policy file and
+  `node_modules` are looked for there.
+- With no `.git` entry anywhere above, there is no repository to mark the
+  tree, and the boundary is the working directory alone: a copy on `PATH`
+  under the working directory is not run, and the line says "under the
+  working directory". This is a limit. In a tree unpacked from an archive,
+  with the working directory in a subdirectory of it and a `PATH` entry of
+  your own pointing elsewhere into that tree, the program found there IS
+  run. Run doctor from the top of such a tree, or keep the tree off `PATH`.
 - A gate in `node_modules/.bin` is not run. Its version is read from the
   installed package's own `package.json`: the `.bin` entry is followed, the
   file it leads to must be inside the repository's `node_modules`, the
@@ -868,6 +886,11 @@ with `--version`, under a 10 second limit, and nothing else unless
   as `policy-command-not-run`, with the published version, and the exit
   code is not changed by it. `--run-policy-commands` makes doctor run that
   program with `--version`, from the repository root, and compare as usual.
+  The flag runs the program the policy names and no other. A command that
+  cannot itself be asked its version safely (a per-command binary such as
+  `intent-guard-check`) is not run, and neither is the unified binary a run
+  would ask in its place, wherever that is found: the gate is
+  `version-unknown`.
 - A gate the policy does not enable is not looked for at all, with or
   without the flag. It is reported as `disabled`, with the published
   version.
@@ -881,15 +904,31 @@ with `--version`, under a 10 second limit, and nothing else unless
   that also holds the global installs (a home directory under git, say),
   every gate reads this way.
 - A gate that is run is started by the resolved path that was checked, from
-  the root of its file system rather than from the repository, with `PWD`
-  set to that directory, `OLDPWD` and `INIT_CWD` removed, and a `PATH`
-  with every entry inside the repository, and every empty or relative
-  entry, removed. So neither the interpreter its first line names nor a
-  file read from the working directory comes from the tree. What that
-  program itself reads before it answers `--version` is its own business.
+  the root of its file system rather than from the repository. The name it
+  was found under on `PATH` is passed as the program's own name
+  (`argv[0]`), for a launcher that decides what to be from the name it was
+  called by; the file started is the resolved one all the same. Its
+  environment is yours with these changes and no others: `PATH` is set to
+  your `PATH` without the entries inside the repository and without the
+  empty or relative ones, `PWD` is set to the directory it is started
+  from, and `OLDPWD`, `INIT_CWD` and `NODE_PATH` are removed. Every other
+  variable is passed through as it is (`NODE_OPTIONS`, for one). So neither
+  the interpreter its first line names nor a file read from the working
+  directory comes from the tree. What that program itself reads before it
+  answers `--version` is its own business. A policy command under
+  `--run-policy-commands` gets the same `PATH` and is otherwise started as
+  a run starts it: from the repository root, the rest of the environment
+  unchanged.
 
 The policy file and the root `package.json` are read only when they are
-regular files of at most 1 MiB, never through a link.
+regular files, never through a link: `package.json` up to 1 MiB,
+`.guardrails.yaml` up to 64 KiB. The policy cap is small on purpose: a
+file of a few hundred kilobytes shaped for the parser can hold it for
+minutes, and a real policy is a few kilobytes. A policy file that is a
+link, is not a regular file, is over the cap, or does not parse or pass its
+schema is not used, the output says so with the reason, and the gates are
+resolved as if there were no policy: no `command:` in it is applied and no
+gate is read as disabled.
 Nothing read from the repository is printed as text: the policy file
 contributes which gates are enabled and whether a command is named, a
 `package.json` a validated version or one of four fixed package manager
@@ -914,7 +953,7 @@ One state per line:
 | `not-installed` | nothing was found; the line says where it looked |
 | `disabled` | `.guardrails.yaml` does not enable the gate, so it was not looked for |
 | `policy-command-not-run` | `.guardrails.yaml` names a `command:` for the gate, and it was not run; pass `--run-policy-commands` to ask it |
-| `version-unknown` | a copy was found and its version could not be had: it was run and did not answer with a version, or it is inside the repository and what doctor may read there did not give one; the line says which (among them: the `.bin` entry leads outside `node_modules` or nowhere, the package is linked from outside `node_modules`, no readable `package.json`, another package's name, a version that is not one, a copy on `PATH` inside the repository) |
+| `version-unknown` | a copy was found and its version could not be had: it was run and did not answer with a version, or it is inside the repository and what doctor may read there did not give one; the line says which (among them: the `.bin` entry leads outside `node_modules` or nowhere, the package is linked from outside `node_modules`, no readable `package.json`, another package's name, a version that is not one, a copy on `PATH` inside the repository, a policy command that cannot itself be asked) |
 | `lookup-failed` | the registry could not be asked or its answer could not be used; the line says which (not reached, no answer within 10 seconds, a status that is not 200, a document over 8 MiB, a document that could not be read, no release old enough). Never `current` |
 
 Versions are compared as numbers, component by component: 1.10.0 is newer
@@ -956,10 +995,14 @@ after it has been parsed, and nothing else from the document is printed.
   gate's `command:` in `.guardrails.yaml` names. Off by default, because
   that program is the repository's choice. It does not make doctor run
   anything in `node_modules` or a gate the policy does not enable.
-- `--project <dir>` reports on that repository, resolved as for
-  `conductor run`. A path that is not in a git repository is a usage error
-  (exit 2). Without the flag, a directory outside any repository is not an
-  error: the gates are looked for on `PATH`.
+- `--project <dir>` reports on the repository that directory is in. The
+  root is found as described above, by walking up the file system from the
+  directory for a `.git` entry; `conductor run` asks git for it, doctor
+  does not. A path that is not a directory, or has no `.git` entry at or
+  above it, is a usage error (exit 2); the message prints the path as one
+  line of ASCII, with anything else escaped. Without the flag, a directory
+  outside any repository is not an error: the gates are looked for on
+  `PATH`.
 
 Exit codes, with the meanings the other commands give them:
 
@@ -993,6 +1036,7 @@ without being able to say whether that gate is current.
   "registry": "https://registry.npmjs.org",
   "repository": true,
   "policyReadable": true,
+  "policyUnreadableReason": null,
   "packageManager": { "project": "pnpm", "global": "pnpm", "basis": "lockfile" },
   "packages": [
     {
@@ -1034,8 +1078,12 @@ without being able to say whether that gate is current.
   `build-directory` or null.
 - `enabled` is whether `.guardrails.yaml` enables the gate: null for
   conductor and when no policy file was read. `policyReadable` is false
-  only when a policy file is there and does not parse; resolution then
-  ignores it.
+  when a policy file is there and was not used, and
+  `policyUnreadableReason` then says why: `not-a-regular-file` (a link, a
+  directory, anything but a regular file), `too-large` (over 64 KiB),
+  `unreadable` (it could not be examined), `not-a-valid-policy` (it does
+  not parse or does not pass the schema). Resolution then ignores the file.
+  The reason is null when the policy was read and when there is none.
 - `published` and `publishedAt` are null when the lookup failed.
   `newer` is null or `{ "version", "reason", "publishedAt" }`, with
   `reason` `younger` or `age-unknown` (then `publishedAt` is null).
