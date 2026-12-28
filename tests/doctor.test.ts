@@ -16,6 +16,7 @@ import {
   pathOutsideRepository,
   compareWithPublished,
   renderDoctorText,
+  repositoryBoundary,
   runDoctor,
   selfInstallKind,
 } from '../src/doctor.js';
@@ -177,6 +178,7 @@ function doctor(
     runPolicyCommands?: boolean;
     pathValue?: string;
     boundary?: readonly string[];
+    boundaryUnresolved?: boolean;
     cwd?: string;
     probe?: DoctorOptions['probe'];
   } = {}
@@ -186,6 +188,7 @@ function doctor(
     cwd: extra.cwd ?? on.repo,
     pathValue: extra.pathValue ?? on.globalBin,
     ...(extra.boundary === undefined ? {} : { boundary: extra.boundary }),
+    ...(extra.boundaryUnresolved === undefined ? {} : { boundaryUnresolved: extra.boundaryUnresolved }),
     ...(extra.probe === undefined ? {} : { probe: extra.probe }),
     self: { version: extra.selfVersion ?? '1.0.0', entry: extra.selfEntry ?? on.selfEntry },
     minAgeDays: extra.minAgeDays ?? 7,
@@ -1065,7 +1068,7 @@ describe('the repository root is found without starting git', () => {
   // Not constructible as root, which may search any directory.
   const asOrdinaryUser = typeof process.getuid === 'function' && process.getuid() !== 0 ? it : it.skip;
 
-  asOrdinaryUser('stops where it cannot tell whether .git exists, and takes that directory as a root', () => {
+  asOrdinaryUser('takes a directory where it cannot tell whether .git exists as a root, and goes on up', () => {
     const top = tempDir();
     mkdirSync(path.join(top, '.git'));
     const locked = path.join(top, 'locked');
@@ -1073,9 +1076,9 @@ describe('the repository root is found without starting git', () => {
     mkdirSync(inner, { recursive: true });
     chmodSync(locked, 0o000);
     try {
-      // lstat of inner/.git is refused, not "no such file": the walk does
-      // not go on up to top as if nothing were there.
-      expect(findRepositoryRoots(inner)).toEqual([inner]);
+      // lstat of inner/.git and of locked/.git is refused, not "no such
+      // file": each is a root, and top, which plainly has one, is not left out.
+      expect(findRepositoryRoots(inner)).toEqual([inner, locked, top]);
     } finally {
       chmodSync(locked, 0o755);
     }
@@ -1084,6 +1087,91 @@ describe('the repository root is found without starting git', () => {
 });
 
 describe('the boundary is every checkout above, or the working directory when there is none', () => {
+  const asOrdinaryUser = typeof process.getuid === 'function' && process.getuid() !== 0 ? it : it.skip;
+
+  asOrdinaryUser('does not run a program the parent checkout holds when the start directory itself cannot be searched', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    mkdirSync(path.join(on.repo, '.git'));
+    markerProgram(path.join(on.repo, 'tools', 'bin', 'dep-guard'), on.marker, '1.0.0');
+    const start = path.join(on.repo, 'locked');
+    mkdirSync(start);
+    chmodSync(start, 0o000);
+    try {
+      const found = repositoryBoundary(start);
+      expect(found.resolved).toBe(true);
+      expect(found.boundary).toEqual([realpathSync.native(start), realpathSync.native(on.repo), ...(realpathSync.native(on.repo) === on.repo ? [] : [start, on.repo])]);
+
+      const report = await doctor(on, registry({}).get, {
+        repoRoot: found.root,
+        cwd: start,
+        boundary: found.boundary,
+        pathValue: path.join(on.repo, 'tools', 'bin') + path.delimiter + on.globalBin,
+      });
+
+      expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', versionUnknownReason: 'inside-repository-not-run', executed: false });
+      expect(byName(report, 'vault-guard')).toMatchObject({ state: 'current', executed: true });
+      expect(existsSync(on.marker)).toBe(false);
+    } finally {
+      chmodSync(start, 0o755);
+    }
+  });
+
+  it('walks up from the directory as written and from the directory it really is, and refuses a program in either tree', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    // The real tree: a checkout holding a program, and a subdirectory of it.
+    mkdirSync(path.join(on.repo, '.git'));
+    mkdirSync(path.join(on.repo, 'sub'));
+    markerProgram(path.join(on.repo, 'tools', 'bin', 'dep-guard'), on.marker, '1.0.0');
+    // Another checkout, with a link into the first one's subdirectory.
+    const other = tempDir();
+    mkdirSync(path.join(other, '.git'));
+    const link = path.join(other, 'link');
+    symlinkSync(path.join(on.repo, 'sub'), link);
+    const realRepo = realpathSync.native(on.repo);
+
+    // The names above the link do not include the real checkout.
+    expect(findRepositoryRoots(link)).toEqual([other]);
+    const found = repositoryBoundary(link);
+    expect(found.resolved).toBe(true);
+    expect(found.root).toBe(realRepo);
+    expect(found.boundary).toEqual([realRepo, other]);
+
+    const report = await doctor(on, registry({}).get, {
+      repoRoot: found.root,
+      cwd: link,
+      boundary: found.boundary,
+      pathValue: path.join(on.repo, 'tools', 'bin') + path.delimiter + on.globalBin,
+    });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', versionUnknownReason: 'inside-repository-not-run', executed: false });
+    expect(byName(report, 'vault-guard')).toMatchObject({ state: 'current', executed: true });
+    expect(existsSync(on.marker)).toBe(false);
+  });
+
+  it('starts no program found on PATH when the real path of the working directory cannot be read', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const gone = path.join(on.repo, 'no-such-directory');
+    expect(repositoryBoundary(gone)).toEqual({ root: null, boundary: [], resolved: false });
+    let started = 0;
+
+    const report = await doctor(on, registry({}).get, {
+      boundaryUnresolved: true,
+      probe: () => {
+        started += 1;
+        return '1.0.0';
+      },
+    });
+
+    for (const gate of ['dep-guard', 'vault-guard', 'intent-guard'] as const) {
+      expect(byName(report, gate)).toMatchObject({ state: 'version-unknown', versionUnknownReason: 'working-directory-unresolved', executed: false });
+    }
+    expect(started).toBe(0);
+    expect(report.exitCode).toBe(2);
+    expect(renderDoctorText(report)).toContain(
+      'dep-guard (PATH), published 1.0.0: version-unknown (the real path of the working directory could not be read, so what is inside the repository is not known, and doctor runs no program found on PATH).'
+    );
+  });
+
   it('does not run a program the parent tree holds from a nested checkout', async () => {
     const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
     mkdirSync(path.join(on.repo, '.git'));

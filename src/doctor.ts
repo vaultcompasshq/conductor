@@ -86,6 +86,8 @@ export type VersionUnknownReason =
   | 'version-not-a-version'
   /** The copy found on PATH is inside the repository, so it was not run. */
   | 'inside-repository-not-run'
+  /** The working directory has no real path that could be read, so what is inside the repository is not known; nothing on PATH was run. */
+  | 'working-directory-unresolved'
   /** The binary found has no safe way to be asked its version. */
   | 'no-safe-probe';
 
@@ -188,6 +190,12 @@ export interface DoctorOptions {
    * working directory when there is no root.
    */
   boundary?: readonly string[];
+  /**
+   * The boundary is known to be incomplete: the working directory could not
+   * be resolved to its real path (repositoryBoundary). No program found on
+   * PATH is started then.
+   */
+  boundaryUnresolved?: boolean;
   /** A test hook: the probe, in place of the gate runner's. No CLI path sets it. */
   probe?: typeof probeInstalledVersion;
 }
@@ -389,10 +397,15 @@ function readPolicy(repoRoot: string | null): { policy: Policy | null; problem: 
  *
  * ANY .git entry marks a root: a directory, a file (a linked worktree, a
  * submodule) or a link. It is asked only whether it exists, with lstat; it
- * is never opened and a link is never followed. The walk goes up only where
- * .git plainly does not exist. Where that cannot be told (a directory that
- * may not be searched, say), the walk STOPS and that directory is a root:
- * going on past it would be guessing that nothing is there.
+ * is never opened and a link is never followed. Where it cannot be told
+ * whether .git exists (a directory that may not be searched, say), that
+ * directory is taken as a root, since saying it is none would be a guess,
+ * AND THE WALK GOES ON UP: an answer that could not be had must not leave
+ * out a directory above that plainly has one.
+ *
+ * The walk is over the path AS GIVEN, one name at a time. A directory
+ * reached through a link has other directories above it on disk;
+ * repositoryBoundary walks both chains.
  *
  * The first entry is THE repository root, where the policy file and
  * node_modules are looked for. All of them together are the boundary a
@@ -412,7 +425,6 @@ export function findRepositoryRoots(start: string): string[] {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
         roots.push(dir);
-        return roots;
       }
     }
     const parent = path.dirname(dir);
@@ -421,6 +433,32 @@ export function findRepositoryRoots(start: string): string[] {
     }
     dir = parent;
   }
+}
+
+/**
+ * The root and the do-not-run boundary for a directory, from BOTH chains of
+ * directories above it: the path as given, and the path it really is
+ * (realpath). They differ when the directory is reached through a link, and
+ * a .git entry on either chain marks a tree the directory is in.
+ *
+ * boundary is the union, the real chain first. root is the nearest on the
+ * real chain, which is the directory git names as the top level and so the
+ * one a run uses; only when that chain has none is it the nearest on the
+ * chain as given.
+ *
+ * resolved is false when the real path could not be had. The boundary is
+ * then known to be incomplete, and the caller must start no program found
+ * on PATH (DoctorOptions.boundaryUnresolved).
+ */
+export function repositoryBoundary(start: string): { root: string | null; boundary: string[]; resolved: boolean } {
+  const written = findRepositoryRoots(start);
+  let real: string[];
+  try {
+    real = findRepositoryRoots(realpathSync.native(path.resolve(start)));
+  } catch {
+    return { root: written[0] ?? null, boundary: written, resolved: false };
+  }
+  return { root: real[0] ?? written[0] ?? null, boundary: [...new Set([...real, ...written])], resolved: true };
 }
 
 /** The repository root above a directory (the nearest of findRepositoryRoots), or null. */
@@ -674,6 +712,9 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
   // path (and every path resolution named on the way to it), and the spawn
   // is handed that same resolved path, so a link changed in between cannot
   // make the two disagree.
+  if (options.boundaryUnresolved === true) {
+    return { ...found, install, reason: 'working-directory-unresolved' };
+  }
   let command: string;
   try {
     command = realpathSync.native(path.resolve(binary.versionProbe.command));
@@ -883,6 +924,8 @@ function unknownWords(each: DoctorPackage, repository: boolean): string {
       return repository
         ? 'the copy on PATH is inside the repository, and doctor does not run a program from the repository'
         : 'the copy on PATH is under the working directory, and doctor does not run a program from there';
+    case 'working-directory-unresolved':
+      return 'the real path of the working directory could not be read, so what is inside the repository is not known, and doctor runs no program found on PATH';
     case 'no-safe-probe':
       return 'the program found cannot itself be asked its version safely, and doctor runs no other in its place';
     default:

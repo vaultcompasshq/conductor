@@ -8863,9 +8863,10 @@ file does not exist:
  - git is never started. The repository root is found with the file system
    alone (src/doctor.ts#findRepositoryRoots): the nearest directory upward
    with an entry named `.git`, of any kind, which is asked only whether it
-   exists and is never opened or followed. The walk goes up only where
-   `.git` plainly does not exist, and stops, taking that directory as a
-   root, where that cannot be told: tests/doctor.test.ts ("takes any .git
+   exists and is never opened or followed. A directory where that cannot
+   be told is taken as a root as well, and the walk goes on up past it, so
+   an answer that could not be had never leaves out a directory above that
+   plainly has one: tests/doctor.test.ts ("takes any .git
    entry as a root marker, a link included, without following it") and,
    skipped when the tests run as root, tests/doctor.test.ts (describe block
    "the repository root is found without starting git"). The root
@@ -8899,9 +8900,21 @@ file does not exist:
    (describe block "containment is decided by file identity, not by how a
    path is spelled");
  - THE REPOSITORY, for that decision, IS EVERY DIRECTORY ABOVE THAT HAS A
-   `.git` ENTRY, not the nearest alone (src/doctor.ts#findRepositoryRoots
-   hands all of them to src/doctor.ts#runDoctor as the boundary). The
-   nearest is where the policy file and `node_modules` are looked for; a
+   `.git` ENTRY OR COULD NOT BE ASKED, not the nearest alone, ON BOTH
+   CHAINS: the directories above the working directory as it was named and
+   those above the directory it really is, which differ when it is reached
+   through a link (src/doctor.ts#repositoryBoundary hands the union to
+   src/doctor.ts#runDoctor as the boundary). The root is the nearest on the
+   real chain, the directory git names, and only when that chain has none
+   the nearest on the chain as named. When the real path cannot be read the
+   boundary is known to be incomplete, and no program found on `PATH` is
+   started: tests/doctor.test.ts ("walks up from the directory as written
+   and from the directory it really is, and refuses a program in either
+   tree"), tests/doctor.test.ts ("starts no program found on PATH when the
+   real path of the working directory cannot be read") and, skipped when
+   the tests run as root, tests/doctor.test.ts (describe block "the boundary
+   is every checkout above, or the working directory when there is none").
+   The root is where the policy file and `node_modules` are looked for; a
    program or `PATH` entry inside any of them is refused, so a nested
    checkout or a submodule cannot run a program its parent tree holds, and
    a nearer `.git` in an unpacked tree does not make the rest of that tree

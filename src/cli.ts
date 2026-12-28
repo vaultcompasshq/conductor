@@ -1389,7 +1389,7 @@ export function buildProgram(): Command {
         // THE ONLY IMPORT OF src/doctor.ts, and through it of the registry
         // lookup: inside this action, so no other command loads either
         // (tests/doctor-cli.test.ts).
-        const { fetchGet, findRepositoryRoots, renderDoctorText, runDoctor } = await import('./doctor.js');
+        const { fetchGet, renderDoctorText, repositoryBoundary, runDoctor } = await import('./doctor.js');
         // THE ROOT IS FOUND WITH THE FILE SYSTEM ALONE, never with
         // repoRoot(): that starts git, found on PATH and run in the
         // checkout, and doctor starts nothing a checkout could have placed.
@@ -1411,15 +1411,17 @@ export function buildProgram(): Command {
             throw new Error(`--project ${options.project}: not a directory (resolved to ${start}).`);
           }
         }
-        // Nearest first. The first is the root; all of them are what a
-        // program must be outside of to be run.
-        const roots = findRepositoryRoots(start);
-        if (options.project !== undefined && roots.length === 0) {
+        // The root, and every directory with a .git entry above the
+        // directory as written and above the directory it really is: all of
+        // them are what a program must be outside of to be run.
+        const found = repositoryBoundary(start);
+        if (options.project !== undefined && found.boundary.length === 0) {
           throw new Error(`--project ${options.project}: not inside a git repository (resolved to ${start}).`);
         }
         const report = await runDoctor({
-          repoRoot: roots[0] ?? null,
-          boundary: roots,
+          repoRoot: found.root,
+          boundary: found.boundary,
+          boundaryUnresolved: !found.resolved,
           cwd: start,
           pathValue: process.env.PATH ?? '',
           self: { version: pkg.version, entry: fileURLToPath(import.meta.url) },

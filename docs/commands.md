@@ -856,12 +856,19 @@ with `--version`, under a 10 second limit, and nothing else unless
   `.git`, found with the file system alone. Any entry counts: a directory,
   a file, a link. It is only asked whether it exists; it is not opened and a
   link is not followed, so a `core.worktree` in its configuration moves
-  nothing. The walk goes up only from a directory where `.git` plainly does
-  not exist; where that cannot be told (a directory that may not be
-  searched), it stops and takes that directory as the root. `conductor run`
-  and `conductor init` find the root with git, as before.
+  nothing. A directory where it cannot be told whether `.git` exists (one
+  that may not be searched) is taken as a root too, and the walk goes on up
+  past it. `conductor run` and `conductor init` find the root with git, as
+  before.
+- The walk is made twice: up from the directory as it was named, and up
+  from the directory it really is, which differ when it is reached through
+  a link. The root is the nearest on the real chain, the one git names; a
+  `.git` entry on either chain counts for the next point. When the real
+  path cannot be read at all, no program found on `PATH` is run and each
+  such gate is `version-unknown`.
 - "Inside the repository", below, means inside ANY directory from the
-  working directory upward that has a `.git` entry, not only the nearest.
+  working directory upward, on either chain, that has a `.git` entry or
+  could not be asked, not only the nearest.
   So in a nested checkout or a submodule, a program the parent tree holds is
   not run either. The nearest one is still the root: the policy file and
   `node_modules` are looked for there.
@@ -1070,6 +1077,7 @@ without being able to say whether that gate is current.
   `bin-link-broken`, `package-linked-from-outside`,
   `package-name-mismatch`, `version-not-a-version`,
   `inside-repository-not-run`, `no-path-outside-repository`,
+  `working-directory-unresolved`,
   `no-safe-probe`. `executed` is whether
   doctor started that package's binary; it is false for every copy inside
   the repository, and true for a policy command only under
