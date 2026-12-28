@@ -347,10 +347,19 @@ const DOCTOR_HELP_NOTES = [
   'path, nothing from the repository. A registry setting (.npmrc) is not read,',
   'so a private mirror is not asked.',
   '',
-  'States: current, behind, ahead, not-installed, version-unknown, lookup-failed.',
-  'Exit codes: 0 every package is current or ahead; 1 one or more is behind,',
-  'or a gate the repository uses is not installed; 2 a lookup failed or an',
-  'installed version could not be read, so nothing here says "current".',
+  'What it runs: a gate binary found on PATH outside the repository, with',
+  '--version, and nothing else. A gate in node_modules/.bin is not run: its',
+  'version is read from its package.json. A program a policy command: names is',
+  'not run unless --run-policy-commands is passed. A gate the policy does not',
+  'enable is not looked for. A copy on PATH that is inside the repository is',
+  'not run.',
+  '',
+  'States: current, behind, ahead, not-installed, disabled,',
+  'policy-command-not-run, version-unknown, lookup-failed.',
+  'Exit codes: 0 nothing is behind or missing; 1 one or more is behind or not',
+  'installed; 2 a lookup failed or an installed version could not be read, so',
+  'nothing here says "current". disabled and policy-command-not-run do not',
+  'change the exit code.',
   '',
   'Examples:',
   '  # One line per package, and the upgrade command for each one behind.',
@@ -1355,10 +1364,14 @@ export function buildProgram(): Command {
       '7'
     )
     .option('--json', 'print the result as one line of JSON')
+    .option(
+      '--run-policy-commands',
+      'also run, with --version, a program that a gate\'s command: in .guardrails.yaml names. Off by default: that program is chosen by the repository, and without this flag such a gate is reported as policy-command-not-run.'
+    )
     .option('--project <dir>', PROJECT_OPTION_HELP)
     .addHelpText('after', DOCTOR_HELP_NOTES)
     .exitOverride()
-    .action(async (options: { minAgeDays: string; json?: boolean; project?: string }) => {
+    .action(async (options: { minAgeDays: string; json?: boolean; project?: string; runPolicyCommands?: boolean }) => {
       try {
         if (!/^(0|[1-9]\d{0,3})$/.test(options.minAgeDays) || Number(options.minAgeDays) > 3650) {
           throw new Error('--min-age-days must be a whole number of days from 0 to 3650.');
@@ -1389,6 +1402,7 @@ export function buildProgram(): Command {
           minAgeDays: Number(options.minAgeDays),
           nowMs: Date.now(),
           httpGet: fetchGet,
+          runPolicyCommands: options.runPolicyCommands === true,
         });
         process.stdout.write(options.json === true ? `${JSON.stringify(report)}\n` : renderDoctorText(report));
         process.exitCode = report.exitCode;

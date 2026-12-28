@@ -8,12 +8,25 @@
 // lookup it reaches (src/registry-lookup.ts) is not loaded by any other
 // command.
 //
-// The installed side is resolved exactly as a run with no trust base
-// resolves it: the policy's own gate entry when there is one (so a
-// "command:" override is honoured), resolveGateBinary for where the binary
-// is, and the gate runner's own version probe for what it says it is.
+// The installed side is FOUND exactly as a run with no trust base finds it
+// (the policy's own gate entry, then resolveGateBinary), but it is not ASKED
+// the way a run asks. A run executes the gates because running them is its
+// job. doctor is a status command, run in a checkout nobody has vetted yet
+// precisely to see what is there, so by default it EXECUTES NOTHING THE
+// REPOSITORY HOLDS OR NAMES:
+//
+//  - a gate in node_modules/.bin is not run: its version is read from the
+//    installed package's own package.json (localPackageVersion);
+//  - a gate whose policy entry names a "command:" is not run and is reported
+//    as policy-command-not-run, unless --run-policy-commands was passed;
+//  - a gate the policy does not enable is not looked for at all;
+//  - a gate found on PATH is run with --version only when neither the path
+//    as written nor the file it resolves to is inside the repository.
+//
+// So the only programs doctor starts by default are gate binaries on PATH
+// outside the repository, each with --version under a time limit.
 
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { escapeNonAscii, oneLine } from './escape.js';
@@ -32,10 +45,36 @@ import {
 } from './registry-lookup.js';
 import type { FamilyName, HttpGet, Lookup, LookupFailure, NewerRelease, ReleaseVersion } from './registry-lookup.js';
 import { ResolveError, resolveGateBinary } from './resolve.js';
+import type { ResolvedBinary } from './resolve.js';
 
 export { DEFAULT_MIN_AGE_DAYS, fetchGet } from './registry-lookup.js';
 
-export type DoctorState = 'current' | 'behind' | 'ahead' | 'not-installed' | 'lookup-failed' | 'version-unknown';
+export type DoctorState =
+  | 'current'
+  | 'behind'
+  | 'ahead'
+  | 'not-installed'
+  | 'disabled'
+  | 'policy-command-not-run'
+  | 'lookup-failed'
+  | 'version-unknown';
+
+/** Why an installed copy has no version to report. Fixed words; nothing from the repository. */
+export type VersionUnknownReason =
+  /** It was run with --version and did not answer with a version, or did not answer in time. */
+  | 'probe-failed'
+  /** The node_modules/.bin entry resolves to a file outside the repository's node_modules. */
+  | 'bin-outside-node-modules'
+  /** No readable package.json was found for the installed package. */
+  | 'package-json-missing'
+  /** The package.json found is another package's. */
+  | 'package-name-mismatch'
+  /** The version in the package.json is not a version. */
+  | 'version-not-a-version'
+  /** The copy found on PATH is inside the repository, so it was not run. */
+  | 'inside-repository-not-run'
+  /** The binary found has no safe way to be asked its version. */
+  | 'no-safe-probe';
 
 /** Every state, in the order the last line counts them. */
 export const DOCTOR_STATES: readonly DoctorState[] = [
@@ -43,6 +82,8 @@ export const DOCTOR_STATES: readonly DoctorState[] = [
   'ahead',
   'behind',
   'not-installed',
+  'disabled',
+  'policy-command-not-run',
   'version-unknown',
   'lookup-failed',
 ];
@@ -56,8 +97,12 @@ export interface DoctorPackage {
   name: FamilyName;
   package: string;
   state: DoctorState;
-  /** The installed version, or null when nothing is installed or it could not be read. */
+  /** The installed version, or null when nothing is installed, it was not asked, or it could not be read. */
   installed: string | null;
+  /** Set when the state is version-unknown, null otherwise. */
+  versionUnknownReason: VersionUnknownReason | null;
+  /** Whether doctor started this package's binary (with --version). Never true for a copy inside the repository, and true for a policy command only under --run-policy-commands. */
+  executed: boolean;
   /** self: the conductor running this command. The rest are where a run resolves a gate. */
   source: 'self' | 'node_modules' | 'path' | 'policy' | null;
   install: InstallKind | null;
@@ -105,6 +150,11 @@ export interface DoctorOptions {
   timeoutMs?: number;
   /** The limit for one "--version" probe of a gate. */
   probeTimeoutMs?: number;
+  /**
+   * --run-policy-commands: run a program a policy "command:" names, with
+   * --version. Off by default, since that program is the repository's choice.
+   */
+  runPolicyCommands?: boolean;
 }
 
 const ROLE_FOR_GATE: Record<Exclude<FamilyName, 'conductor'>, GateRole> = {
@@ -248,6 +298,10 @@ interface Installed {
   install: InstallKind | null;
   enabled: boolean | null;
   lookedIn: string[];
+  /** disabled: not looked for. policy-command: named by the policy and not run. */
+  skipped?: 'disabled' | 'policy-command';
+  reason: VersionUnknownReason | null;
+  executed: boolean;
 }
 
 function readPolicy(repoRoot: string | null): { policy: Policy | null; readable: boolean } {
@@ -261,46 +315,184 @@ function readPolicy(repoRoot: string | null): { policy: Policy | null; readable:
   }
 }
 
+/** Whether target is dir itself or under it. Both as given: the caller decides which are resolved. */
+function isInside(target: string, dir: string): boolean {
+  return target === dir || target.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+}
+
+/**
+ * Whether a file belongs to the repository for the purpose of "do not run
+ * it": the path as written is under the root, or the file it resolves to is.
+ * Either is enough, so a link out of the tree and a link into it are both
+ * inside. A path that cannot be resolved is inside: not running is the safe
+ * reading.
+ */
+export function insideRepository(file: string, root: string): boolean {
+  const written = path.resolve(file);
+  if (isInside(written, path.resolve(root))) {
+    return true;
+  }
+  try {
+    const real = realpathSync(written);
+    const realRoot = realpathSync(root);
+    return isInside(real, path.resolve(root)) || isInside(real, realRoot) || isInside(written, realRoot);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * PATH for a probe: the entries that are absolute and not inside the
+ * repository. A gate binary is usually a script whose first line finds its
+ * interpreter on PATH, and a package manager's "exec" puts the repository's
+ * node_modules/.bin at the front of it, so without this a program outside
+ * the tree could still start one inside it.
+ */
+export function pathOutsideRepository(pathValue: string, root: string): string {
+  return pathValue
+    .split(path.delimiter)
+    .filter((entry) => entry !== '' && path.isAbsolute(entry) && !insideRepository(entry, root))
+    .join(path.delimiter);
+}
+
+/** The largest package.json read from node_modules. */
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+
+/** A package.json as a record, or null: not a regular file, too large, not JSON, not an object. Never throws. */
+function readManifest(dir: string): Record<string, unknown> | null {
+  try {
+    const file = path.join(dir, 'package.json');
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The version of a gate installed in the repository's node_modules, READ
+ * and never run: nothing here starts a process.
+ *
+ * The package directory comes from the node_modules/.bin entry. Where that
+ * entry is a link (npm, yarn), it is followed, the file it resolves to must
+ * be inside the repository's node_modules, and the package is the nearest
+ * directory above it whose package.json has a name. Where it is a file of
+ * its own (the shell shim pnpm writes), the package is
+ * node_modules/<package name>, resolved, which must be inside node_modules
+ * too. Then the name must be the expected one and the version must be a
+ * version (parseInstalledVersion). Nothing from the file is returned but that
+ * validated version; every other outcome is one of the fixed reasons.
+ */
+export function localPackageVersion(
+  binEntry: string,
+  repoRoot: string,
+  expectedName: string
+): { version: InstalledVersion } | { reason: VersionUnknownReason } {
+  let modulesReal: string;
+  let binReal: string;
+  try {
+    modulesReal = realpathSync(path.join(repoRoot, 'node_modules'));
+    binReal = realpathSync(binEntry);
+  } catch {
+    return { reason: 'bin-outside-node-modules' };
+  }
+  if (!isInside(binReal, modulesReal) || binReal === modulesReal) {
+    return { reason: 'bin-outside-node-modules' };
+  }
+  let manifest: Record<string, unknown> | null = null;
+  if (path.dirname(binReal) === path.join(modulesReal, '.bin')) {
+    // A shim file, not a link: the package is where the package manager put it.
+    let packageReal: string;
+    try {
+      packageReal = realpathSync(path.join(modulesReal, ...expectedName.split('/')));
+    } catch {
+      return { reason: 'package-json-missing' };
+    }
+    if (!isInside(packageReal, modulesReal)) {
+      return { reason: 'bin-outside-node-modules' };
+    }
+    manifest = readManifest(packageReal);
+  } else {
+    // Up from the program to the nearest package.json that names a package.
+    // A build directory can carry a package.json with no name (a module
+    // type marker); that one is passed over.
+    let dir = path.dirname(binReal);
+    for (let steps = 0; steps < 16 && isInside(dir, modulesReal) && dir !== modulesReal; steps += 1) {
+      const candidate = readManifest(dir);
+      if (candidate !== null && typeof candidate.name === 'string') {
+        manifest = candidate;
+        break;
+      }
+      dir = path.dirname(dir);
+    }
+  }
+  if (manifest === null) {
+    return { reason: 'package-json-missing' };
+  }
+  if (manifest.name !== expectedName) {
+    return { reason: 'package-name-mismatch' };
+  }
+  const version = typeof manifest.version === 'string' ? parseInstalledVersion(manifest.version) : null;
+  return version === null ? { reason: 'version-not-a-version' } : { version };
+}
+
 function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | null, options: DoctorOptions): Installed {
   const role = ROLE_FOR_GATE[name];
   const written = policy?.gates[role];
-  const gate: GatePolicy =
-    written !== undefined && written.product === name
-      ? written
-      : { role, product: name, enabled: true, stage: DEFAULT_STAGE_FOR_ROLE[role], enforce: true, excludedByCli: false, options: {} };
-  const enabled = policy === null ? null : written !== undefined && written.product === name && written.enabled;
+  const own = written !== undefined && written.product === name ? written : undefined;
+  const enabled = policy === null ? null : own !== undefined && own.enabled;
   const root = options.repoRoot ?? options.cwd;
-  const missing = (lookedIn: string[]): Installed => ({
-    version: null,
-    found: false,
-    source: null,
-    install: null,
-    enabled,
-    lookedIn,
-  });
-  let binary;
+  const nothing = { version: null, found: false, source: null, install: null, enabled, lookedIn: [], reason: null, executed: false };
+  if (enabled === false) {
+    // Not looked for, by any route: a run here does not use it.
+    return { ...nothing, skipped: 'disabled' };
+  }
+  const runCommand = options.runPolicyCommands === true;
+  if (own?.command !== undefined && !runCommand) {
+    // The program is the repository's choice. Not resolved, not run.
+    return { ...nothing, found: true, source: 'policy', install: 'policy-command', skipped: 'policy-command' };
+  }
+  const gate: GatePolicy =
+    own ?? { role, product: name, enabled: true, stage: DEFAULT_STAGE_FOR_ROLE[role], enforce: true, excludedByCli: false, options: {} };
+  let binary: ResolvedBinary | null;
   try {
     // The same call a run with no trust base makes. Outside a repository
     // there is no node_modules/.bin to prefer, so only PATH is searched.
     binary = resolveGateBinary(gate, root, options.pathValue, { skipNodeModules: options.repoRoot === null });
   } catch (error) {
     if (error instanceof ResolveError) {
-      return missing(['gates.' + role + '.command in ' + POLICY_FILE_NAME]);
+      return { ...nothing, lookedIn: ['gates.' + role + '.command in ' + POLICY_FILE_NAME] };
     }
     throw error;
   }
   if (binary === null) {
-    return missing(options.repoRoot === null ? ['PATH'] : ['node_modules/.bin', 'PATH']);
+    return { ...nothing, lookedIn: options.repoRoot === null ? ['PATH'] : ['node_modules/.bin', 'PATH'] };
   }
-  const probed = probeInstalledVersion(binary, name, root, options.probeTimeoutMs ?? 10_000);
-  return {
-    version: probed === null ? null : parseInstalledVersion(probed),
-    found: true,
-    source: binary.source,
-    install: binary.source === 'node_modules' ? 'project' : binary.source === 'path' ? 'global' : 'policy-command',
-    enabled,
-    lookedIn: [],
-  };
+  const found = { ...nothing, found: true, source: binary.source };
+  if (binary.source === 'node_modules') {
+    const read = localPackageVersion(binary.program, root, FAMILY_PACKAGES[name]);
+    return 'version' in read ? { ...found, install: 'project', version: read.version } : { ...found, install: 'project', reason: read.reason };
+  }
+  const install: InstallKind = binary.source === 'path' ? 'global' : 'policy-command';
+  if (binary.versionProbe === null) {
+    return { ...found, install, reason: 'no-safe-probe' };
+  }
+  // Every file the probe would start. A policy command reaches here only
+  // under --run-policy-commands, which is the one case a program the
+  // repository names is run; a PATH copy is run only from outside the tree.
+  if (binary.source === 'path' && [binary.command, binary.program, binary.versionProbe.command].some((each) => insideRepository(each, root))) {
+    return { ...found, install, reason: 'inside-repository-not-run' };
+  }
+  const probed = probeInstalledVersion(binary, name, root, options.probeTimeoutMs ?? 10_000, {
+    ...process.env,
+    PATH: pathOutsideRepository(options.pathValue, root),
+  });
+  const version = probed === null ? null : parseInstalledVersion(probed);
+  return { ...found, install, version, reason: version === null ? 'probe-failed' : null, executed: true };
 }
 
 function judge(
@@ -312,7 +504,11 @@ function judge(
   const pkg = FAMILY_PACKAGES[name];
   const published = lookup.ok ? parseReleaseVersion(lookup.version) : null;
   let state: DoctorState;
-  if (!installed.found) {
+  if (installed.skipped === 'disabled') {
+    state = 'disabled';
+  } else if (installed.skipped === 'policy-command') {
+    state = 'policy-command-not-run';
+  } else if (!installed.found) {
     state = 'not-installed';
   } else if (installed.version === null) {
     state = 'version-unknown';
@@ -325,7 +521,7 @@ function judge(
   if (lookup.ok && published !== null) {
     if (state === 'behind' && (installed.install === 'project' || installed.install === 'global')) {
       upgrade = installCommand(pkg, lookup.version, installed.install, manager);
-    } else if (state === 'not-installed' && installed.enabled !== false) {
+    } else if (state === 'not-installed') {
       // Nothing was resolved, so nothing says which kind of install this
       // would be. Global is suggested: it is what the Action does, and the
       // one location a pull-request run also reads.
@@ -337,6 +533,8 @@ function judge(
     package: pkg,
     state,
     installed: installed.version?.text ?? null,
+    versionUnknownReason: state === 'version-unknown' ? (installed.reason ?? 'probe-failed') : null,
+    executed: installed.executed,
     source: installed.source,
     install: installed.install,
     enabled: installed.enabled,
@@ -352,16 +550,16 @@ function judge(
 /**
  * 2 when the command could not do its whole job (a lookup failed, or an
  * installed version could not be read), since nothing then says "current";
- * 1 when something is behind, or a gate the repository uses is not
- * installed; 0 when every package is current or ahead. A gate that is not
- * installed and that .guardrails.yaml does not enable is not counted: a run
- * here does not use it.
+ * 1 when something is behind or a gate is not installed; 0 otherwise.
+ * Neither disabled nor policy-command-not-run moves the code: the first is
+ * a gate a run here does not use, the second a version doctor chose not to
+ * ask, which is neither behind nor a failure.
  */
 export function doctorExitCode(packages: readonly DoctorPackage[]): number {
   if (packages.some((each) => each.lookupFailure !== null || each.state === 'version-unknown')) {
     return EXIT_COULD_NOT_RUN;
   }
-  if (packages.some((each) => each.state === 'behind' || (each.state === 'not-installed' && each.enabled !== false))) {
+  if (packages.some((each) => each.state === 'behind' || each.state === 'not-installed')) {
     return EXIT_BLOCKED;
   }
   return EXIT_OK;
@@ -381,6 +579,8 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
       install: selfInstallKind(options.self.entry, options.repoRoot),
       enabled: null,
       lookedIn: [],
+      reason: null,
+      executed: false,
     },
     'dep-guard': gateInstalled('dep-guard', policy, options),
     'vault-guard': gateInstalled('vault-guard', policy, options),
@@ -442,6 +642,25 @@ function placeWords(each: DoctorPackage): string {
   return each.source === null ? '' : resolutionPlace(each.source);
 }
 
+function unknownWords(each: DoctorPackage): string {
+  switch (each.versionUnknownReason) {
+    case 'bin-outside-node-modules':
+      return 'its node_modules/.bin entry leads outside node_modules, and doctor does not run it';
+    case 'package-json-missing':
+      return 'no readable package.json was found for it in node_modules, and doctor does not run it';
+    case 'package-name-mismatch':
+      return 'the package.json found for it in node_modules is not that of ' + each.package + ', and doctor does not run it';
+    case 'version-not-a-version':
+      return 'the version in its package.json is not a version, and doctor does not run it';
+    case 'inside-repository-not-run':
+      return 'the copy on PATH is inside the repository, and doctor does not run a program from the repository';
+    case 'no-safe-probe':
+      return 'the binary found cannot be asked its version safely';
+    default:
+      return each.source === 'self' ? 'its own version is not a version' : 'it did not answer --version with a version';
+  }
+}
+
 function newerWords(newer: NewerRelease | null, report: DoctorReport): string {
   if (newer === null) {
     return '';
@@ -481,16 +700,21 @@ function packageLine(each: DoctorPackage, report: DoctorReport): string {
     }
     case 'not-installed': {
       const looked = ' Looked in ' + each.lookedIn.join(', then ') + '.';
-      const next =
-        each.enabled === false
-          ? ' ' + POLICY_FILE_NAME + ' does not enable it, so a run here does not use it.'
-          : each.upgrade === null
-            ? ''
-            : ' Install: ' + each.upgrade;
+      const next = each.upgrade === null ? '' : ' Install: ' + each.upgrade;
       return each.name + published + ': not-installed.' + looked + next + failed + newer;
     }
+    case 'disabled':
+      return (
+        each.name + published + ': disabled. ' + POLICY_FILE_NAME + ' does not enable it, so a run here does not use it and it was not looked for.' +
+        failed + newer
+      );
+    case 'policy-command-not-run':
+      return (
+        subject + published + ': policy-command-not-run. ' + POLICY_FILE_NAME + ' names a command for it, and doctor does not run a ' +
+        'program the repository names. Pass --run-policy-commands to run it with --version.' + failed + newer
+      );
     case 'version-unknown':
-      return subject + published + ': version-unknown. It did not answer --version with a version.' + failed + newer;
+      return subject + published + ': version-unknown (' + unknownWords(each) + ').' + failed + newer;
     case 'lookup-failed':
       return (
         subject + ': lookup-failed (' +

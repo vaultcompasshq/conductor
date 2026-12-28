@@ -8762,7 +8762,8 @@ here reaches a caller who does not pass the flag.
 
 Unreleased, issue 185. `conductor doctor` compares the installed conductor
 and family gates with what the public npm registry has published. It is the
-one place this package reaches a network, and three rules hold it there.
+one place this package reaches a network, and three rules hold it there. A
+fourth is about the other side: what doctor may start on the machine.
 
 A RUN AND AN INIT NEVER LOAD THE LOOKUP. The network call is in one module
 (src/registry-lookup.ts#fetchGet, called by
@@ -8819,16 +8820,77 @@ prints every other line") and tests/doctor.test.ts ("one failed lookup does
 not hide the three that worked, and is never current").
 
 THE INSTALLED SIDE IS THE RUN'S OWN RESOLUTION. doctor calls
-src/resolve.ts#resolveGateBinary with the policy's own gate entry and asks
-the version through src/gate-runner.ts#probeInstalledVersion, which is the
-probe src/gate-runner.ts#runGate makes, so it cannot name a different copy
-or version than a run with no trust base would:
+src/resolve.ts#resolveGateBinary with the policy's own gate entry, so it
+cannot name a different copy than a run with no trust base would:
 tests/doctor.test.ts ("prefers the copy in node_modules/.bin over the one on
-PATH, as a run does") and tests/doctor.test.ts ("honours a command override,
-and suggests no install for a build the policy names").
+PATH, as a run does").
+
+DOCTOR EXECUTES NOTHING FROM THE REPOSITORY BY DEFAULT. A run starts the
+gates because that is its job. doctor is a status command, run in a
+checkout nobody has vetted in order to see what is there, so a program the
+repository holds or names must not start as a side effect of asking. The
+whole decision is in src/doctor.ts#gateInstalled, and each test below places
+a program that writes a marker file when started and then observes that the
+file does not exist:
+
+ - a gate in `node_modules/.bin` is never run. Its version is read
+   (src/doctor.ts#localPackageVersion): the `.bin` entry is followed, the
+   result must be inside the repository's `node_modules`, the package.json
+   must be a regular file that names the expected package, and the version
+   must pass src/doctor.ts#parseInstalledVersion. Every other outcome is
+   `version-unknown` with a fixed reason
+   (src/doctor.ts#VersionUnknownReason):
+   tests/doctor.test.ts ("reads the version of a node_modules gate from its
+   package.json and never starts it, link or shim") and, one test per way
+   the package can be unreadable, tests/doctor.test.ts (describe block "a
+   node_modules gate whose package cannot be read is version-unknown, and is
+   not started");
+ - a gate whose policy entry names a `command:` is neither resolved nor
+   run, and is `policy-command-not-run`, unless `--run-policy-commands`
+   was passed: tests/doctor.test.ts ("does not run a policy command without
+   --run-policy-commands, and still shows what is published"),
+   tests/doctor.test.ts ("runs the policy command with --run-policy-commands,
+   and only then") and, through the built CLI, tests/doctor-cli.test.ts
+   ("does not run a program the policy names, and runs it under
+   --run-policy-commands");
+ - a gate the policy does not enable is not looked for by any route, flag
+   or no flag: tests/doctor.test.ts ("does not look for a gate the policy
+   disables: not in node_modules, not on PATH, not at its command");
+ - a copy found on `PATH` is run only when neither its path as written nor
+   the file it resolves to is inside the repository
+   (src/doctor.ts#insideRepository; a path that cannot be resolved counts as
+   inside): tests/doctor.test.ts ("does not run a copy on PATH that is
+   inside the repository, as written or through a link");
+ - a gate that is run is given a `PATH` without the entries inside the
+   repository and without relative ones
+   (src/doctor.ts#pathOutsideRepository, passed through
+   src/gate-runner.ts#probeInstalledVersion), so the interpreter its first
+   line names is not taken from the tree: tests/doctor.test.ts ("gives a
+   gate it does run a PATH with no entry inside the repository, so its
+   script cannot start a program from the tree").
+
+So what doctor starts by default is a gate binary on `PATH` outside the
+repository, with `--version`, through the same probe
+src/gate-runner.ts#runGate makes, and nothing else. Neither
+`policy-command-not-run` nor `disabled` changes the exit code
+(src/doctor.ts#doctorExitCode). And nothing read from the repository is
+printed as text or chooses a program: tests/doctor.test.ts ("a checkout
+shaped like a pull request cannot put a word of its own in the output or
+choose a program"). Under `--run-policy-commands` the policy's program is
+run as a run would run its probe:
+tests/doctor.test.ts ("honours a command override under
+--run-policy-commands, and suggests no install for a build the policy
+names").
 
 NOT claimed. That doctor models a pull-request run, where
-`node_modules/.bin` is not a location. That the registry's answer is true:
+`node_modules/.bin` is not a location. That the version in a
+`node_modules` package.json is the version of the program beside it: it is
+read, not verified, and a repository can write any version there; what it
+cannot do is get the program started. That a gate on `PATH` outside the
+repository is trustworthy: it is the machine's own install, and it is run.
+That the probe's working directory is outside the tree: it is the
+repository root, as in a run. That an environment variable the user's shell
+already carries (`NODE_OPTIONS`, say) is cleared. That the registry's answer is true:
 it is read over TLS from one fixed host and nothing in it is verified
 further. That the suggested command suits a machine whose `PATH` holds
 another project's `node_modules/.bin`. Nothing here installs anything.

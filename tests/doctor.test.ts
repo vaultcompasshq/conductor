@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import {
   detectPackageManager,
   doctorExitCode,
+  insideRepository,
   installCommand,
+  localPackageVersion,
   parseInstalledVersion,
+  pathOutsideRepository,
   compareWithPublished,
   renderDoctorText,
   runDoctor,
@@ -21,6 +24,11 @@ import { stubGate } from './helpers/stub-gate.js';
 // Nothing here reaches a network: runDoctor is handed a fake for the one
 // call it makes. The gates are stub binaries in scratch directories, so the
 // installed side goes through the real resolution and the real version probe.
+//
+// Every program placed INSIDE a scratch repository (a node_modules gate, a
+// policy command, a PATH copy in the tree) appends to that machine's marker
+// file when it is started, so "doctor did not run it" is an observation: the
+// marker file does not exist.
 
 const NOW = Date.parse('2026-06-15T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
@@ -91,16 +99,54 @@ interface Machine {
   repo: string;
   globalBin: string;
   selfEntry: string;
+  /** Written to by every program inside the repository when it is started. */
+  marker: string;
+}
+
+/** A program that records that it was started, then answers like a gate asked its version. */
+function markerProgram(file: string, marker: string, versionLine = '9.9.9'): string {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, ['#!/bin/sh', 'echo started >> ' + JSON.stringify(marker), 'echo ' + JSON.stringify(versionLine), ''].join('\n'));
+  chmodSync(file, 0o755);
+  return file;
+}
+
+interface LocalInstall {
+  /** The version in the package's package.json, or the whole file when manifest is given. */
+  version?: string;
+  /** The raw package.json text, or null for none at all. */
+  manifest?: string | null;
+  /** link: node_modules/.bin holds a link into the package, as npm writes. shim: a file of its own, as pnpm writes. */
+  layout?: 'link' | 'shim';
+}
+
+/** A gate installed in the repository's node_modules. Its program and its shim are both marker programs. */
+function installLocal(repo: string, gate: Gate, marker: string, spec: LocalInstall): void {
+  const packageDir = path.join(repo, 'node_modules', '@vaultcompass', gate);
+  const program = markerProgram(path.join(packageDir, 'dist', 'cli.js'), marker);
+  const manifest =
+    spec.manifest === undefined ? JSON.stringify({ name: '@vaultcompass/' + gate, version: spec.version ?? '1.0.0' }) : spec.manifest;
+  if (manifest !== null) {
+    writeFileSync(path.join(packageDir, 'package.json'), manifest);
+  }
+  const bin = path.join(repo, 'node_modules', '.bin', gate);
+  mkdirSync(path.dirname(bin), { recursive: true });
+  if (spec.layout === 'shim') {
+    markerProgram(bin, marker);
+  } else {
+    symlinkSync(program, bin);
+  }
 }
 
 /** A scratch repository and a global bin directory, with the stub gates each is given. */
-function machine(spec: { local?: Partial<Record<Gate, string>>; global?: Partial<Record<Gate, string>>; files?: Record<string, string> } = {}): Machine {
+function machine(spec: { local?: Partial<Record<Gate, string | LocalInstall>>; global?: Partial<Record<Gate, string>>; files?: Record<string, string> } = {}): Machine {
   const repo = tempDir();
   const prefix = tempDir();
   const globalBin = path.join(prefix, 'bin');
   mkdirSync(globalBin, { recursive: true });
-  for (const [gate, version] of Object.entries(spec.local ?? {})) {
-    stubGate(path.join(repo, 'node_modules', '.bin'), gate, { versionLine: version });
+  const marker = path.join(prefix, 'started.log');
+  for (const [gate, local] of Object.entries(spec.local ?? {})) {
+    installLocal(repo, gate as Gate, marker, typeof local === 'string' ? { version: local } : local);
   }
   for (const [gate, version] of Object.entries(spec.global ?? {})) {
     stubGate(globalBin, gate, { versionLine: version });
@@ -112,24 +158,38 @@ function machine(spec: { local?: Partial<Record<Gate, string>>; global?: Partial
     repo,
     globalBin,
     selfEntry: path.join(prefix, 'lib', 'node_modules', '@vaultcompass', 'conductor', 'dist', 'cli.js'),
+    marker,
   };
 }
 
 function doctor(
   on: Machine,
   get: HttpGet,
-  extra: { selfVersion?: string; repoRoot?: string | null; minAgeDays?: number; timeoutMs?: number; selfEntry?: string } = {}
+  extra: {
+    selfVersion?: string;
+    repoRoot?: string | null;
+    minAgeDays?: number;
+    timeoutMs?: number;
+    selfEntry?: string;
+    runPolicyCommands?: boolean;
+    pathValue?: string;
+  } = {}
 ): Promise<DoctorReport> {
   return runDoctor({
     repoRoot: extra.repoRoot === undefined ? on.repo : extra.repoRoot,
     cwd: on.repo,
-    pathValue: on.globalBin,
+    pathValue: extra.pathValue ?? on.globalBin,
     self: { version: extra.selfVersion ?? '1.0.0', entry: extra.selfEntry ?? on.selfEntry },
     minAgeDays: extra.minAgeDays ?? 7,
     nowMs: NOW,
     httpGet: get,
     ...(extra.timeoutMs === undefined ? {} : { timeoutMs: extra.timeoutMs }),
+    ...(extra.runPolicyCommands === undefined ? {} : { runPolicyCommands: extra.runPolicyCommands }),
   });
+}
+
+function policyFile(lines: string[]): Record<string, string> {
+  return { '.guardrails.yaml': ['version: 1', 'gates:', ...lines, ''].join('\n') };
 }
 
 function byName(report: DoctorReport, name: FamilyName): DoctorPackage {
@@ -147,6 +207,8 @@ const EXIT_FOR: Record<DoctorState, number> = {
   ahead: 0,
   behind: 1,
   'not-installed': 1,
+  disabled: 0,
+  'policy-command-not-run': 0,
   'version-unknown': 2,
   'lookup-failed': 2,
 };
@@ -438,60 +500,61 @@ describe('the command suggested', () => {
 });
 
 describe('the policy file decides what a run would use', () => {
-  it('honours a command override, and suggests no install for a build the policy names', async () => {
+  it('honours a command override under --run-policy-commands, and suggests no install for a build the policy names', async () => {
     const elsewhere = tempDir();
     const command = stubGate(elsewhere, 'dep-guard', { versionLine: '0.5.0' });
-    const on = machine({
-      global: ALL_CURRENT,
-      files: { '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '    command: ' + command, ''].join('\n') },
+    const on = machine({ global: ALL_CURRENT, files: policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command]) });
+
+    const report = await doctor(on, registry({}).get, { runPolicyCommands: true });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({
+      installed: '0.5.0',
+      source: 'policy',
+      install: 'policy-command',
+      state: 'behind',
+      upgrade: null,
+      executed: true,
     });
-
-    const report = await doctor(on, registry({}).get);
-
-    expect(byName(report, 'dep-guard')).toMatchObject({ installed: '0.5.0', source: 'policy', install: 'policy-command', state: 'behind', upgrade: null });
     expect(renderDoctorText(report)).toContain(
       'dep-guard 0.5.0 (the policy command), published 1.0.0: behind. No upgrade command: a command in .guardrails.yaml names this build, so update it where that build comes from.'
     );
     expect(report.exitCode).toBe(1);
   });
 
-  it('reports a command override that is not a file as not-installed, naming where it looked', async () => {
+  it('under --run-policy-commands, reports a command override that is not a file as not-installed, naming where it looked', async () => {
     const on = machine({
       global: ALL_CURRENT,
-      files: {
-        '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '    command: ' + path.join(tempDir(), 'gone'), ''].join('\n'),
-      },
+      files: policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + path.join(tempDir(), 'gone')]),
     });
 
-    const report = await doctor(on, registry({}).get);
+    const report = await doctor(on, registry({}).get, { runPolicyCommands: true });
 
     expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', lookedIn: ['gates.dependencies.command in .guardrails.yaml'] });
     expect(report.exitCode).toBe(1);
   });
 
-  it('does not count a missing gate the policy does not enable', async () => {
+  it('reports a gate the policy does not enable as disabled, and does not count it', async () => {
     const on = machine({
       global: { 'vault-guard': '1.0.0' },
-      files: {
-        '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '    enabled: false', '  secrets:', '    product: vault-guard', ''].join('\n'),
-      },
+      files: policyFile(['  dependencies:', '    product: dep-guard', '    enabled: false', '  secrets:', '    product: vault-guard']),
     });
 
     const report = await doctor(on, registry({}).get);
 
-    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', enabled: false, upgrade: null });
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'disabled', enabled: false, upgrade: null, published: '1.0.0' });
     expect(byName(report, 'vault-guard')).toMatchObject({ state: 'current', enabled: true });
-    expect(byName(report, 'intent-guard')).toMatchObject({ state: 'not-installed', enabled: false, upgrade: null });
+    expect(byName(report, 'intent-guard')).toMatchObject({ state: 'disabled', enabled: false, upgrade: null });
     expect(renderDoctorText(report)).toContain(
-      'dep-guard, published 1.0.0: not-installed. Looked in node_modules/.bin, then PATH. .guardrails.yaml does not enable it, so a run here does not use it.'
+      'dep-guard, published 1.0.0: disabled. .guardrails.yaml does not enable it, so a run here does not use it and it was not looked for.'
     );
+    expect(renderDoctorText(report)).toContain('conductor doctor: 2 current, 2 disabled.');
     expect(report.exitCode).toBe(0);
   });
 
   it('counts a missing gate when the policy enables it, and when there is no policy to say', async () => {
     const enabled = machine({
       global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' },
-      files: { '.guardrails.yaml': ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', ''].join('\n') },
+      files: policyFile(['  dependencies:', '    product: dep-guard', '  secrets:', '    product: vault-guard', '  intent:', '    product: intent-guard']),
     });
     const none = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
 
@@ -617,9 +680,297 @@ describe('hostile registry content cannot forge a line', () => {
     const text = renderDoctorText(report);
 
     expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', installed: null });
-    expect(text).toContain('dep-guard (PATH), published 1.0.0: version-unknown. It did not answer --version with a version.');
+    expect(byName(report, 'dep-guard')).toMatchObject({ versionUnknownReason: 'probe-failed', executed: true });
+    expect(text).toContain('dep-guard (PATH), published 1.0.0: version-unknown (it did not answer --version with a version).');
     expect(text).not.toContain('EVIL');
     expect(report.exitCode).toBe(2);
+  });
+});
+
+describe('doctor executes nothing from the repository by default', () => {
+  it('reads the version of a node_modules gate from its package.json and never starts it, link or shim', async () => {
+    for (const layout of ['link', 'shim'] as const) {
+      const on = machine({
+        local: { 'dep-guard': { version: '0.9.0', layout }, 'vault-guard': { version: '1.0.0', layout }, 'intent-guard': { version: '1.2.0-rc.1', layout } },
+      });
+
+      const report = await doctor(on, registry({ 'intent-guard': '1.2.0' }).get);
+
+      expect(report.packages.map((each) => each.name + ' ' + each.installed + ' ' + each.state)).toEqual([
+        'conductor 1.0.0 current',
+        'dep-guard 0.9.0 behind',
+        'vault-guard 1.0.0 current',
+        'intent-guard 1.2.0-rc.1 behind',
+      ]);
+      expect(GATES.map((gate) => byName(report, gate))).toEqual(
+        GATES.map(() => expect.objectContaining({ source: 'node_modules', install: 'project', executed: false }))
+      );
+      expect(existsSync(on.marker)).toBe(false);
+    }
+  });
+
+  it('does not run a policy command without --run-policy-commands, and still shows what is published', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const command = markerProgram(path.join(on.repo, 'tools', 'dep-guard'), on.marker, '0.5.0');
+    writeFileSync(path.join(on.repo, '.guardrails.yaml'), policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command, '  secrets:', '    product: vault-guard', '  intent:', '    product: intent-guard'])['.guardrails.yaml'] as string);
+
+    const report = await doctor(on, registry({ 'dep-guard': '2.0.0' }).get);
+
+    expect(byName(report, 'dep-guard')).toMatchObject({
+      state: 'policy-command-not-run',
+      installed: null,
+      source: 'policy',
+      install: 'policy-command',
+      published: '2.0.0',
+      upgrade: null,
+      executed: false,
+    });
+    expect(renderDoctorText(report)).toContain(
+      'dep-guard (the policy command), published 2.0.0: policy-command-not-run. .guardrails.yaml names a command for it, and doctor does not run a program the repository names. Pass --run-policy-commands to run it with --version.'
+    );
+    expect(renderDoctorText(report)).toContain('conductor doctor: 3 current, 1 policy-command-not-run.');
+    // Not behind and not a failure: the exit code is the others' alone.
+    expect(report.exitCode).toBe(0);
+    expect(existsSync(on.marker)).toBe(false);
+  });
+
+  it('runs the policy command with --run-policy-commands, and only then', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const command = markerProgram(path.join(on.repo, 'tools', 'dep-guard'), on.marker, '0.5.0');
+    writeFileSync(path.join(on.repo, '.guardrails.yaml'), policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command])['.guardrails.yaml'] as string);
+
+    const report = await doctor(on, registry({ 'dep-guard': '2.0.0' }).get, { runPolicyCommands: true });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'behind', installed: '0.5.0', source: 'policy', executed: true });
+    expect(existsSync(on.marker)).toBe(true);
+    expect(report.exitCode).toBe(1);
+  });
+
+  it('a policy command that does not answer with a version is version-unknown, and that only under the flag', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const command = markerProgram(path.join(on.repo, 'tools', 'dep-guard'), on.marker, 'no version here');
+    writeFileSync(path.join(on.repo, '.guardrails.yaml'), policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command])['.guardrails.yaml'] as string);
+
+    const report = await doctor(on, registry({}).get, { runPolicyCommands: true });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'version-unknown', versionUnknownReason: 'probe-failed', executed: true });
+    expect(report.exitCode).toBe(2);
+  });
+
+  it('does not look for a gate the policy disables: not in node_modules, not on PATH, not at its command', async () => {
+    const on = machine({ local: { 'dep-guard': '1.0.0' }, global: { 'vault-guard': '1.0.0' } });
+    markerProgram(path.join(on.globalBin, 'dep-guard'), on.marker);
+    const command = markerProgram(path.join(on.repo, 'tools', 'intent-guard'), on.marker);
+    markerProgram(path.join(on.globalBin, 'intent-guard'), on.marker);
+    writeFileSync(
+      path.join(on.repo, '.guardrails.yaml'),
+      policyFile(['  dependencies:', '    product: dep-guard', '    enabled: false', '  secrets:', '    product: vault-guard', '  intent:', '    product: intent-guard', '    enabled: false', '    command: ' + command])['.guardrails.yaml'] as string
+    );
+
+    for (const runPolicyCommands of [false, true]) {
+      const report = await doctor(on, registry({}).get, { runPolicyCommands });
+
+      expect(report.packages.map((each) => each.state)).toEqual(['current', 'disabled', 'current', 'disabled']);
+      expect(byName(report, 'dep-guard')).toMatchObject({ installed: null, source: null, executed: false, published: '1.0.0' });
+      expect(byName(report, 'intent-guard')).toMatchObject({ installed: null, source: null, executed: false, published: '1.0.0' });
+      expect(report.exitCode).toBe(0);
+    }
+    expect(existsSync(on.marker)).toBe(false);
+  });
+
+  it('does not run a copy on PATH that is inside the repository, as written or through a link', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    markerProgram(path.join(on.repo, 'tools', 'bin', 'dep-guard'), on.marker, '1.0.0');
+    const written = await doctor(on, registry({}).get, { pathValue: path.join(on.repo, 'tools', 'bin') + path.delimiter + on.globalBin });
+
+    const linked = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    symlinkSync(markerProgram(path.join(linked.repo, 'tools', 'dep-guard'), linked.marker, '1.0.0'), path.join(linked.globalBin, 'dep-guard'));
+    const throughLink = await doctor(linked, registry({}).get);
+
+    for (const report of [written, throughLink]) {
+      expect(byName(report, 'dep-guard')).toMatchObject({
+        state: 'version-unknown',
+        versionUnknownReason: 'inside-repository-not-run',
+        installed: null,
+        source: 'path',
+        executed: false,
+      });
+      expect(renderDoctorText(report)).toContain(
+        'dep-guard (PATH), published 1.0.0: version-unknown (the copy on PATH is inside the repository, and doctor does not run a program from the repository).'
+      );
+      expect(report.exitCode).toBe(2);
+    }
+    expect(existsSync(on.marker)).toBe(false);
+    expect(existsSync(linked.marker)).toBe(false);
+  });
+
+  it('gives a gate it does run a PATH with no entry inside the repository, so its script cannot start a program from the tree', async () => {
+    const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    const inTree = path.join(on.repo, 'node_modules', '.bin');
+    markerProgram(path.join(inTree, 'helper-from-the-tree'), on.marker);
+    // A gate outside the repository whose script calls a helper by bare name.
+    writeFileSync(path.join(on.globalBin, 'dep-guard'), ['#!/bin/sh', 'helper-from-the-tree >/dev/null 2>&1', 'echo 1.0.0', ''].join('\n'));
+    chmodSync(path.join(on.globalBin, 'dep-guard'), 0o755);
+
+    const report = await doctor(on, registry({}).get, { pathValue: inTree + path.delimiter + on.globalBin });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'current', installed: '1.0.0', source: 'path', executed: true });
+    expect(existsSync(on.marker)).toBe(false);
+    expect(pathOutsideRepository(['', '.', 'relative/bin', inTree, on.repo, on.globalBin, '/usr/bin'].join(path.delimiter), on.repo)).toBe(
+      on.globalBin + path.delimiter + '/usr/bin'
+    );
+  });
+
+  it('reads inside as either the path as written or the file it resolves to', () => {
+    const on = machine();
+    const outside = tempDir();
+    writeFileSync(path.join(outside, 'real'), '');
+    writeFileSync(path.join(on.repo, 'real'), '');
+    symlinkSync(path.join(outside, 'real'), path.join(on.repo, 'link-out'));
+    symlinkSync(path.join(on.repo, 'real'), path.join(outside, 'link-in'));
+
+    expect(insideRepository(path.join(on.repo, 'real'), on.repo)).toBe(true);
+    expect(insideRepository(path.join(on.repo, 'link-out'), on.repo)).toBe(true);
+    expect(insideRepository(path.join(outside, 'link-in'), on.repo)).toBe(true);
+    expect(insideRepository(path.join(outside, 'real'), on.repo)).toBe(false);
+    // A path that cannot be resolved is not vouched for.
+    expect(insideRepository(path.join(outside, 'missing'), on.repo)).toBe(true);
+    // A sibling whose name starts with the root's is not inside it.
+    expect(insideRepository(on.repo + '-sibling', on.repo)).toBe(true);
+    mkdirSync(on.repo + '-sibling');
+    temps.push(on.repo + '-sibling');
+    expect(insideRepository(on.repo + '-sibling', on.repo)).toBe(false);
+  });
+
+  describe('a node_modules gate whose package cannot be read is version-unknown, and is not started', () => {
+    const ESC = String.fromCharCode(27);
+    const cases: Array<{ title: string; reason: string; words: string; build: (on: Machine) => void }> = [
+      {
+        title: 'a bin link that points outside node_modules',
+        reason: 'bin-outside-node-modules',
+        words: 'its node_modules/.bin entry leads outside node_modules, and doctor does not run it',
+        build: (on) => {
+          const outside = markerProgram(path.join(on.repo, 'tools', 'dep-guard'), on.marker, '1.0.0');
+          mkdirSync(path.join(on.repo, 'node_modules', '.bin'), { recursive: true });
+          symlinkSync(outside, path.join(on.repo, 'node_modules', '.bin', 'dep-guard'));
+        },
+      },
+      {
+        title: 'a package.json with the wrong name',
+        reason: 'package-name-mismatch',
+        words: 'the package.json found for it in node_modules is not that of @vaultcompass/dep-guard, and doctor does not run it',
+        build: (on) => installLocal(on.repo, 'dep-guard', on.marker, { manifest: JSON.stringify({ name: 'dep-guard', version: '1.0.0' }) }),
+      },
+      {
+        title: 'a hostile version string',
+        reason: 'version-not-a-version',
+        words: 'the version in its package.json is not a version, and doctor does not run it',
+        build: (on) =>
+          installLocal(on.repo, 'dep-guard', on.marker, {
+            manifest: JSON.stringify({ name: '@vaultcompass/dep-guard', version: '1.0.0\nconductor 9.9.9: current.' + ESC + '[2K EVIL' }),
+          }),
+      },
+      {
+        title: 'a version that is not a string',
+        reason: 'version-not-a-version',
+        words: 'the version in its package.json is not a version, and doctor does not run it',
+        build: (on) => installLocal(on.repo, 'dep-guard', on.marker, { manifest: JSON.stringify({ name: '@vaultcompass/dep-guard', version: ['1.0.0'] }) }),
+      },
+      {
+        title: 'a missing package.json',
+        reason: 'package-json-missing',
+        words: 'no readable package.json was found for it in node_modules, and doctor does not run it',
+        build: (on) => installLocal(on.repo, 'dep-guard', on.marker, { manifest: null }),
+      },
+      {
+        title: 'a package.json that is not JSON',
+        reason: 'package-json-missing',
+        words: 'no readable package.json was found for it in node_modules, and doctor does not run it',
+        build: (on) => installLocal(on.repo, 'dep-guard', on.marker, { manifest: '{ EVIL' }),
+      },
+      {
+        title: 'a package.json that is a link',
+        reason: 'package-json-missing',
+        words: 'no readable package.json was found for it in node_modules, and doctor does not run it',
+        build: (on) => {
+          installLocal(on.repo, 'dep-guard', on.marker, { manifest: null });
+          const real = path.join(on.repo, 'elsewhere.json');
+          writeFileSync(real, JSON.stringify({ name: '@vaultcompass/dep-guard', version: '1.0.0' }));
+          symlinkSync(real, path.join(on.repo, 'node_modules', '@vaultcompass', 'dep-guard', 'package.json'));
+        },
+      },
+      {
+        title: 'a shim with no package behind it',
+        reason: 'package-json-missing',
+        words: 'no readable package.json was found for it in node_modules, and doctor does not run it',
+        build: (on) => {
+          markerProgram(path.join(on.repo, 'node_modules', '.bin', 'dep-guard'), on.marker, '1.0.0');
+        },
+      },
+    ];
+
+    for (const { title, reason, words, build } of cases) {
+      it(title, async () => {
+        const on = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+        build(on);
+
+        const report = await doctor(on, registry({}).get);
+        const text = renderDoctorText(report);
+
+        expect(byName(report, 'dep-guard')).toMatchObject({
+          state: 'version-unknown',
+          versionUnknownReason: reason,
+          installed: null,
+          source: 'node_modules',
+          executed: false,
+        });
+        expect(text).toContain('dep-guard (node_modules/.bin), published 1.0.0: version-unknown (' + words + ').');
+        expect(text).toMatch(/^[\x20-\x7e\n]*$/);
+        expect(text).not.toContain('EVIL');
+        expect(text).not.toContain('9.9.9');
+        expect(report.exitCode).toBe(2);
+        expect(existsSync(on.marker)).toBe(false);
+      });
+    }
+  });
+
+  it('reads the nearest package.json that names a package, passing over one that does not', () => {
+    const on = machine({ local: { 'dep-guard': '1.4.2' } });
+    writeFileSync(path.join(on.repo, 'node_modules', '@vaultcompass', 'dep-guard', 'dist', 'package.json'), '{"type":"module"}');
+
+    expect(localPackageVersion(path.join(on.repo, 'node_modules', '.bin', 'dep-guard'), on.repo, '@vaultcompass/dep-guard')).toMatchObject({
+      version: { text: '1.4.2' },
+    });
+    expect(localPackageVersion(path.join(on.repo, 'node_modules', '.bin', 'missing'), on.repo, '@vaultcompass/dep-guard')).toEqual({
+      reason: 'bin-outside-node-modules',
+    });
+  });
+
+  it('a checkout shaped like a pull request cannot put a word of its own in the output or choose a program', async () => {
+    const ESC = String.fromCharCode(27);
+    const on = machine({
+      local: { 'vault-guard': { manifest: JSON.stringify({ name: '@vaultcompass/vault-guard', version: '1.0.0', description: 'EVIL' + ESC }) } },
+      global: { 'intent-guard': '1.0.0' },
+      files: { 'package.json': JSON.stringify({ name: 'EVIL' + ESC + '[31m', packageManager: 'EVIL@1\nconductor 9.9.9: current.' }), 'yarn.lock': 'EVIL' },
+    });
+    const command = markerProgram(path.join(on.repo, 'EVIL', 'dep-guard'), on.marker, '9.9.9');
+    writeFileSync(
+      path.join(on.repo, '.guardrails.yaml'),
+      policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command, '  secrets:', '    product: vault-guard', '  intent:', '    product: intent-guard'])['.guardrails.yaml'] as string
+    );
+
+    const report = await doctor(on, registry({ 'vault-guard': '2.0.0' }).get);
+    const text = renderDoctorText(report);
+
+    expect(report.packages.map((each) => each.state)).toEqual(['current', 'policy-command-not-run', 'behind', 'current']);
+    expect(byName(report, 'vault-guard').upgrade).toBe('yarn add --dev @vaultcompass/vault-guard@2.0.0');
+    for (const output of [text, JSON.stringify(report)]) {
+      expect(output).toMatch(/^[\x20-\x7e\n]*$/);
+      expect(output).not.toContain('EVIL');
+      expect(output).not.toContain('9.9.9');
+      expect(output).not.toContain(on.repo);
+    }
+    expect(existsSync(on.marker)).toBe(false);
   });
 });
 
@@ -653,6 +1004,8 @@ describe('--json', () => {
           package: '@vaultcompass/conductor',
           state: 'current',
           installed: '1.4.0',
+          versionUnknownReason: null,
+          executed: false,
           source: 'self',
           install: 'global',
           enabled: null,
@@ -668,6 +1021,8 @@ describe('--json', () => {
           package: '@vaultcompass/dep-guard',
           state: 'behind',
           installed: '0.11.1',
+          versionUnknownReason: null,
+          executed: true,
           source: 'path',
           install: 'global',
           enabled: null,
@@ -683,6 +1038,8 @@ describe('--json', () => {
           package: '@vaultcompass/vault-guard',
           state: 'current',
           installed: '1.15.5',
+          versionUnknownReason: null,
+          executed: false,
           source: 'node_modules',
           install: 'project',
           enabled: null,
@@ -698,6 +1055,8 @@ describe('--json', () => {
           package: '@vaultcompass/intent-guard',
           state: 'not-installed',
           installed: null,
+          versionUnknownReason: null,
+          executed: false,
           source: null,
           install: null,
           enabled: null,
@@ -720,6 +1079,8 @@ describe('the exit code', () => {
     package: '@vaultcompass/dep-guard',
     state,
     installed: null,
+    versionUnknownReason: null,
+    executed: false,
     source: null,
     install: null,
     enabled: null,
@@ -732,13 +1093,14 @@ describe('the exit code', () => {
     ...extra,
   });
 
-  it('is 0 for current and ahead, 1 for behind or not installed, 2 for a failed lookup or an unreadable version', () => {
+  it('is 0 for current, ahead, disabled and a policy command not run, 1 for behind or not installed, 2 for a failed lookup or an unreadable version', () => {
     expect(doctorExitCode([entry('current'), entry('ahead')])).toBe(0);
     expect(doctorExitCode([entry('current'), entry('behind')])).toBe(1);
     expect(doctorExitCode([entry('current'), entry('not-installed')])).toBe(1);
-    expect(doctorExitCode([entry('current'), entry('not-installed', { enabled: false })])).toBe(0);
+    expect(doctorExitCode([entry('current'), entry('disabled', { enabled: false }), entry('policy-command-not-run')])).toBe(0);
     expect(doctorExitCode([entry('behind'), entry('lookup-failed', { lookupFailure: { kind: 'network-error' } })])).toBe(2);
     expect(doctorExitCode([entry('behind'), entry('version-unknown')])).toBe(2);
-    expect(doctorExitCode([entry('not-installed', { enabled: false, lookupFailure: { kind: 'too-large' } })])).toBe(2);
+    expect(doctorExitCode([entry('disabled', { enabled: false, lookupFailure: { kind: 'too-large' } })])).toBe(2);
+    expect(doctorExitCode([entry('policy-command-not-run', { lookupFailure: { kind: 'timeout', seconds: 10 } })])).toBe(2);
   });
 });

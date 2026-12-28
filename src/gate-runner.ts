@@ -1951,13 +1951,15 @@ function probeVersion(
   product: Product,
   repoRoot: string,
   timeLimit: TimeLimit,
-  preview?: PreviewSpawn
+  preview?: PreviewSpawn,
+  /** The environment to start from; a run passes none and gets the process's own. */
+  env?: NodeJS.ProcessEnv
 ): ProbeResult {
   const spec = profileFor(product).versionProbe;
   if (binary.versionProbe === null || spec === null) {
     return { kind: 'unreadable' };
   }
-  const limits = spawnLimits(timeLimit, preview, undefined);
+  const limits = spawnLimits(timeLimit, preview, env);
   const probeStarted = Date.now();
   const probe = limits.start
     ? spawnSync(binary.versionProbe.command, binary.versionProbe.argv, {
@@ -1989,15 +1991,20 @@ function probeVersion(
  * The version `conductor run` would report for a resolved gate binary, or
  * null when it cannot be read or the probe was stopped at `timeoutMs`. The
  * same probe runGate makes, exported for `conductor doctor` (issue 185) so
- * the two cannot disagree about which version a binary is.
+ * the two cannot disagree about which version a binary is. `env` is the
+ * environment the probe starts from: doctor passes one whose PATH has no
+ * entry inside the repository, so a script's interpreter line cannot pick a
+ * program out of the tree. THE CALLER decides whether the binary may be run
+ * at all; this function runs what it is given.
  */
 export function probeInstalledVersion(
   binary: ResolvedBinary,
   product: Product,
   repoRoot: string,
-  timeoutMs: number
+  timeoutMs: number,
+  env?: NodeJS.ProcessEnv
 ): string | null {
-  const probed = probeVersion(binary, product, repoRoot, { ms: timeoutMs, source: 'override' });
+  const probed = probeVersion(binary, product, repoRoot, { ms: timeoutMs, source: 'override' }, undefined, env);
   return probed.kind === 'version' ? probed.value : null;
 }
 

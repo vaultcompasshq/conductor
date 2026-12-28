@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -135,6 +135,27 @@ function allGates(binDir: string, version = '2.0.0'): string {
   return binDir;
 }
 
+/** A program that records that it was started, then answers like a gate asked its version. */
+function markerProgram(file: string, marker: string, version: string): string {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, ['#!/bin/sh', 'echo started >> ' + JSON.stringify(marker), 'echo ' + JSON.stringify(version), ''].join('\n'));
+  chmodSync(file, 0o755);
+  return file;
+}
+
+/**
+ * A gate installed in a repository's node_modules the way npm lays it out:
+ * a package with a package.json, and a link to its program in .bin. The
+ * program writes to the marker when started, which doctor must never cause.
+ */
+function installLocal(dir: string, gate: string, version: string, marker: string): void {
+  const packageDir = path.join(dir, 'node_modules', '@vaultcompass', gate);
+  const program = markerProgram(path.join(packageDir, 'dist', 'cli.js'), marker, '9.9.9');
+  writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: '@vaultcompass/' + gate, version }));
+  mkdirSync(path.join(dir, 'node_modules', '.bin'), { recursive: true });
+  symlinkSync(program, path.join(dir, 'node_modules', '.bin', gate));
+}
+
 const STACK_FRAME = /^\s+at\s+\S+/m;
 
 describe('the registry lookup is reachable from the doctor command only', () => {
@@ -212,7 +233,20 @@ describe('conductor doctor through the CLI', () => {
     expect(top.stdout).toMatch(/^\s+doctor \[options\]/m);
     expect(own.status).toBe(0);
     expect(own.stderr).toBe('');
-    for (const expected of ['--min-age-days <days>', '(default: "7")', '--json', '--project <dir>', 'registry.npmjs.org', 'Exit codes:', 'Examples:', 'conductor doctor --json --min-age-days 0']) {
+    for (const expected of [
+      '--min-age-days <days>',
+      '(default: "7")',
+      '--json',
+      '--run-policy-commands',
+      '--project <dir>',
+      'registry.npmjs.org',
+      'What it runs: a gate binary found on PATH outside the repository, with',
+      'not run unless --run-policy-commands is passed',
+      'policy-command-not-run',
+      'Exit codes:',
+      'Examples:',
+      'conductor doctor --json --min-age-days 0',
+    ]) {
       expect(own.stdout).toContain(expected);
     }
   });
@@ -241,7 +275,7 @@ describe('conductor doctor through the CLI', () => {
   it('sends four requests: each fixed URL once, with the signal and redirect: error and nothing else', () => {
     const fake = fakeRegistry(EVERYTHING_CURRENT);
     const dir = repo({ 'pnpm-lock.yaml': '' });
-    stubGate(path.join(dir, 'node_modules', '.bin'), 'dep-guard', { version: '1.2.3' });
+    installLocal(dir, 'dep-guard', '1.2.3', path.join(tempDir(), 'started.log'));
 
     runCli(dir, ['doctor'], allGates(tempDir()), fake.env);
 
@@ -260,11 +294,15 @@ describe('conductor doctor through the CLI', () => {
   it('exits 1 with the upgrade command when a gate is behind, and writes nothing into the repository', () => {
     const fake = fakeRegistry({ ...EVERYTHING_CURRENT, 'dep-guard': { '2.0.0': 30, '2.10.0': 20, '2.11.0': 1 } });
     const dir = repo({ 'pnpm-lock.yaml': '' });
-    stubGate(path.join(dir, 'node_modules', '.bin'), 'dep-guard', { version: '2.9.0' });
+    const marker = path.join(tempDir(), 'started.log');
+    installLocal(dir, 'dep-guard', '2.9.0', marker);
     const before = readdirSync(dir).sort();
 
     const result = runCli(dir, ['doctor'], allGates(tempDir()), fake.env);
 
+    // The version is the one in the package's package.json; the program in
+    // node_modules, which would have answered 9.9.9, was never started.
+    expect(existsSync(marker)).toBe(false);
     expect(result.stdout).toContain(
       'dep-guard 2.9.0 (node_modules/.bin), published 2.10.0: behind. Upgrade: pnpm add -D @vaultcompass/dep-guard@2.10.0 Newer: 2.11.0, published 1 day ago, is younger than 7 days and is not recommended yet.'
     );
@@ -284,6 +322,34 @@ describe('conductor doctor through the CLI', () => {
     expect(result.stdout).toContain('conductor doctor: 2 current, 2 lookup-failed.');
     expect(result.stdout + result.stderr).not.toMatch(STACK_FRAME);
     expect(result.status).toBe(2);
+  });
+
+  it('does not run a program the policy names, and runs it under --run-policy-commands', () => {
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const bin = allGates(tempDir());
+    const marker = path.join(tempDir(), 'started.log');
+    const dir = repo();
+    const command = markerProgram(path.join(dir, 'tools', 'dep-guard'), marker, '1.5.0');
+    writeFileSync(
+      path.join(dir, '.guardrails.yaml'),
+      ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '    command: ' + command, '  secrets:', '    product: vault-guard', ''].join('\n')
+    );
+
+    const byDefault = runCli(dir, ['doctor'], bin, fake.env);
+
+    expect(byDefault.stdout).toContain(
+      'dep-guard (the policy command), published 2.0.0: policy-command-not-run. .guardrails.yaml names a command for it, and doctor does not run a program the repository names. Pass --run-policy-commands to run it with --version.'
+    );
+    expect(byDefault.stdout).toContain('intent-guard, published 2.0.0: disabled.');
+    expect(byDefault.stdout).toContain('conductor doctor: 2 current, 1 disabled, 1 policy-command-not-run.');
+    expect(byDefault.status).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+
+    const asked = runCli(dir, ['doctor', '--run-policy-commands'], bin, fake.env);
+
+    expect(asked.stdout).toContain('dep-guard 1.5.0 (the policy command), published 2.0.0: behind. No upgrade command:');
+    expect(asked.status).toBe(1);
+    expect(existsSync(marker)).toBe(true);
   });
 
   it('prints one line of JSON under --json, with the exit code in it', () => {
@@ -338,7 +404,7 @@ describe('conductor doctor through the CLI', () => {
   it('reads --project as the repository whose gates are resolved', () => {
     const fake = fakeRegistry(EVERYTHING_CURRENT);
     const dir = repo();
-    stubGate(path.join(dir, 'node_modules', '.bin'), 'dep-guard', { version: '1.0.0' });
+    installLocal(dir, 'dep-guard', '1.0.0', path.join(tempDir(), 'started.log'));
 
     const result = runCli(tempDir(), ['doctor', '--project', dir], allGates(tempDir()), fake.env);
 
