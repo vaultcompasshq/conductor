@@ -799,7 +799,9 @@ path or a package name as a `\uXXXX` escape. SARIF keeps the characters.
   base branch): no gate ran, `conductor run` was never started, and that
   step's own failure is what fails the job. And when the installed conductor
   failed its help request and its run then exited with a status other than 0
-  or 1, as one that cannot be started does.
+  or 1, as one that the system cannot start does (126 or 127). One that
+  starts, fails its help request and then exits 1 leaves the output empty,
+  with the job red and the reason in the job log.
 - `proposal (N)` and `proposal-nothing-checked`: exit 0 on a
   [proposal](#a-proposal) run, where nothing was enforced. N is what would
   block once the proposed policy is on the base branch. Neither is a pass,

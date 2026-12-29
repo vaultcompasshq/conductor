@@ -6245,7 +6245,12 @@ is still conductor's own. Not covered: a step the runner could not start
 writes nothing, and the output is then empty on a job that is not green. A
 conductor whose help request failed and whose run exited 0 or 1 leaves the
 output empty too, so a program that fails to start with status 1 is not told
-apart from an old one that blocked; its job is red. The gates step's own
+apart from an old one that blocked; its job is red. With `pr-comment: true`
+the comment for a conductor that cannot start does not say could-not-run:
+the failed help request marks the render step for its fallback run, that
+run fails too and leaves the report file empty, and scripts/pr-comment.mjs
+posts "the gate could not produce a report for this pull request, so
+nothing here is a verdict. The reason is in the job log." The gates step's own
 `exit 2` for a missing base commit writes no verdict, and is not reached
 after the fetch step succeeds, which publishes a checked commit id.
 Pinned by tests/action-could-not-run.test.ts ("an input that is not an exact version: names every such input and never its value",
@@ -6300,12 +6305,14 @@ written carries the reason, and a control run with `verification-ok`
 asserts the marker appears. The case with no verification reason and an
 install-step failure is tests/action-pr-comment.test.ts ("an install-step failure before the audit (npm floor, npm install) makes no outage claim either").
 
-The redundant backstop is deliberate. scripts/pr-comment.mjs replaces an
+The backstop is deliberate. scripts/pr-comment.mjs replaces an
 empty or whitespace-only report with a note saying the gate could not
-produce one. The action now branches before that point, so it should be
-unreachable -- and the incident this section exists for was three
-individually correct mechanisms composing into silence, which is why
-"unreachable by design" is not treated as load-bearing here.
+produce one. The action branches before that point for every failure but
+one, and there the backstop is what the reader gets: a fallback render run
+whose conductor cannot start, or dies before writing, leaves the file
+empty. The incident this section exists for was three individually correct
+mechanisms composing into silence, which is why "unreachable by design" is
+not treated as load-bearing here.
 
 Not covered by any of the above, and named so a later reader does not
 mistake it for solved: the run-level conclusion stays green while the
