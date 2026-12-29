@@ -41,7 +41,7 @@
 // outside the repository, each asked its version alone, and killed at a time
 // limit.
 
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { escapeNonAscii, oneLine } from './escape.js';
@@ -176,9 +176,9 @@ export type PolicyUnreadableReason =
   | 'not-a-regular-file'
   /** Over MAX_POLICY_BYTES. */
   | 'too-large'
-  /** It could not be examined at all (a permission, say). */
+  /** It could not be examined, or may not be read (a permission, say). */
   | 'unreadable'
-  /** It does not parse, does not pass the schema, or could not be opened. */
+  /** It does not parse or does not pass the schema. */
   | 'not-a-valid-policy';
 
 /** Why there was no repository root to read a policy file from. */
@@ -470,6 +470,7 @@ function readPolicy(repoRoot: string | null): { policy: Policy | null; problem: 
     if (info.size > MAX_POLICY_BYTES) {
       return { policy: null, problem: 'too-large' };
     }
+    accessSync(path.join(repoRoot, POLICY_FILE_NAME), constants.R_OK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     return { policy: null, problem: code === 'ENOENT' || code === 'ENOTDIR' ? null : 'unreadable' };
@@ -977,6 +978,10 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
   if (!probeAsksTheGate(gate, binary)) {
     return { ...found, install: 'policy-command', reason: 'policy-command-unrecognised' };
   }
+  // As in askPathCopy: with an empty PATH, "env node" may search the working directory.
+  if (outsidePath === '') {
+    return { ...found, install: 'policy-command', reason: 'no-path-outside-repository' };
+  }
   return { ...found, install: 'policy-command', ...ask(binary, gate, root, { ...process.env, PATH: outsidePath }, options) };
 }
 
@@ -1384,7 +1389,7 @@ export function renderDoctorText(report: DoctorReport): string {
         : report.policyUnreadableReason === 'too-large'
           ? 'it is over ' + MAX_POLICY_BYTES / 1024 + ' KiB, the most doctor reads'
           : report.policyUnreadableReason === 'unreadable'
-            ? 'it could not be examined'
+            ? 'it could not be read'
             : 'it does not parse as a policy';
     lines.push(
       'conductor doctor: ' + POLICY_FILE_NAME + ' was not used (' + why + '), so the gates were resolved without it: no command ' +

@@ -933,22 +933,30 @@ started is not killed with it. In particular:
   `intent-guard-check`) is not run, and neither is the unified binary a run
   would ask in its place, wherever that is found: the gate is
   `version-unknown`.
-- A command that is not named like the gate is not asked either, since
-  doctor cannot tell whose version it would answer with: with
+- A command that is not named like the gate is asked only when its `args:`
+  look like a script handed to an interpreter, since otherwise doctor cannot
+  tell whose version it would answer with: with
   `command: /usr/local/bin/pnpm` and `args: [exec, dep-guard, scan]`,
-  `pnpm --version` is the version of pnpm. The policy's program is run only
+  `pnpm --version` is the version of pnpm. So the policy's program is run
   when it is named like the gate (`/opt/build/dep-guard`, or
-  `/opt/build/dep-guard.js`), or when it is an interpreter handed a script
-  (`command: /usr/local/bin/node`, `args: [./tools/dep-guard.js, scan]`),
-  where the script is asked. The script must be written as a path or with an
-  extension, and an option before it must carry its value after an `=`.
-  Anything else is `version-unknown`, a renamed gate binary
-  (`/opt/dep-guard-0.23`) included, and the line says that the command is
-  not named like the gate.
-- That test is the name and nothing more. An executable NAMED like the gate
+  `/opt/build/dep-guard.js`), or when the first of its `args:` that does not
+  start with `-` names something that exists (a file or a directory, from the
+  repository root, also with `.js`, `.mjs`, `.cjs`, `.json` or `.node`
+  added), is written with a `/`, a `\` or a `.` in it, and has before it only
+  options that carry their value after an `=`. The program is then run with
+  its `args:` up to and including that one, and `--version`:
+  `command: /usr/local/bin/node`, `args: [./tools/dep-guard.js, scan]` runs
+  `node ./tools/dep-guard.js --version`. Anything else is `version-unknown`,
+  a renamed gate binary (`/opt/dep-guard-0.23`) with no such argument
+  included, and the line says that the command is not named like the gate.
+- Those tests are of the name and the arguments and nothing more. Whether the
+  command is an interpreter is not checked: `command: /opt/dep-guard-0.23`
+  with `args: [./src]`, where `src` exists, is run as
+  `/opt/dep-guard-0.23 ./src --version`. An executable NAMED like the gate
   is trusted by its name, even when it is itself a wrapper: it is run, and
-  what it prints is taken as the gate's version. The same goes for a script
-  an interpreter is handed, whatever its name.
+  what it prints is taken as the gate's version. The same goes for what a
+  command prints when it is run with such an argument, whatever either is
+  called.
 - A gate the policy does not enable is not looked for at all, here or on
   the registry, with or without the flag. It is reported as `disabled`,
   with no version.
@@ -956,10 +964,10 @@ started is not killed with it. In particular:
   means the working directory and is skipped. A copy found on `PATH` that
   is inside the repository is not run: `version-unknown`. Inside is decided
   by which directory a path is, not by how it is spelled, for the path as
-  written and for the file a link leads to, so another letter case or a
-  linked directory does not make a path read as outside, and neither does a
-  `..` after a link, which is followed the way the system follows it; a path
-  that cannot be resolved counts as inside. When the repository root is a directory
+  written and for the file a link leads to, so a path that leads into the
+  repository does not read as outside for its letter case, for a linked
+  directory in it, or for a `..` after a link, which is followed the way the
+  system follows it; a path that cannot be resolved counts as inside. When the repository root is a directory
   that also holds the global installs (a home directory under git, say),
   every gate reads this way.
 - A gate that is run is started by the resolved path that was checked, from
@@ -972,21 +980,35 @@ started is not killed with it. In particular:
   or relative ones and without any that cannot be resolved, each remaining
   one written as the directory it resolves to, `PWD` is set to the directory it is started
   from, and `OLDPWD`, `INIT_CWD` and `NODE_PATH` are removed. Every other
-  variable is passed through as it is (`NODE_OPTIONS`, for one). So neither
-  the interpreter its first line names nor a file read from the working
-  directory comes from the tree. What that program itself reads before it
-  answers `--version` is its own business. A policy command under
-  `--run-policy-commands` gets the same `PATH` and is otherwise started as
-  a run starts it: from the repository root, the rest of the environment
-  unchanged.
+  variable is passed through as it is (`NODE_OPTIONS`, for one). An entry
+  that resolves is dropped too when the path it spells once each `x/..` is
+  taken out as text does not exist (`/opt/x/current/../bin`, where `current`
+  is a link and there is no `/opt/x/bin`); the cost of a dropped entry is a
+  possible `version-unknown`. So the gate's own file, each directory on the
+  `PATH` it gets and its working directory are outside the repository, and
+  that is all that is checked. A name inside one of those directories that
+  links into the repository (a `node` you linked there, which a gate starting
+  `#!/usr/bin/env node` then runs), and a program in the repository that a
+  gate outside it starts by itself (a global shim for a package linked to
+  this checkout), are not seen: both take a link made on your machine, which
+  a checkout cannot make alone. An entry of your own `PATH` that goes through
+  a link the repository holds and then `..`
+  (`<repo>/scripts/../../tools/bin`, with `scripts` such a link) can resolve
+  to a directory outside the repository that the repository chose; it is kept
+  as the directory it resolves to, and is not a directory of this repository.
+  What a gate itself reads before it answers `--version` is its own business.
+  A policy command under `--run-policy-commands` gets the same `PATH`, is not
+  run when no entry is left in it (`version-unknown`), and is otherwise
+  started as a run starts it: from the repository root, the rest of the
+  environment unchanged.
 
 The policy file and the root `package.json` are read only when they are
 regular files, never through a link: `package.json` up to 1 MiB,
 `.guardrails.yaml` up to 64 KiB. The policy cap is small on purpose: a
 file of a few hundred kilobytes shaped for the parser can hold it for
 minutes, and a real policy is a few kilobytes. A policy file that is a
-link, is not a regular file, is over the cap, or does not parse or pass its
-schema is not used, the output says so with the reason, and the gates are
+link, is not a regular file, is over the cap, may not be read, or does not
+parse or pass its schema is not used, the output says so with the reason, and the gates are
 resolved as if there were no policy: no `command:` in it is applied and no
 gate is read as disabled. The exit code is then 2, whatever the other lines
 say: which gates the policy enables and which command it names are not
@@ -1023,7 +1045,7 @@ One state per line, with the exit code it leads to on its own:
 | `not-installed` | 1 | nothing was found; the line says where it looked. With `--run-policy-commands`, also a policy `command:` that names a file that does not exist. Exit 0 outside a git repository |
 | `disabled` | 0 | `.guardrails.yaml` does not enable the gate, so it was not looked for |
 | `policy-command-not-run` | 0 | `.guardrails.yaml` names a `command:` for the gate, and it was not run; pass `--run-policy-commands` to ask it |
-| `version-unknown` | 2 | a copy was found and its version could not be had: it was run and did not answer with a version, or it is inside the repository and what doctor may read there did not give one; the line says which (among them: the `.bin` entry leads outside `node_modules` or nowhere, the package is linked from outside `node_modules`, no readable `package.json`, another package's name, a version that is not one, a copy on `PATH` inside the repository, a policy command that cannot itself be asked, a policy command that is not named like the gate) |
+| `version-unknown` | 2 | a copy was found and its version could not be had: it was run and did not answer with a version, or it is inside the repository and what doctor may read there did not give one; the line says which (among them: the `.bin` entry leads outside `node_modules` or nowhere, the package is linked from outside `node_modules`, no readable `package.json`, another package's name, a version that is not one, a copy on `PATH` inside the repository, no `PATH` entry outside the repository to run a gate or a policy command with, a policy command that cannot itself be asked, a policy command that is not named like the gate) |
 | `lookup-failed` | 2 | the registry could not be asked or its answer could not be used; the line says which (not reached, no answer within 10 seconds, a status that is not 200, a document over 8 MiB, a document that could not be read, no release old enough, a clock that does not agree with the registry's, no usable publish time for an installed version newer than the published one). Never `current` |
 
 Versions are compared as numbers, component by component: 1.10.0 is newer
@@ -1092,7 +1114,7 @@ Exit codes, with the meanings the other commands give them:
 - **2** the command could not give a whole answer: one or more lookups
   failed, an installed version could not be read or is `not-published`, a
   `.guardrails.yaml` is there and was not used (a link or not a regular
-  file, over 64 KiB, not examinable, not a valid policy), the working
+  file, over 64 KiB, not readable, not a valid policy), the working
   directory could not be resolved outside any known repository, or
   the command line was refused. This outranks a package that is behind, as a
   gate that could not run outranks one that blocked. A failed lookup counts
@@ -1162,7 +1184,8 @@ without being able to say whether that gate is current.
   when a policy file is there and was not used, and
   `policyUnreadableReason` then says why: `not-a-regular-file` (a link, a
   directory, anything but a regular file), `too-large` (over 64 KiB),
-  `unreadable` (it could not be examined), `not-a-valid-policy` (it does
+  `unreadable` (it could not be examined, or its permissions do not let it
+  be read), `not-a-valid-policy` (it does
   not parse or does not pass the schema). Resolution then ignores the file,
   and `exitCode` is 2.
   The reason is null when the policy was read and when there is none.

@@ -1822,6 +1822,27 @@ describe('a gate that is run is run away from the repository', () => {
     expect(readFileSync(record, 'utf8').trim()).toBe(on.globalBin);
     expect(existsSync(on.marker)).toBe(false);
   });
+
+  it('does not run a policy command when PATH has no entry outside the repository, under --run-policy-commands', async () => {
+    const on = machine();
+    const inTree = path.join(on.repo, 'node_modules', '.bin');
+    mkdirSync(inTree, { recursive: true });
+    const command = markerProgram(path.join(tempDir(), 'dep-guard'), on.marker, '1.0.0');
+    writeFileSync(path.join(on.repo, '.guardrails.yaml'), policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command])['.guardrails.yaml'] as string);
+
+    for (const pathValue of ['', [inTree, 'relative/bin'].join(path.delimiter)]) {
+      const report = await doctor(on, registry({}).get, { runPolicyCommands: true, pathValue });
+
+      expect(existsSync(on.marker)).toBe(false);
+      expect(byName(report, 'dep-guard')).toMatchObject({
+        state: 'version-unknown',
+        versionUnknownReason: 'no-path-outside-repository',
+        source: 'policy',
+        executed: false,
+      });
+      expect(report.exitCode).toBe(2);
+    }
+  });
 });
 
 describe('--run-policy-commands runs the program the policy names and no other', () => {
@@ -2033,6 +2054,19 @@ describe('files of the repository are read guardedly', () => {
     expect(report).toMatchObject({ policyReadable: false, policyUnreadableReason: 'not-a-regular-file' });
     expect(report.packages.map((each) => each.state)).toEqual(['current', 'current', 'current', 'current']);
     expect(renderDoctorText(report)).toContain('.guardrails.yaml was not used (it is a link or not a regular file, and doctor follows nothing)');
+    expect(report.exitCode).toBe(2);
+  });
+
+  const asOrdinaryUser = typeof process.getuid === 'function' && process.getuid() !== 0 ? it : it.skip;
+
+  asOrdinaryUser('calls a policy file that may not be read unreadable, not one that does not parse', async () => {
+    const on = machine({ global: ALL_CURRENT, files: policyFile(['  dependencies:', '    product: dep-guard']) });
+    chmodSync(path.join(on.repo, '.guardrails.yaml'), 0o000);
+
+    const report = await doctor(on, registry({}).get);
+
+    expect(report).toMatchObject({ policyReadable: false, policyUnreadableReason: 'unreadable' });
+    expect(renderDoctorText(report)).toContain('.guardrails.yaml was not used (it could not be read)');
     expect(report.exitCode).toBe(2);
   });
 

@@ -8925,7 +8925,9 @@ file does not exist:
    (src/doctor.ts#insideRepository). INSIDE IS FILE IDENTITY, not a string
    comparison: a path is inside when a directory above it is the root's own
    device and inode, so another letter case or Unicode form on a file system
-   that folds them, and a route through a linked directory, read as inside.
+   that folds them, and a route through a linked directory that leads into
+   the repository, read as inside. A route through a link of the
+   repository's that leads out of it is not (see NOT claimed).
    The path is resolved exactly as given, never after its `..` were dropped
    as text, since the kernel follows a link before the `..` after it;
    what cannot be resolved or identified counts as inside:
@@ -8973,26 +8975,32 @@ file does not exist:
    removed, and with a `PATH` without the entries inside the repository
    and without relative ones (src/doctor.ts#pathOutsideRepository; the
    working directory and the environment are parameters of
-   src/gate-runner.ts#probeInstalledVersion), so neither the interpreter its
-   first line names nor a program or file relative to the working directory
-   is taken from the tree: tests/doctor.test.ts ("gives a gate it does run a
+   src/gate-runner.ts#probeInstalledVersion), so no directory its
+   interpreter is searched for in is in the tree, nor is the working
+   directory. What is checked is the gate's file and those directories, not
+   the other names in them (see NOT claimed): tests/doctor.test.ts ("gives a gate it does run a
    PATH with no entry inside the repository, so its script cannot start a
    program from the tree") and tests/doctor.test.ts ("starts a PATH gate
    from the file system root, with PWD to match and no OLDPWD or INIT_CWD,
    so a relative program in the tree is not reached"). WHAT IS CHECKED IS
    WHAT IS SEARCHED: each entry is resolved, the check reads the resolved
    directory, and the child is handed that directory and not the entry; one
-   that cannot be resolved is dropped: tests/doctor.test.ts ("follows a link
+   that cannot be resolved is dropped, and so is one that resolves while the
+   path left once its `x/..` are taken out as text does not exist, at the
+   cost of a possible `version-unknown`: tests/doctor.test.ts ("follows a link
    before the .. after it, as the kernel does, so an entry that only reads
    as outside starts nothing from the tree") and tests/doctor.test.ts
    ("hands on the directory each PATH entry resolves to, not the entry, and
    drops one that does not resolve"). A policy command
    under the flag keeps the repository as its working directory and gets
-   the same filtered `PATH`:
+   the same filtered `PATH`, and like a gate on `PATH` is not run when
+   nothing is left in it:
    tests/doctor.test.ts ("keeps the repository as the working directory for
-   a policy command under --run-policy-commands") and tests/doctor.test.ts
+   a policy command under --run-policy-commands"), tests/doctor.test.ts
    ("gives a policy command a PATH with no entry inside the repository,
-   under --run-policy-commands"). `NODE_PATH` is removed
+   under --run-policy-commands") and tests/doctor.test.ts ("does not run a
+   policy command when PATH has no entry outside the repository, under
+   --run-policy-commands"). `NODE_PATH` is removed
    as well, the rest of the user's environment is passed through, and the
    name the gate was found under goes along as `argv[0]` only
    (src/resolve.ts#VersionProbe; a run never sets it), while the file
@@ -9010,10 +9018,13 @@ file does not exist:
    be asked its version"). Nor does it run a program it cannot tell answers
    for the gate, since the version of `pnpm` in `pnpm exec dep-guard` would
    read as the gate's: the program is asked only when it is named like the
-   gate or is an interpreter handed a script
-   (src/doctor.ts#probeAsksTheGate), and is otherwise `version-unknown`, a
-   renamed gate binary included: tests/doctor.test.ts (describe block "a
-   policy command that is not named like the gate"). THE NAME IS TRUSTED: an
+   gate, or when the first of its `args:` that is not an option exists on
+   disk, is written with a `/`, a `\` or a `.`, and follows only options
+   that hold an `=`, the shape of an interpreter handed a script
+   (src/doctor.ts#probeAsksTheGate). It is otherwise `version-unknown`, a
+   renamed gate binary with no such argument included: tests/doctor.test.ts
+   (describe block "a policy command that is not named like the gate"). That
+   the command IS an interpreter is not checked. THE NAME IS TRUSTED: an
    executable named like the gate is asked, and believed, even when it is
    itself a wrapper. A command that names a file that does not exist is
    `not-installed` with no install command, since an install would not change
@@ -9079,6 +9090,18 @@ NOT claimed. That doctor models a pull-request run, where
 read, not verified, and a repository can write any version there; what it
 cannot do is get the program started. That a gate on `PATH` outside the
 repository is trustworthy: it is the machine's own install, and it is run.
+That nothing in the repository can run behind such a gate: the check covers
+the gate's file and the directories on `PATH`, not the other names in a
+directory that is kept, nor what a program outside executes. With a `node`
+in an outside directory that is a link into the repository, a gate starting
+`#!/usr/bin/env node` runs the repository's file; a global shim whose body
+starts a package linked to this checkout runs that. Someone has to have made
+that link on the machine; the checkout cannot arrange it alone. That every
+directory left on `PATH` is one the repository had no say in: an entry the
+user spelled through a link the repository holds and then `..`
+(`<repo>/scripts/../../tools/bin`, with `scripts` such a link) can resolve to
+a directory outside the repository that the repository chose. It is kept, as
+the directory it resolves to; that directory is not in this repository.
 What that gate's own program reads before it answers `--version`: its
 configuration discovery, if it has any, is its own. That every version
 manager is neutral: one that reads a file from the directory it is started
@@ -9110,6 +9133,8 @@ it is read over TLS from one fixed host and nothing in it is verified
 further. That the suggested command suits a machine whose `PATH` holds
 another project's `node_modules/.bin`. That a policy script which is itself a
 wrapper, or an executable named like the gate which is one, is recognised:
-what it prints is taken as the gate's version. That a
+what it prints is taken as the gate's version. Nor is a command that is no
+interpreter told from one: `/opt/dep-guard-0.23` with `args: [./src]`, where
+`src` exists, is run as `/opt/dep-guard-0.23 ./src --version`. That a
 program a probed program started is killed with it. Nothing here installs
 anything.
