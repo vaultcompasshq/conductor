@@ -174,10 +174,12 @@ looked for.
 **It says a different thing for each of those two codes.** On exit 1 a gate
 blocked, and the line points at the report and says that disagreeing with a
 finding is done in `.guardrails.yaml` or in that gate's own configuration, so
-the decision is recorded where the next reader can see it. On exit 2 nothing
-was checked at all, and the line says that rather than calling it a blocked
-commit: a gate that could not run made no decision, and reporting one is the
-same error as collapsing the codes. That line says "if there is a report
+the decision is recorded where the next reader can see it. On exit 2 a gate
+could not run, and the line says the commit was not verified rather than
+calling it a blocked commit: a gate that could not run made no decision, and
+reporting one is the same error as collapsing the codes. It does not say
+nothing was checked, because another gate may have run, and what that gate
+reported stands. That line says "if there is a report
 above" rather than "the report above", because the same branch catches an
 umbrella that crashed or was never executable, and exit 127 with no output
 at all is one of the shapes that reaches it.

@@ -7,6 +7,7 @@ import { describe, expect, it } from '@jest/globals';
 import type { Finding } from '../src/envelope.js';
 import { composeExitCode, gateExitBlocks } from '../src/exit-codes.js';
 import type { GateOutcome } from '../src/gate-runner.js';
+import { normalizeOsvScanner } from '../src/normalize.js';
 import { renderSarif } from '../src/output-sarif.js';
 import { renderText, verdictToken } from '../src/output-text.js';
 import type { RunResult } from '../src/run.js';
@@ -192,5 +193,99 @@ describe('a run with no base comparison', () => {
     const run = osvRun(renderSarif(local, '0.0.0'));
     expect(run.results?.every((r) => !('baselineState' in r))).toBe(true);
     expect(Object.keys(run.properties?.details ?? {})).not.toContain('baseline-ref');
+  });
+});
+
+/**
+ * First-hour dry run, 2026-12-25: osv-scanner lists one advisory under ids
+ * that name each other as aliases (GHSA and GO, GHSA and RUSTSEC), and each
+ * id is a finding: 52 findings were 40 advisories on a Go project. The
+ * findings stay one per id, with the rule id and fingerprint each had; the
+ * run says how many distinct advisories they are.
+ */
+describe('one advisory under two ids that name each other as aliases', () => {
+  const vuln = (id: string, aliases: string[], severity: string): Record<string, unknown> => ({
+    id,
+    aliases,
+    summary: `${id} summary`,
+    database_specific: { severity },
+  });
+  const pkg = (vulnerabilities: Record<string, unknown>[], version = '0.137.0'): Record<string, unknown> => ({
+    package: { name: 'github.com/getkin/kin-openapi', version, ecosystem: 'Go' },
+    vulnerabilities,
+    groups: [],
+  });
+  const source = (file: string, packages: Record<string, unknown>[]): Record<string, unknown> => ({
+    source: { path: `/repo/${file}`, type: 'lockfile' },
+    packages,
+  });
+  // The pair names each other, with a CVE they share; the third advisory is alone.
+  const PAIR = [
+    vuln('GHSA-r277-6w6q-xmqw', ['CVE-2026-0001', 'GO-2026-6095'], 'CRITICAL'),
+    vuln('GO-2026-6095', ['CVE-2026-0001', 'GHSA-r277-6w6q-xmqw'], 'LOW'),
+  ];
+  const ALONE = vuln('GHSA-259r-337f-4rfw', [], 'HIGH');
+  const raw = {
+    results: [source('go.mod', [pkg([...PAIR, ALONE])]), source('tools/go.mod', [pkg(PAIR)])],
+  };
+  const normalized = normalizeOsvScanner(raw, '2.4.0', true, ['/repo'], ['go.mod', 'tools/go.mod']);
+
+  it('keeps one finding per id, each with the rule id, fingerprint, severity and blocking mark it had', () => {
+    expect(normalized.findings.map((f) => [f.ruleId, f.fingerprint?.value, f.severity, f.blocking])).toEqual([
+      ['osv-scanner/GHSA-r277-6w6q-xmqw', 'GHSA-r277-6w6q-xmqw|github.com/getkin/kin-openapi|0.137.0|go.mod', 'critical', true],
+      ['osv-scanner/GO-2026-6095', 'GO-2026-6095|github.com/getkin/kin-openapi|0.137.0|go.mod', 'low', true],
+      ['osv-scanner/GHSA-259r-337f-4rfw', 'GHSA-259r-337f-4rfw|github.com/getkin/kin-openapi|0.137.0|go.mod', 'high', true],
+      ['osv-scanner/GHSA-r277-6w6q-xmqw', 'GHSA-r277-6w6q-xmqw|github.com/getkin/kin-openapi|0.137.0|tools/go.mod', 'critical', true],
+      ['osv-scanner/GO-2026-6095', 'GO-2026-6095|github.com/getkin/kin-openapi|0.137.0|tools/go.mod', 'low', true],
+    ]);
+  });
+
+  it('says how many distinct advisories the findings are, counted per package, version and lockfile', () => {
+    // Five findings: the pair is one advisory in each lockfile, and one stands alone.
+    expect(normalized.run.details['distinct-advisories']).toBe(3);
+  });
+
+  it('merges ids that only share an alias, and never across versions or packages', () => {
+    const shared = normalizeOsvScanner(
+      {
+        results: [
+          source('go.mod', [
+            pkg([vuln('GHSA-aaaa', ['CVE-2026-0002'], 'HIGH'), vuln('GO-2026-0002', ['CVE-2026-0002'], 'HIGH')]),
+            pkg([vuln('GHSA-aaaa', ['CVE-2026-0002'], 'HIGH')], '0.138.0'),
+          ]),
+        ],
+      },
+      '2.4.0',
+      true,
+      ['/repo'],
+      ['go.mod']
+    );
+    expect(shared.findings).toHaveLength(3);
+    expect(shared.run.details['distinct-advisories']).toBe(2);
+  });
+
+  it('prints no such fact when no two findings are one advisory', () => {
+    const plain = normalizeOsvScanner({ results: [source('go.mod', [pkg([PAIR[0] as Record<string, unknown>, ALONE])])] }, '2.4.0', true, ['/repo'], ['go.mod']);
+    expect(plain.findings).toHaveLength(2);
+    expect(Object.keys(plain.run.details)).not.toContain('distinct-advisories');
+  });
+
+  it('prints the fact in the gate section, carries it in SARIF, and the summary still builds', async () => {
+    const outcome = {
+      ...gate(normalized.findings),
+      run: { ...normalized.run, details: { ...normalized.run.details } },
+    } as GateOutcome;
+    const run = result([outcome], false);
+    const text = renderText(run, { version: '9.9.9' });
+    expect(text).toMatch(/^ {2}lockfiles 2 \(go\.mod, tools\/go\.mod\) {3}distinct-advisories 3 {3}sources-with-findings 2$/m);
+    expect(text).toContain('gate vulnerabilities (osv-scanner 2.4.0): ran, exit 1, 5 blocking');
+    expect(osvRun(renderSarif(run, '0.0.0')).properties?.details?.['distinct-advisories']).toBe(3);
+    expect(osvRun(renderSarif(run, '0.0.0')).results).toHaveLength(5);
+    const summaryPath: string = new URL('../scripts/lib/summary.mjs', import.meta.url).href;
+    const { buildSummary } = (await import(summaryPath)) as {
+      buildSummary: (text: string, context?: object) => { built: boolean; reason?: string };
+    };
+    const summary = buildSummary(text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
   });
 });

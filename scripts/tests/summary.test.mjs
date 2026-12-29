@@ -795,6 +795,91 @@ describe('the counts, each one checked', () => {
     expect(summary.lines).toContain('The report names the first 4 blocking findings; 1 more is in the full report.');
   });
 
+  // K counts findings, and a named line can stand for more than one (an
+  // osv-scanner advisory in two lockfiles), so K can be above the lines read.
+  it('says the first K with the K of the count line, not the number of lines it read, so K and the rest add up', () => {
+    const findings = ['2 lockfiles', '(a.lock)', '(b.lock)', '(c.lock)'].map(
+      (where, n) => `finding: BLOCKING osv-scanner osv-scanner/GHSA-${n + 1} p${n}@1.0.0 ${where} fix 1.0.1: m`
+    );
+    const text = report({
+      token: 'blocked (7)',
+      head: [VUL('ran, exit 1, 7 blocking'), 'findings: 7 (7 blocking), the first 5:', ...findings, 'and 2 more blocking', nextStep('vulnerabilities', 'osv-scanner')],
+      gates: 1,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines).toContain('The report names the first 5 blocking findings; 2 more are in the full report.');
+  });
+
+  // The table cell names three lines, and what is left is the blocking count
+  // less the findings those three stand for, not less the three lines.
+  const osvSummary = (subjects, blocking, countLine, more) => {
+    const findings = subjects.map((subject, n) => `finding: BLOCKING osv-scanner osv-scanner/GHSA-${n + 1} ${subject}: m`);
+    const closing = more === null ? [] : [`and ${more} more blocking`];
+    const text = report({
+      token: `blocked (${blocking})`,
+      head: [VUL(`ran, exit 1, ${blocking} blocking`), countLine, ...findings, ...closing, nextStep('vulnerabilities', 'osv-scanner')],
+      gates: 1,
+    });
+    return buildSummary(text, CONTEXT);
+  };
+  const osvCell = (...given) => {
+    const summary = osvSummary(...given);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    return tableRows(summary.lines)[0].split(' | ')[2].replace(/ \|$/, '');
+  };
+  const two = (n) => `p${n}@1.0.0 2 lockfiles fix 1.0.1`;
+  const one = (n) => `p${n}@1.0.0 (pnpm-lock.yaml) fix 1.0.1`;
+  const named = (subjects) => subjects.map((subject, n) => `\`GHSA-${n + 1}\` in \`${subject}\``).join('; ');
+  const ten = (subject) => Array.from({ length: 10 }, (_, n) => subject(n + 1));
+
+  it.each([
+    ['14 advisories, each in 2 lockfiles', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', 8, 22],
+    ['one lockfile each', ten(one), 14, 'findings: 14 (14 blocking), the first 10:', 4, 11],
+    ['one and two lockfiles mixed', [two(1), one(2), two(3), two(4)], 9, 'findings: 9 (9 blocking), the first 7:', 2, 4],
+    ['an older conductor, whose K and M counted the lines', ten(two), 28, 'findings: 28 (28 blocking), the first 10:', 4, 22],
+    ['an older conductor, more lockfiles only past the lines it named', ten(one), 536, 'findings: 536 (536 blocking), the first 10:', 520, 533],
+    ['no list cut, so no K and no M', [two(1), one(2), two(3), two(4)], 7, 'findings: 7 (7 blocking):', null, 2],
+  ])('the findings named in a cell plus those left are the blocking count: %s', (_name, subjects, blocking, countLine, more, left) => {
+    expect(osvCell(subjects, blocking, countLine, more)).toBe(`${blocking} blocking: ${named(subjects.slice(0, 3))}; and ${left} more`);
+  });
+
+  it('takes the K of 999 a line in more lockfiles than that is given', () => {
+    const wide = 'p1@1.0.0 1200 lockfiles fix 1.0.1';
+    expect(osvCell([wide], 1201, 'findings: 1201 (1201 blocking), the first 999:', 202)).toBe(`1201 blocking: ${named([wide])}; and 1 more`);
+  });
+
+  const UNADDED = 'the named findings do not add up to the count line';
+  it.each([
+    ['K plus M under the blocking count, K not the number of lines', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', 1, UNADDED],
+    ['K plus M over the blocking count', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', 9, UNADDED],
+    ['K plus M is the blocking count, K not what the lines stand for', ten(two), 28, 'findings: 28 (28 blocking), the first 19:', 9, UNADDED],
+    ['K is the number of lines, more lines left than findings for them', ten(two), 28, 'findings: 28 (28 blocking), the first 10:', 9, UNADDED],
+    ['a K and no M', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', null, UNADDED],
+    ['an M and no K', ten(two), 28, 'findings: 28 (28 blocking):', 8, UNADDED],
+    ['no list cut, and the lines stand for fewer', [two(1), one(2)], 4, 'findings: 4 (4 blocking):', null, UNADDED],
+    ['a K of 999 for lines that stand for fewer', ten(two), 1200, 'findings: 1200 (1200 blocking), the first 999:', 201, UNADDED],
+    ['a line in more lockfiles than the gate line has findings', [two(1)], 1, 'findings: 1 (1 blocking):', null, 'more findings named than the gate line counts'],
+  ])('no summary when the named findings do not add up: %s', (_name, subjects, blocking, countLine, more, reason) => {
+    const summary = osvSummary(subjects, blocking, countLine, more);
+    expect([summary.built, summary.reason]).toEqual([false, reason]);
+    expect(summary.lines).toEqual([unbuiltLine(reason)]);
+  });
+
+  // The limit of the check: with one finding a line, a K that counts findings
+  // and one that counts lines are the same number, and an older conductor's M
+  // may be any number that leaves a finding for each line left.
+  it('cannot tell a too small M from an older conductor\'s when every named line is one finding', () => {
+    expect(osvCell(ten(one), 14, 'findings: 14 (14 blocking), the first 10:', 1)).toBe(`14 blocking: ${named(ten(one).slice(0, 3))}; and 11 more`);
+  });
+
+  // A subject cut before its lockfile count does not say how many findings the
+  // line stands for, so the cell gives no number for what is left.
+  it('a named line that does not say how many findings it stands for: no number for what is left', () => {
+    const cut = `${'p'.repeat(150)}@1.0.0...`;
+    expect(osvCell([cut], 5, 'findings: 5 (5 blocking), the first 1:', 4)).toBe(`5 blocking: ${named([cut])}; see the full report`);
+  });
+
   it('a proposal whose gate lines do not reach its count: no summary', () => {
     const text = report({
       token: 'proposal (2)',

@@ -393,12 +393,19 @@ already there:
 - **A `core.hooksPath` outside the repository** (a global hooks
   directory): refused as `hooks-path-outside-repository`.
 
-To chain conductor into a hook you keep, add one line to it yourself, where
-a failing command stops the commit:
+To chain conductor into a `sh` hook you keep, put `|| exit $?` after each
+command in it that must stop the commit, take off a final `exec` or `exit`,
+and add this as the last line, below any line that sources `husky.sh` or
+sets `PATH`:
 
 ```sh
 conductor run --staged --stage commit || exit $?
 ```
+
+Last, so it sees what the commands above it stage. In a one-line entry
+(simple-git-hooks, yorkie), join `conductor run --staged --stage commit` on
+the end with `&&` instead. [Commands](commands.md) has an example of each,
+under "Adding conductor to a hook you already have".
 
 conductor exits 0 when nothing blocked, 1 when an enforced gate blocked,
 and 2 when an enforced gate could not run or conductor itself could not

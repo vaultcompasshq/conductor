@@ -77,6 +77,18 @@ no runtime. It is compared the same way as 1.2.1's, its four recorded
 lines emptied. It is the last body before the hook re-checked group write
 at commit (issue 269).
 
+`conductor-1.4.0-pre-commit.sh` is the hook body 1.2.3 through 1.4.0
+shipped with nothing recorded, `renderHook(null)` as the v1.4.0 tag's
+source has it, byte for byte (`src/init.ts` does not differ between the
+v1.2.3 and v1.4.0 tags, and the hook body did not change between v1.4.0 and
+the commit this file was taken from): written out by `conductor init
+--hook` built from that commit, with the two lines it recorded emptied, and
+checked against the digest of `renderHook(null)` from the same build. A hook
+of those versions records into five lines, the four above and
+`conductor_private_gid=`, and is compared with all five emptied. It is the
+last body whose exit 2 line said nothing was checked, also when another
+gate had run.
+
 ## lefthook 2.1.12 and 1.7.18
 
     pnpm add -D lefthook@<version>

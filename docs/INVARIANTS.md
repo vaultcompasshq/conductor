@@ -2086,7 +2086,8 @@ N3)") and tests/output-sarif.test.ts ("escapes head-chosen non-ASCII text in
 a preview note (audit 2026-10-27, N3)"). The PR comment is
 cut to `COMMENT_LIMIT` (60000, scripts/lib/pr-comment.mjs) before fencing,
 cutting the preview block first, at the last preview header, and the primary
-report only if it alone is over the limit. Only the fixed-shape
+report only if it alone is over the limit; the `what to do:` lines that end
+the report of an exit 2 run are kept either way. Only the fixed-shape
 `preview: N gate(s), M finding(s), K could-not-run` line reaches the step
 summary. Pinned by tests/output-text.test.ts ("a preview log line carrying
 ::error:: is neutralised"), tests/output-text.test.ts ("cleans every preview
@@ -3624,7 +3625,7 @@ worktree; one with a `core.hooksPath` inside it is written to as usual. The hook
 installed", is the one this run would write. An installed hook that is
 this version's text for the values on its own recorded lines
 (src/init.ts#isCurrentConductorHook), or byte for byte a released body
-(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's, 1.2.0's, 1.2.1's and 1.2.2's) once the values on
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's, 1.2.0's, 1.2.1's, 1.2.2's and the one 1.2.3 through 1.4.0 shipped) once the values on
 its recorded lines are emptied (src/init.ts#previousConductorHookSha256),
 is updated even with no manifest, so a moved node after a `git clean` is not an edit. Pinned by
 tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
@@ -3634,8 +3635,39 @@ tests/init.test.ts (describe block "re-init over the hook body 1.1.0 actually sh
 tests/init.test.ts (describe block "re-init over the hook body 1.2.0 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.2.1 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.2.2 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.4.0 actually shipped"),
 tests/init.test.ts (describe block "init --hook from a linked worktree")
 and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
+
+THE EXIT 2 LINE NEVER SAYS NOTHING WAS CHECKED. Unreleased (first-hour dry
+run, 2026-12-25). On exit 2, and on any other non-zero status that is not 1,
+126 or 127, the hook's last line used to read "a gate could not run, so
+NOTHING was checked and this commit was not verified by any gate", also
+directly under another gate's `ok, exit 0` line, on a run where that gate
+had run. It now reads: a gate could not run, so this commit was NOT
+verified; what any other gate reported above stands, but is not a clean
+result; if there is a report above, it says why; fix that before committing.
+It does not promise the name of a gate, because a refusal or a policy error
+is exit 2 with no broken gate. As strong as before about the
+commit, and no claim about gates that ran. The 126 and 127 line keeps
+"NOTHING was checked": there conductor did not start, so it is true. The
+exit status is passed through as before. Changing the line changed the hook
+body, so the body 1.2.3 through 1.4.0 shipped is a released body in
+`PREVIOUS_HOOK_SHA256` (above), kept byte for byte as
+tests/fixtures/hooks/conductor-1.4.0-pre-commit.sh: with no manifest an
+unedited one is updated in place, an edited one is still refused, and one
+the manifest records is updated or reverted as before, since the manifest
+holds the digest of the file as it was written. The marker line is
+unchanged, so the inactive-hook check and `init --revert` recognise old and
+new hooks alike. Pinned by tests/init.test.ts
+("says the commit was not verified on exit 2, rather than calling it a blocked commit",
+"never says nothing was checked on exit 2 under a gate that ran, and never calls what ran clean",
+"is the previous body, not the current one, and carries the marker and the old exit 2 line",
+"updates a 1.4.0 hook with %s and no manifest in place, rather than refusing it as edited",
+"updates a 1.4.0 hook the manifest records, and a revert then removes the new one",
+"reverts a 1.4.0 hook the manifest records without re-running init first" and
+"still refuses a 1.4.0 hook somebody edited with %s, with no manifest").
+Not pinned: no test runs the 1.4.0 body itself as a hook.
 
 A `core.hooksPath` naming a directory that does not exist is said out loud
 by init: in the hooks-path-outside-repository guidance, and in the write
@@ -6609,6 +6641,31 @@ nothing-to-scan paths are unchanged: both return before
 all, and a reader tells "scanned one lockfile, clean" from "scanned
 nothing" by whether the fact is there.
 
+ONE ADVISORY UNDER TWO IDS STAYS TWO FINDINGS, AND THE RUN SAYS HOW MANY
+ADVISORIES THEY ARE. Unreleased (first-hour dry run, 2026-12-25).
+osv-scanner lists one advisory under each database's id (GHSA and GO, GHSA
+and RUSTSEC), ids that name each other as aliases, and each id is a finding:
+52 findings were 40 advisories on one Go project. The findings are NOT
+folded. A finding's rule id and fingerprint are per id
+(src/normalize.ts#normalizeOsvScanner), and code scanning alerts and the
+comparison with the base match on them, so one finding for two ids would
+close the alert of an advisory that is still present and could hide a
+finding the comparison would have called new. Instead the gate's facts line
+carries `distinct-advisories N`, between `lockfiles` and
+`sources-with-findings`, only on a run where N is below the number of
+findings: ids that name each other as aliases, or share one, counted once
+per package, version and lockfile. A count only: no finding, severity,
+blocking mark, fingerprint, exit code or other count changes. The summary
+reader knows the fact (scripts/lib/summary.mjs#FACT_ORDER). Pinned by
+tests/osv-output.test.ts ("keeps one finding per id, each with the rule id, fingerprint, severity and blocking mark it had",
+"says how many distinct advisories the findings are, counted per package, version and lockfile",
+"merges ids that only share an alias, and never across versions or packages",
+"prints no such fact when no two findings are one advisory" and
+"prints the fact in the gate section, carries it in SARIF, and the summary still builds").
+Not pinned: no test runs the real osv-scanner for this, and the count is
+taken before the comparison with the base, so it covers findings already on
+the base too.
+
 DEP-GUARD'S OWN CLAIM ABOUT WHETHER IT RAN ONLINE WINS OVER THE UMBRELLA'S
 FLAG, BECAUSE THE FLAG IS NOT THE ONLY WAY ONLINE CHECKS TURN ON (issue #72,
 fix round). dep-guard also turns them on from `"online": true` in its own
@@ -7669,10 +7726,13 @@ closes the case the audit ran:
   src/output-text.ts#controlChangesPointer). It is a closed shape, fixed
   words and line numbers. The numbers are computed in `renderText` from the
   finished list of lines, the same list `finishReport` joins, so entry N is
-  line N whatever the text is. The preview block is printed directly under
-  the verdict sentence (a blank line, the header, its count line), which is
+  line N whatever the text is. The preview block comes directly after
+  the verdict sentence (a blank line, the header, its count line) and
+  nothing is ever printed between the two, which is
   why the line names the verdict and not the preview: every line above the
-  preview is then the same with a preview and without one.
+  preview is then the same with a preview and without one. The one thing
+  printed after the preview is the `what to do:` lines of an exit 2 run
+  (below).
 - the gates step reads those lines and no others. It accepts the pointer
   line only as the line after the per-gate lines and the findings block
   (followed by nothing but the next-step lines and the nothing-scanned
@@ -7837,12 +7897,53 @@ the gates that ran (`findings: T (B blocking)`), the lines under it are the
 first ten entries that carry the gate's own blocking mark, whatever
 --advisory or `enforce: false` then does with the exit code, and `and M more
 blocking` counts the rest of those. When none blocks the count line stands
-alone, without its colon, and ends the block. T and B count findings; the
-lines shown and M count entries, the same unit as each other (one osv
-advisory on one package is one entry however many lockfiles carry it):
-tests/summary-line.test.ts ("counts the lines shown and the lines left in
-the same unit when an advisory spans lockfiles", "is the count line alone,
-with no colon and no list, when nothing blocks"). The two
+alone, without its colon, and ends the block. T, B, THE K OF `the first K`
+AND M ALL COUNT FINDINGS, SO K AND M ADD UP TO B (Unreleased; first-hour dry
+run, 2026-12-25). A line is an entry, and one osv advisory on one package is
+one entry however many lockfiles carry it, saying `N lockfiles`: K is the
+blocking findings the lines shown stand for, not how many lines there are,
+and M is B less K. Before this K and M counted lines while B counted
+findings, and a report read `536 blocking, the first 10` and `520 more`
+with six findings unaccounted for. Both lines keep the shapes the Action and
+the comment poster read; K has at most three digits there, so lines that
+would stand for more than 999 findings name fewer entries, never fewer than
+one. When that one entry alone stands for more (an advisory in 1,000 or more
+lockfiles) K is 999 and M is B less 999, so the shape holds and K and M
+still add up to B; the line itself says how many lockfiles, so there K is
+less than the line stands for. With no entry left out there is no K at all.
+The summary (scripts/lib/summary.mjs) says "the first K" with the report's
+own K.
+Pinned by tests/summary-line.test.ts ("counts the findings the lines shown stand for, so the first K and M more add up to the blocking count",
+"adds up on the shape the dry run met: 536 blocking in 530 lines, one of the ten shown in two lockfiles",
+"never prints a first K of more than three digits, the shape the Action reads: it names fewer lines",
+"prints a first K of 999 and the rest as N when one advisory alone is in 1,000 or more lockfiles" and
+"is the count line alone, with no colon and no list, when nothing blocks").
+The summary's sentence is pinned by scripts/tests/summary.test.mjs
+("says the first K with the K of the count line, not the number of lines it read, so K and the rest add up").
+The summary's table cell for a blocked gate counts the same way: the findings
+its named lines stand for, plus "and M more", are the gate line's blocking
+count, and when a named line does not show how many it stands for the cell
+says "see the full report" instead of a number. Pinned by
+scripts/tests/summary.test.mjs
+("the findings named in a cell plus those left are the blocking count: %s" and
+"a named line that does not say how many findings it stands for: no number for what is left").
+The summary checks the sum and shows nothing when it is wrong
+(scripts/lib/summary.mjs#namedAddUp): either K is what the named lines stand
+for (or 999, for a line that stands for more) and K and M add up to B, or, in
+the form conductors through 1.4.0 print, K is the number of lines and what
+the lines stand for plus M is B at most; with no K there is no M and the
+lines stand for all of B. Nor may the lines named for one gate stand for more
+than its gate line counts. What it cannot tell: when every named line stands
+for one finding the two forms print the same K, so an M that is too small
+passes as the older form. The older form is also accepted with any M from 1
+up to what B leaves after the lines, whatever the lines stand for, because a
+correct report in that form can have a small M; and when a named line does
+not show how many findings it stands for, any K and M that add up to B pass.
+In each case B, the verdict and the gate line counts are still the report's
+own. Pinned by scripts/tests/summary.test.mjs
+("no summary when the named findings do not add up: %s",
+"takes the K of 999 a line in more lockfiles than that is given" and
+"cannot tell a too small M from an older conductor's when every named line is one finding"). The two
 consumers do not take that on trust: each copies a finding line only into a
 code fence, only inside the block the count line opens, at most 25 of them,
 and replaces a line that holds a backtick or anything outside printable
@@ -7983,6 +8084,70 @@ released copies keep printing; a comment above it says so.
   named findings, and only one: the test named "reads the pointer line only
   as the last line of the head block, and only one" above predates these
   lines and still holds for what it checks.
+
+WHAT A RUN THAT COULD NOT RUN SAYS TO DO. Unreleased (first-hour dry run,
+2026-12-25). The rule above stands: a run that could not run has no
+next-step line, and its head block is what it was, which the gates step and
+scripts/lib/summary.mjs both hold it to. But such a run used to give no next
+step at all, though the findings of the gates that did run still stand. On a
+run whose composed exit code is 2, and that was not refused, the text report
+now ends with these lines
+(src/output-text.ts#couldNotRunStepLines, from src/output-text.ts#renderText):
+one line per enforced gate that could not run,
+`what to do: first, <role> (<product>) could not run, and its section above the verdict says why. Fix that and run the same command again: until it runs, nothing here is a clean result.`
+(when more than one could not run, each after the first starts `what to do: next, `
+and only the last says to run the command again),
+then one per enforced gate that blocked beside it,
+`what to do: then, <role> (<product>) reported N blocking finding(s), and that stands whatever the gate that could not run says once it runs. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`
+(for a gate that blocked by its exit status alone, `exited non-zero with no
+finding marked blocking` in place of the count).
+
+- THE GATE THAT COULD NOT RUN COMES FIRST, AND NO LINE CALLS THE REST CLEAN.
+  The second kind of line says findings were reported and stand; none says
+  the run is otherwise anything.
+- LAST IN THE REPORT, THE ONE PLACE NO READER TAKES A LINE BY POSITION. The
+  head block of such a run has no next-step line. Every line between the
+  count line and the verdict sentence is a closed grammar to the summary
+  reader, released ones included. And the gates step, this one and the
+  released ones, reads the preview header at exactly two lines under the
+  verdict sentence the pointer names. So the order is: the verdict sentence,
+  then the preview when there is one (a blank line, its header, its count
+  line, its sections), then a blank line and these lines; with no preview
+  they are directly under the verdict sentence. The preview runs whatever
+  the exit code is, so both can be in one report. The line says "its section
+  above the verdict" because the preview can hold a section for the same gate.
+- A COMMENT OVER ITS LIMIT KEEPS THEM. The comment poster cuts from the
+  preview header on, or cuts the report itself, so it sets the lines that end
+  the report aside first and puts them back under what is left, inside the
+  same limit (scripts/lib/pr-comment.mjs#truncateReport). A released poster,
+  1.4.0 and earlier, does not: over its limit it drops them with the preview
+  or with the end of the report.
+- WORDS ONLY, AND A CLOSED SHAPE: a role, a product, a count, two flags
+  `run` has and the one address. The exit code, the token, the findings and
+  the verdict sentence are what they were.
+
+Pinned by tests/next-step.test.ts
+("names the gate that could not run first, then the gate that blocked, under the verdict sentence",
+"never words the rest of the run as clean, passed or otherwise fine",
+"says first once when more than one gate could not run, and to run again only after the last",
+"names only the gate that could not run when nothing else blocked",
+"prints none on a clean run or on a blocked run, whose next-step lines are in the head block",
+"leaves the exit code, the token and the head block as they were, and the summary still builds",
+"copies the preview count line of a report conductor rendered on a run that could not run: %s", which
+runs the gates step of this Action, of 1.1.0 and of 1.2.3 on a real report, and
+"shows the what to do lines of such a run in the comment, inside the full report, also when the preview is cut"),
+scripts/tests/pr-comment.test.mjs ("keeps the what to do lines that close the report when it cuts the preview above them",
+"keeps them when the primary report itself is cut, inside the same limit, with a preview or without one" and
+"keeps no line of that shape from anywhere but the end of the report, and none that is not the shape whole")
+and tests/output-text.test.ts ("names only the enforced gate as the reason for exit 2").
+WHERE A READER SEES THEM: wherever the text report goes. That is standard
+output (a terminal, a hook, or the log of a job that runs the CLI with the
+text format), a file written with `--output` in that format or with
+`--text-report`, and, with the Action's `pr-comment: true`, the folded full
+report in the pull request comment. NOT the Action's step summary, which has
+no full report, NOT the Action's job log, whose lines are per gate, and NOT
+the SARIF log. Not changed: the existing-findings section still prints on
+exit 1 only (above).
 
 THE SCAN IS BOUNDED: no further than line 100 of the report, never past a
 line over 600 characters, at most 25 finding lines. tests/action.test.ts and

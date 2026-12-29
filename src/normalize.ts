@@ -1375,6 +1375,45 @@ function osvDependencyGroups(entry: Record<string, unknown>): string[] | undefin
     : undefined;
 }
 
+/**
+ * How many distinct advisories a list of osv-scanner findings is, once ids
+ * that name each other as aliases, or share one, are counted together.
+ *
+ * osv-scanner lists one advisory under each database's id (GHSA and GO,
+ * GHSA and RUSTSEC), and each id is a finding here: 52 findings were 40
+ * advisories on one Go project (first-hour dry run, 2026-12-25). Counted
+ * per package, version and lockfile, so the same advisory in two lockfiles
+ * is two, as it is two findings.
+ *
+ * A COUNT ONLY. The findings stay one per id: the rule id and the
+ * fingerprint are per id, and code scanning alerts, the comparison with the
+ * base and osv-scanner.toml all match on them, so folding two findings into
+ * one would close an alert for an advisory that is still there, and could
+ * hide a finding the base comparison would have called new.
+ */
+function osvDistinctAdvisories(findings: readonly Finding[]): number {
+  const groups = new Map<string, Array<Set<string>>>();
+  for (const finding of findings) {
+    const subject = finding.subject;
+    const where =
+      subject.kind === 'package' ? `${subject.name}\n${String(finding.details.version)}\n${subject.manifest}` : '';
+    const aliases = Array.isArray(finding.details.aliases) ? finding.details.aliases : [];
+    const ids = new Set<string>([
+      finding.ruleId,
+      ...aliases.filter((alias): alias is string => typeof alias === 'string').map((alias) => `osv-scanner/${alias}`),
+    ]);
+    const list = groups.get(where) ?? [];
+    const hit = list.filter((group) => [...ids].some((id) => group.has(id)));
+    for (const group of hit) {
+      for (const id of group) {
+        ids.add(id);
+      }
+    }
+    groups.set(where, [...list.filter((group) => !hit.includes(group)), ids]);
+  }
+  return [...groups.values()].reduce((sum, list) => sum + list.length, 0);
+}
+
 export function normalizeOsvScanner(
   raw: unknown,
   version: string | null,
@@ -1456,6 +1495,7 @@ export function normalizeOsvScanner(
   // null when osv-scanner printed no count: it prints none at zero, and a
   // lowered verbosity hides the line, and the two cannot be told apart here.
   const suppressions = { 'osv-scanner.toml': filtered?.count ?? null };
+  const distinct = osvDistinctAdvisories(findings);
   return {
     findings,
     run: {
@@ -1470,6 +1510,10 @@ export function normalizeOsvScanner(
       diagnostics: [],
       details: {
         lockfiles: describeLockfiles(lockfiles),
+        // Only when some findings are one advisory under two ids: how many
+        // distinct advisories the findings are (osvDistinctAdvisories). The
+        // findings and every count of them are left as they were.
+        ...(distinct < findings.length ? { 'distinct-advisories': distinct } : {}),
         // Distinct from the old "sources" name on purpose: this counts only
         // the sources osv-scanner reported findings for, never how many were
         // scanned. Counted as the distinct lockfiles the FINDINGS name rather
