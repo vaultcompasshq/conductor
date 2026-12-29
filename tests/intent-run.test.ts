@@ -2183,7 +2183,7 @@ describe('a committed unfrozen contract under require-frozen: false (issue 174)'
     /** Where the draft lives; the canonical path unless said. */
     draftPath?: string;
     /** A second path main carries the same draft at. */
-    secondDraftPath?: string;
+    otherDraftPath?: string;
     /** main also carries the widget spec and plan the branch name matches. */
     specOnBase?: boolean;
     /** What the branch does to the draft main carries. */
@@ -2197,8 +2197,8 @@ describe('a committed unfrozen contract under require-frozen: false (issue 174)'
     if (options.draftOnBase !== false) {
       write(root, draftPath, DRAFT);
     }
-    if (options.secondDraftPath !== undefined) {
-      write(root, options.secondDraftPath, DRAFT);
+    if (options.otherDraftPath !== undefined) {
+      write(root, options.otherDraftPath, DRAFT);
     }
     if (options.specOnBase === true) {
       write(root, SPEC, SPEC_BODY);
@@ -2601,7 +2601,7 @@ describe('a committed unfrozen contract under require-frozen: false (issue 174)'
   // empty or invalid base draft, which needs a real intent-guard.
   it('names and hands over the canonical draft when a draft sits at both contract paths', () => {
     const canonical = { kind: 'native', path: NATIVE_CONTRACT_PATH, unfrozen: true };
-    const { root, mainSha } = draftRepo({ basePolicy: OFF, secondDraftPath: LEGACY_NATIVE_CONTRACT_PATH });
+    const { root, mainSha } = draftRepo({ basePolicy: OFF, otherDraftPath: LEGACY_NATIVE_CONTRACT_PATH });
 
     // A run with no preparation reads the working tree, which holds both.
     const plain = runAll(parsePolicy(OFF, POLICY_FILE_NAME), {

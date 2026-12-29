@@ -222,7 +222,7 @@ export function existingFindingsLines(info: ExistingFindings): string[] {
   const lines = [
     `existing findings: ${counts}.`,
     `  This run has no base, so it judged ${judged}, including what was here before conductor.`,
-    '  A pull request is judged only on what it changes.',
+    '  On a pull request the history gate reads the commits it adds, present-on-base: report lets old advisories pass, and the secrets gate (vault-guard) reads the whole tree.',
   ];
 
   if (info.history > 0) {

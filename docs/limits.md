@@ -15,11 +15,12 @@ The family guards the edges of a repository, not the running program:
 
 - **dep-guard** checks what comes in through package manifests and
   lockfiles.
-- **vault-guard** checks what goes out in a commit: credentials in the
-  files being committed.
+- **vault-guard** checks what goes out: credentials in the files being
+  committed (the hook), or anywhere in the tree (every other run).
 - **intent-guard** checks which files a change touched against the task
   that was approved.
-- **gitleaks** checks the whole git history for secrets.
+- **gitleaks** checks git history for secrets: every commit reachable from
+  HEAD, or, on a pull request, the commits it adds.
 - **osv-scanner** checks the dependency tree for known vulnerabilities.
 
 None of them reads what your code does when it runs. A change that sends

@@ -1703,9 +1703,10 @@ export function runLevelLines(result: RunResult): string[] {
   // What this pull request introduced (issue 102, first cut), from the one
   // split conductor already computes: the vulnerabilities gate's comparison
   // with the base, which runs only when its head scan found something. The
-  // line says which gate, because no other gate compares with the base and a
-  // bare count would claim their findings were all split too. Absent when no
-  // comparison ran. No second base scan is made for it.
+  // line says which gate, because only the vulnerabilities gate reports a split
+  // between introduced and present on base, and a bare count would claim the
+  // other gates' findings were all split too. Absent when no comparison ran.
+  // No second base scan is made for it.
   const compared = result.gates.flatMap((gate) => (gate.baseComparison === undefined ? [] : [gate.baseComparison]));
   const sum = (pick: (comparison: (typeof compared)[number]) => number): number =>
     compared.reduce((total, comparison) => total + pick(comparison), 0);

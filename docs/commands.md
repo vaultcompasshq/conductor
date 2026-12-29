@@ -282,9 +282,10 @@ without it. `conductor init --json` carries it in `notes`.
   control input of the gates that support it. See
   [The pull-request trust boundary](pull-request-trust-boundary.md).
   `--base` and `--trust-base` are independent and a
-  pull-request run passes both: `--base` decides which paths are judged,
-  `--trust-base` decides what they are judged by. When `GITHUB_BASE_REF` is
-  set, an explicit `--trust-base` is accepted only when it resolves to the
+  pull-request run passes both: `--base` decides which paths the
+  intent gate judges, `--trust-base` decides whose rules are used and is what
+  the dependencies, history and vulnerabilities gates compare with. When
+  `GITHUB_BASE_REF` is set, an explicit `--trust-base` is accepted only when it resolves to the
   same commit as `refs/remotes/origin/$GITHUB_BASE_REF`, or is the Action's
   private `refs/conductor/trust-base` (issue #58); anyone invoking the
   CLI directly on a pull request, rather than through the Action, gets this

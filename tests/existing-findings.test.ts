@@ -398,6 +398,16 @@ describe('the existing-findings text', () => {
     expect(text).toContain('rotated');
   });
 
+  it('says on one line that the secrets gate reads the whole tree on a pull request', () => {
+    const lines = existingFindingsLines(info());
+    // vault-guard has no comparison with the base, so a secret that was there
+    // before the pull request blocks it. "only on what it changes" was false.
+    expect(lines).toContain(
+      '  On a pull request the history gate reads the commits it adds, present-on-base: report lets old advisories pass, and the secrets gate (vault-guard) reads the whole tree.'
+    );
+    expect(lines.join('\n')).not.toContain('only on what it changes');
+  });
+
   it('uses the not-committed-yet wording when the policy is not committed', () => {
     const repo = tempDir();
     git(repo, ['init', '--quiet', '-b', 'main']);

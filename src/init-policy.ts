@@ -154,7 +154,8 @@ export function renderPolicy(
     } else {
       lines.push('    enforce: true');
     }
-    // Only the vulnerabilities gate compares a pull request with its base.
+    // Only the vulnerabilities gate reports a split between introduced and
+    // present on base.
     // Written as report for a fresh repository, so an existing backlog does
     // not block every pull request from the first one; a parser default of
     // block keeps every policy written before the key existed as strict as
