@@ -1646,7 +1646,9 @@ const FIRST_K_MAX = 999;
  * all of B. "At least" replaces "is" when a line does not say how many
  * findings it stands for. What this cannot tell: a report of the first kind
  * whose lines stand for one finding each and whose M is too small reads as
- * one of the second.
+ * one of the second. The second kind passes with any M from 1 up to what B
+ * leaves after the lines, since a correct report of that kind can have a
+ * small M.
  */
 function namedAddUp(countLine, entries, omitted, more) {
   const blocking = Number(countLine[2]);

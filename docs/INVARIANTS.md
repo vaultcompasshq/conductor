@@ -7899,7 +7899,12 @@ the lines stand for plus M is B at most; with no K there is no M and the
 lines stand for all of B. Nor may the lines named for one gate stand for more
 than its gate line counts. What it cannot tell: when every named line stands
 for one finding the two forms print the same K, so an M that is too small
-passes as the older form. Pinned by scripts/tests/summary.test.mjs
+passes as the older form. The older form is also accepted with any M from 1
+up to what B leaves after the lines, whatever the lines stand for, because a
+correct report in that form can have a small M; and when a named line does
+not show how many findings it stands for, any K and M that add up to B pass.
+In each case B, the verdict and the gate line counts are still the report's
+own. Pinned by scripts/tests/summary.test.mjs
 ("no summary when the named findings do not add up: %s",
 "takes the K of 999 a line in more lockfiles than that is given" and
 "cannot tell a too small M from an older conductor's when every named line is one finding"). The two
