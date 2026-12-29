@@ -8772,19 +8772,29 @@ A RUN AND AN INIT NEVER LOAD THE LOOKUP. The network call is in one module
 src/registry-lookup.ts#lookupPublished). Only src/doctor.ts imports that
 module, and src/cli.ts loads src/doctor.ts with a dynamic import inside the
 doctor command's action (src/cli.ts#buildProgram), so no other command even
-loads the code. Held by reading the imports of every file under `src/`:
-tests/doctor-cli.test.ts ("only src/doctor.ts imports the registry lookup"),
-tests/doctor-cli.test.ts ("only src/cli.ts loads src/doctor.ts, once, with a
-dynamic import inside the doctor action"), tests/doctor-cli.test.ts ("no
-source file loads a module any other way: no require call and no
-createRequire") and tests/doctor-cli.test.ts ("no other source file names a
-network API"); and through the built CLI with the
+loads the code. Held by parsing every file under `src/` with the TypeScript
+parser and following its imports:
+tests/doctor-import-graph.test.ts ("loads neither doctor.ts nor
+registry-lookup.ts with the CLI or from the run and init modules"),
+tests/doctor-import-graph.test.ts ("has one import() in the whole source, of
+doctor.js, inside the doctor command"), tests/doctor-import-graph.test.ts
+("loads registry-lookup.ts from doctor.ts alone"),
+tests/doctor-import-graph.test.ts ("imports no network module anywhere, and
+names a network global in registry-lookup.ts only") and
+tests/doctor-cli.test.ts ("no source file loads a module any other way: no
+require call and no createRequire"); and through the built CLI with the
 global fetch replaced by a recorder: tests/doctor-cli.test.ts ("a run and an
-init make no request, through the built CLI"). The lookup takes the call as
+init make no request, through the built CLI") and, with both modules deleted
+from a copy of the build, tests/doctor-cli.test.ts ("leaves run and init as
+they are with the lookup modules removed, and neither ever calls fetch").
+The lookup takes the call as
 a parameter (src/registry-lookup.ts#HttpGet), so no test reaches a network.
 
-ONLY FOUR FIXED URLS ARE SENT. One GET per package name in
-src/registry-lookup.ts#FAMILY_PACKAGES, to the origin in
+ONLY FOUR FIXED URLS CAN BE SENT. At most one GET per package name in
+src/registry-lookup.ts#FAMILY_PACKAGES, and none for a gate the policy does
+not enable (tests/doctor.test.ts ("reports a gate the policy does not enable
+as disabled, asks the registry nothing about it, and does not count it")), to
+the origin in
 src/registry-lookup.ts#REGISTRY_ORIGIN (src/registry-lookup.ts#registryUrl):
 no version, no path, no repository data, no header, method or body, and no
 redirect is followed. No registry setting is read, so the names cannot be
@@ -8799,22 +8809,33 @@ nothing else").
 
 THE DOCUMENT IS UNTRUSTED, AND A FAILED LOOKUP IS NEVER CURRENT. The body is
 read up to src/registry-lookup.ts#MAX_DOCUMENT_BYTES and under one time
-limit (src/registry-lookup.ts#DEFAULT_LOOKUP_TIMEOUT_MS). Only two things
+limit (src/registry-lookup.ts#DEFAULT_LOOKUP_TIMEOUT_MS). Only three things
 are taken from it (src/registry-lookup.ts#selectPublished): version keys of
 the strict shape in src/registry-lookup.ts#parseReleaseVersion, re-rendered
-from their numbers, and publish times of one strict shape, re-rendered from
-the parsed instant. So no character of the document reaches a line, and
+from their numbers, publish times of one strict shape, re-rendered from
+the parsed instant, and whether a version is marked deprecated, never the
+words of the mark. So no character of the document reaches a line, and
 every line is also put through `oneLine` and `escapeNonAscii`
 (src/doctor.ts#renderDoctorText): tests/doctor.test.ts ("prints exactly what
 a plain document of the same releases prints"). Published is the newest such
-release at least the minimum age old, exactly that age included, and a
-younger or undated one is named and never chosen:
+release at least src/registry-lookup.ts#MINIMUM_RELEASE_AGE_DAYS old, exactly
+that age included. THE WINDOW IS DOCTOR'S OWN: a constant, with no flag, that
+no dep-guard configuration moves, and the last line of the text says so
+(tests/doctor.test.ts ("names a younger release and does not recommend it,
+and uses 7 days whatever minAgeDays a dep-guard config sets")). A
+younger or undated release is named and never chosen:
 tests/registry-lookup.test.ts ("chooses the newest release that is old
 enough, and names a younger one without choosing it"),
 tests/registry-lookup.test.ts ("counts a release published exactly the
 minimum age ago, and not one a millisecond younger") and
 tests/registry-lookup.test.ts ("never chooses a release with no entry in the
-time map, and says its age is unknown"). Versions are compared as numbers
+time map, and says its age is unknown"). An age is only as good as the clock
+it is measured with, so a `Date` header more than a day from this machine's
+clock fails the lookup before the body is read; an answer with no readable
+`Date` is not checked: tests/registry-lookup.test.ts ("is clock-mismatch when
+the Date header is more than a day from this clock, either way") and
+tests/registry-lookup.test.ts ("goes on when the Date header is within a day
+of this clock, missing, or no date"). Versions are compared as numbers
 (src/registry-lookup.ts#compareReleaseVersions, src/doctor.ts#compareWithPublished).
 Every way a lookup can fail is a named failure on that package alone
 (src/registry-lookup.ts#LookupFailure), the exit code is then 2
@@ -8822,6 +8843,15 @@ Every way a lookup can fail is a named failure on that package alone
 tests/doctor.test.ts ("says what each kind of failed lookup was, and still
 prints every other line") and tests/doctor.test.ts ("one failed lookup does
 not hide the three that worked, and is never current").
+
+A VERSION NEWER THAN THE PUBLISHED ONE IS NEVER SIMPLY FINE. It is asked, in
+this order (src/doctor.ts#newerThanPublished): a release inside the window,
+exit 0; a prerelease, exit 0; deprecated, exit 1; and otherwise the registry
+does not list it, `not-published`, exit 2, because nothing about it could be
+checked. One the registry lists with no readable publish time fails the
+lookup instead. An older version is `behind` and is asked none of this:
+tests/doctor.test.ts (describe block "an installed version newer than the
+published one").
 
 THE INSTALLED SIDE IS THE RUN'S OWN RESOLUTION. doctor calls
 src/resolve.ts#resolveGateBinary with the policy's own gate entry, so it
@@ -8956,7 +8986,26 @@ file does not exist:
    a sibling to ask, found in `node_modules/.bin` or on `PATH`; doctor
    does not run it and reports `version-unknown`: tests/doctor.test.ts
    ("does not run the sibling resolution offers for a command that cannot
-   be asked its version");
+   be asked its version"). Nor does it run a wrapper, whose own version
+   would read as the gate's (`pnpm exec dep-guard`): the program is asked
+   only when it is named as the gate or is an interpreter handed a script
+   (src/doctor.ts#probeAsksTheGate), and is otherwise `version-unknown`:
+   tests/doctor.test.ts (describe block "a policy command that is a
+   wrapper");
+ - outside a repository gitleaks and osv-scanner are looked for on `PATH`
+   and asked their version through the same vetting, neutral directory and
+   filtered environment as a family gate (src/doctor.ts#askPathCopy, the
+   one function for both): tests/doctor.test.ts ("does not run an external
+   tool under the working directory, on the same terms as a gate") and
+   tests/doctor.test.ts ("asks an external tool from the neutral directory,
+   with the filtered environment and the resolved path");
+ - every program doctor starts has src/doctor.ts#PROBE_LIMIT_MS to answer,
+   whatever limit the policy gives a run, and is then killed with SIGKILL,
+   which it cannot ignore (src/gate-runner.ts#probeInstalledVersion; the
+   probe a run makes is unchanged): tests/doctor.test.ts ("is killed at the
+   limit even when it ignores SIGTERM") and tests/doctor.test.ts ("has a
+   limit of 10 seconds of its own, whatever limit the policy sets for a
+   run");
  - the policy file and the root package.json are read only as regular files
    under a size cap, never through a link, so a link to a device cannot
    hold the command: tests/doctor.test.ts ("does not read a root
@@ -8970,11 +9019,18 @@ file does not exist:
    parsed at all").
 
 So what doctor starts by default is a gate binary on `PATH` outside the
-repository, with `--version`, through the same probe
-src/gate-runner.ts#runGate makes, and nothing else. Neither
-`policy-command-not-run` nor `disabled` changes the exit code
-(src/doctor.ts#doctorExitCode). And nothing read from the repository is
-printed as text or chooses a program: tests/doctor.test.ts ("a checkout
+repository, asked its version through the same probe
+src/gate-runner.ts#runGate makes, outside a repository the two external tools
+on the same terms, and nothing else. Neither
+`policy-command-not-run` nor `disabled` changes the exit code, and outside a
+repository, where no policy is read and nothing says a gate should be there,
+neither does `not-installed`
+(src/doctor.ts#doctorExitCode): tests/doctor.test.ts ("does not count a gate
+that is not installed outside a repository, and is 2 when it is not known
+whether there is one") and, through the built CLI, tests/doctor-cli.test.ts
+("outside a repository, reads no policy file from the directory or its
+parent, starts no git, and works from PATH alone"). And nothing read from
+the repository is printed as text or chooses a program: tests/doctor.test.ts ("a checkout
 shaped like a pull request cannot put a word of its own in the output or
 choose a program"). Under `--run-policy-commands` the policy's program is
 run as a run would run its probe:
@@ -9010,4 +9066,7 @@ That a workspace-linked gate gets a version: it is
 `version-unknown` for as long as the layout stays, which exits 2. That the registry's answer is true:
 it is read over TLS from one fixed host and nothing in it is verified
 further. That the suggested command suits a machine whose `PATH` holds
-another project's `node_modules/.bin`. Nothing here installs anything.
+another project's `node_modules/.bin`. That a policy script which is itself a
+wrapper is recognised: what it prints is taken as the gate's version. That a
+program a probed program started is killed with it. Nothing here installs
+anything.

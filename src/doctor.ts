@@ -18,48 +18,73 @@
 //  - a gate in node_modules/.bin is not run: its version is read from the
 //    installed package's own package.json (localPackageVersion);
 //  - a gate whose policy entry names a "command:" is not run and is reported
-//    as policy-command-not-run, unless --run-policy-commands was passed;
-//  - a gate the policy does not enable is not looked for at all;
+//    as policy-command-not-run, unless --run-policy-commands was passed, and
+//    then only when that command answers for the gate and not for a wrapper
+//    around it (probeAsksTheGate);
+//  - a gate the policy does not enable is not looked for at all, here or on
+//    the registry;
 //  - a gate found on PATH is run with --version only when neither the path
 //    as written nor the file it resolves to is inside the repository
 //    (insideRepository, by file identity), and then from a neutral working
-//    directory with a PATH that has no entry inside the repository;
+//    directory with a PATH that has no entry inside the repository
+//    (askPathCopy);
 //  - git is never started: the repository root is found with the file
 //    system alone (findRepositoryRoots), and "inside the repository" means
 //    inside ANY directory above that has a .git entry, so a nested checkout
 //    cannot run a program its parent tree holds.
 //
+// Outside a repository no policy is read, and gitleaks and osv-scanner are
+// listed too, found on PATH and asked their version on the same terms
+// (externalTool).
+//
 // So the only programs doctor starts by default are gate binaries on PATH
-// outside the repository, each with --version under a time limit.
+// outside the repository, each asked its version alone, and killed at a time
+// limit.
 
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { escapeNonAscii, oneLine } from './escape.js';
 import { EXIT_BLOCKED, EXIT_COULD_NOT_RUN, EXIT_OK } from './exit-codes.js';
-import { probeInstalledVersion, resolutionPlace } from './gate-runner.js';
+import { probeInstalledVersion, resolutionPlace, resolveTimeLimit } from './gate-runner.js';
 import { absolutePathEntries } from './git.js';
-import { DEFAULT_STAGE_FOR_ROLE, MissingPolicyError, POLICY_FILE_NAME, loadPolicy } from './policy.js';
-import type { GatePolicy, GateRole, Policy } from './policy.js';
+import { DEFAULT_STAGE_FOR_ROLE, MissingPolicyError, POLICY_FILE_NAME, PRODUCT_FOR_ROLE, loadPolicy } from './policy.js';
+import type { GatePolicy, GateRole, Policy, Product } from './policy.js';
+import { profileFor } from './products.js';
 import {
   FAMILY_NAMES,
   FAMILY_PACKAGES,
   MAX_DOCUMENT_BYTES,
+  MINIMUM_RELEASE_AGE_DAYS,
   REGISTRY_ORIGIN,
   compareReleaseVersions,
   lookupPublished,
   parseReleaseVersion,
+  renderReleaseVersion,
 } from './registry-lookup.js';
 import type { FamilyName, HttpGet, Lookup, LookupFailure, NewerRelease, ReleaseVersion } from './registry-lookup.js';
-import { ResolveError, resolveGateBinary } from './resolve.js';
+import { ResolveError, commandIsGateProgram, resolveGateBinary } from './resolve.js';
 import type { ResolvedBinary } from './resolve.js';
 
-export { DEFAULT_MIN_AGE_DAYS, fetchGet } from './registry-lookup.js';
+export { fetchGet } from './registry-lookup.js';
+
+/**
+ * How long a program has to answer --version here. Doctor's own, and shorter
+ * than a gate's limit on a run, which is for a scan.
+ */
+export const PROBE_LIMIT_MS = 10_000;
 
 export type DoctorState =
   | 'current'
   | 'behind'
-  | 'ahead'
+  /** Newer than the published version: a release still inside doctor's own window. */
+  | 'inside-window'
+  /** Newer than the published version: a prerelease. */
+  | 'not-comparable'
+  /** Newer than the published version, and deprecated in the registry. */
+  | 'deprecated'
+  /** Newer than the published version, and the registry does not list it. */
+  | 'not-published'
   | 'not-installed'
   | 'disabled'
   | 'policy-command-not-run'
@@ -89,13 +114,18 @@ export type VersionUnknownReason =
   /** The working directory has no real path that could be read, so what is inside the repository is not known; nothing on PATH was run. */
   | 'working-directory-unresolved'
   /** The binary found has no safe way to be asked its version. */
-  | 'no-safe-probe';
+  | 'no-safe-probe'
+  /** The policy command is a wrapper, which would answer with its own version; it was not run. */
+  | 'policy-command-wrapper';
 
 /** Every state, in the order the last line counts them. */
 export const DOCTOR_STATES: readonly DoctorState[] = [
   'current',
-  'ahead',
+  'inside-window',
+  'not-comparable',
   'behind',
+  'deprecated',
+  'not-published',
   'not-installed',
   'disabled',
   'policy-command-not-run',
@@ -123,12 +153,12 @@ export interface DoctorPackage {
   install: InstallKind | null;
   /** Whether .guardrails.yaml enables this gate; null for conductor itself and when no policy was read. */
   enabled: boolean | null;
-  /** The newest release at least minAgeDays old, or null when the lookup failed. */
+  /** The newest release past doctor's own window, or null when the lookup failed or none was made (disabled). */
   published: string | null;
   publishedAt: string | null;
-  /** A newer release that is not recommended yet, or null. */
+  /** A release newer than published that is not recommended yet, or null. */
   newer: NewerRelease | null;
-  /** Why the lookup failed, or null when it did not. Set whatever the state is. */
+  /** Why the lookup failed, or null when it did not or none was made. Set whatever the state is. */
   lookupFailure: LookupFailure | null;
   /** The command to run, or null when there is none to suggest. Never run by conductor. */
   upgrade: string | null;
@@ -147,20 +177,51 @@ export type PolicyUnreadableReason =
   /** It does not parse, does not pass the schema, or could not be opened. */
   | 'not-a-valid-policy';
 
+/** Why there was no repository root to read a policy file from. */
+export type PolicyNotReadReason =
+  /** No directory above, as named or as it really is, has a .git entry. */
+  | 'not-a-git-repository'
+  /** None was found, but the real path of the directory could not be read, so it may well be in one. */
+  | 'working-directory-unresolved';
+
+/** gitleaks or osv-scanner: no package of this family, so nothing to compare and no state. */
+export interface ExternalTool {
+  name: Product;
+  /** Whether it is on PATH. */
+  found: boolean;
+  /** Null when it was not found, was not asked, or printed no version. */
+  version: string | null;
+  /** Set when it was found and has no version, null otherwise. */
+  versionUnknownReason: VersionUnknownReason | null;
+  executed: boolean;
+}
+
 export interface DoctorReport {
   schema: 'conductor-doctor/1';
   /** ISO 8601, UTC: the time the ages were measured against. */
   checkedAt: string;
-  minAgeDays: number;
+  /** Doctor's own window, a constant. Not dep-guard's minAgeDays setting. */
+  minimumReleaseAgeDays: number;
   registry: string;
-  /** False when the command ran outside a git repository and looked on PATH only. */
+  /** False when no repository root was found; the gates were then looked for on PATH only. */
   repository: boolean;
+  /** Why no policy file was looked for, or null when there is a repository root. */
+  policyNotRead: PolicyNotReadReason | null;
   /** False when a policy file is there and was not used; policyUnreadableReason says why. */
   policyReadable: boolean;
   /** Null when the policy was read or there is none. */
   policyUnreadableReason: PolicyUnreadableReason | null;
-  packageManager: { project: PackageManager; global: 'pnpm' | 'npm'; basis: 'packageManager' | 'lockfile' | 'default' };
+  packageManager: {
+    project: PackageManager;
+    /** Always npm: the README's own global install command. */
+    global: 'npm';
+    basis: 'packageManager' | 'lockfile' | 'default';
+    /** The root of a pnpm workspace, where "pnpm add" refuses without -w. */
+    workspaceRoot: boolean;
+  };
   packages: DoctorPackage[];
+  /** gitleaks, then osv-scanner; empty when there is a repository root. */
+  externalTools: ExternalTool[];
   exitCode: number;
 }
 
@@ -171,12 +232,12 @@ export interface DoctorOptions {
   pathValue: string;
   /** The conductor running this command: its version and the path of its CLI module. */
   self: { version: string; entry: string };
-  minAgeDays: number;
   nowMs: number;
   /** The network call. The CLI passes fetchGet; a test passes a fake. */
   httpGet: HttpGet;
-  timeoutMs?: number;
-  /** The limit for one "--version" probe of a gate. */
+  /** The limit on each registry lookup, not on a gate. */
+  lookupTimeoutMs?: number;
+  /** The limit on one version probe, PROBE_LIMIT_MS when not given. */
   probeTimeoutMs?: number;
   /**
    * --run-policy-commands: run a program a policy "command:" names, with
@@ -206,6 +267,9 @@ const ROLE_FOR_GATE: Record<Exclude<FamilyName, 'conductor'>, GateRole> = {
   'intent-guard': 'intent',
 };
 
+/** The roles gitleaks and osv-scanner fill. */
+const EXTERNAL_ROLES: readonly GateRole[] = ['secrets-history', 'vulnerabilities'];
+
 /**
  * An installed version: a release, or a prerelease of one. The probe accepts
  * anything after x.y.z on the line; only this shape is compared or printed.
@@ -226,14 +290,34 @@ export function parseInstalledVersion(raw: string): InstalledVersion | null {
 
 /**
  * Numeric, never textual. A prerelease of the published release itself
- * (1.5.0-rc.1 against 1.5.0) comes before it, so it is behind.
+ * (1.5.0-rc.1 against 1.5.0) comes before it, so it is behind. "newer" is
+ * not a state: newerThanPublished says which one it is.
  */
-export function compareWithPublished(installed: InstalledVersion, published: ReleaseVersion): 'current' | 'behind' | 'ahead' {
+export function compareWithPublished(installed: InstalledVersion, published: ReleaseVersion): 'current' | 'behind' | 'newer' {
   const order = compareReleaseVersions(installed.release, published);
   if (order < 0 || (order === 0 && installed.prerelease)) {
     return 'behind';
   }
-  return order > 0 ? 'ahead' : 'current';
+  return order > 0 ? 'newer' : 'current';
+}
+
+/**
+ * The state of an installed version newer than the published one, asked in
+ * this order: a release inside the window, a prerelease (by its own text,
+ * whatever the registry says about it), a deprecated release, and last a
+ * version the registry does not list, which cannot be checked. An older
+ * installed version is behind and is never asked any of this.
+ */
+function newerThanPublished(installed: InstalledVersion, lookup: Lookup & { ok: true }): DoctorState {
+  const text = renderReleaseVersion(installed.release);
+  // A prerelease is never the release its numbers name.
+  if (!installed.prerelease && lookup.younger.includes(text)) {
+    return 'inside-window';
+  }
+  if (installed.prerelease) {
+    return 'not-comparable';
+  }
+  return lookup.deprecated.includes(text) ? 'deprecated' : 'not-published';
 }
 
 function isFile(candidate: string): boolean {
@@ -263,10 +347,9 @@ const LOCKFILES: ReadonlyArray<[string, PackageManager]> = [
 export function detectPackageManager(repoRoot: string | null): DoctorReport['packageManager'] {
   const withGlobal = (project: PackageManager, basis: DoctorReport['packageManager']['basis']) => ({
     project,
-    // A global install is suggested with pnpm for a pnpm project and with npm
-    // for every other: yarn and bun projects have no one global command.
-    global: project === 'pnpm' ? ('pnpm' as const) : ('npm' as const),
+    global: 'npm' as const,
     basis,
+    workspaceRoot: project === 'pnpm' && repoRoot !== null && isFile(path.join(repoRoot, 'pnpm-workspace.yaml')),
   });
   if (repoRoot === null) {
     return withGlobal('npm', 'default');
@@ -286,7 +369,13 @@ export function detectPackageManager(repoRoot: string | null): DoctorReport['pac
   return withGlobal('npm', 'default');
 }
 
-/** The command for one package at one exact version. The version is always one this module validated. */
+/**
+ * The command for one package at one exact version, never a tag such as
+ * latest: a tag can move to a release still inside the window. The version
+ * is always one this module validated. The global form is the README's
+ * install command with the version added; tests/doctor.test.ts reads the
+ * README and holds the two together.
+ */
 export function installCommand(
   pkg: string,
   version: string,
@@ -295,11 +384,11 @@ export function installCommand(
 ): string {
   const target = pkg + '@' + version;
   if (kind === 'global') {
-    return manager.global === 'pnpm' ? 'pnpm add -g ' + target : 'npm install -g ' + target;
+    return 'npm install -g ' + target;
   }
   switch (manager.project) {
     case 'pnpm':
-      return 'pnpm add -D ' + target;
+      return 'pnpm add -D ' + (manager.workspaceRoot ? '-w ' : '') + target;
     case 'yarn':
       return 'yarn add --dev ' + target;
     case 'bun':
@@ -639,12 +728,152 @@ export function localPackageVersion(
   return version === null ? { reason: 'version-not-a-version' } : { version };
 }
 
+/** A gate no policy entry describes. */
+function unconfiguredGate(role: GateRole): GatePolicy {
+  return {
+    role,
+    product: PRODUCT_FOR_ROLE[role],
+    enabled: true,
+    stage: DEFAULT_STAGE_FOR_ROLE[role],
+    enforce: true,
+    excludedByCli: false,
+    options: {},
+  };
+}
+
+/**
+ * Whether the version probe of a policy `command:` asks the gate, and not a
+ * wrapper that starts it. Resolution falls back to asking the command itself,
+ * which for `pnpm exec dep-guard` is the version of pnpm; a run compares that
+ * with the pin and refuses it, and here it would read as the gate's own.
+ *
+ * True when the command is named as the gate, or when the probe goes through
+ * a script the args hand to an interpreter (scriptVersionProbe,
+ * src/resolve.ts). That script must be written as a path or with an
+ * extension, since a bare word is as likely a subcommand (`exec`), and any
+ * option before it must carry its value after an `=`: in `node -r ./setup.js`
+ * the file belongs to the option, and node answers for itself. What a script
+ * prints is taken as the gate's version; one that is itself a wrapper is not
+ * recognised.
+ */
+function probeAsksTheGate(gate: GatePolicy, binary: ResolvedBinary): boolean {
+  if (commandIsGateProgram(gate)) {
+    return true;
+  }
+  const spec = profileFor(gate.product).versionProbe;
+  if (spec === null || binary.versionProbe === null || binary.command !== gate.command) {
+    return false;
+  }
+  const before = binary.versionProbe.argv.slice(0, -spec.argv.length);
+  const script = before.pop();
+  return script !== undefined && /[\\/.]/.test(script) && before.every((arg) => arg.includes('='));
+}
+
+/** What asking one program its version came to. */
+interface Asked {
+  version: InstalledVersion | null;
+  reason: VersionUnknownReason | null;
+  executed: boolean;
+}
+
+/**
+ * The one place a probe is started: the caller has decided the program may
+ * run, and from where. The limit is doctor's own, through resolveTimeLimit
+ * like every gate limit.
+ */
+function ask(binary: ResolvedBinary, gate: GatePolicy, cwd: string, env: NodeJS.ProcessEnv, options: DoctorOptions): Asked {
+  const probe = options.probe ?? probeInstalledVersion;
+  const limit = resolveTimeLimit(gate, options.probeTimeoutMs ?? PROBE_LIMIT_MS);
+  const probed = probe(binary, gate.product, cwd, limit, env);
+  const version = probed === null ? null : parseInstalledVersion(probed);
+  return { version, reason: version === null ? 'probe-failed' : null, executed: true };
+}
+
+/**
+ * Asks a copy found on PATH, a family gate or an external tool alike, or
+ * says why it was not asked.
+ *
+ * WHAT IS VETTED IS WHAT IS SPAWNED: the probe's command is resolved to one
+ * absolute path first, the containment check reads that path (and every path
+ * resolution named on the way to it), and the spawn is handed that same
+ * resolved path, so a link changed in between cannot make the two disagree.
+ */
+function askPathCopy(
+  binary: ResolvedBinary,
+  gate: GatePolicy,
+  bounds: readonly string[],
+  outsidePath: string,
+  options: DoctorOptions
+): Asked {
+  const notAsked = (reason: VersionUnknownReason): Asked => ({ version: null, reason, executed: false });
+  if (binary.versionProbe === null) {
+    return notAsked('no-safe-probe');
+  }
+  if (options.boundaryUnresolved === true) {
+    return notAsked('working-directory-unresolved');
+  }
+  let command: string;
+  try {
+    command = realpathSync.native(path.resolve(binary.versionProbe.command));
+  } catch {
+    return notAsked('inside-repository-not-run');
+  }
+  if ([binary.command, binary.program, binary.versionProbe.command, command].some((each) => insideRepository(each, bounds))) {
+    return notAsked('inside-repository-not-run');
+  }
+  if (outsidePath === '') {
+    return notAsked('no-path-outside-repository');
+  }
+  // A NEUTRAL WORKING DIRECTORY, never the checkout: the root of the file
+  // system the program is on. A script that starts something relative to
+  // where it is run, and a version manager that reads a file from there or
+  // above, then find nothing the repository wrote. PWD says the same; the
+  // two variables that name the directory conductor was started from are
+  // dropped, and so is NODE_PATH, which names directories Node loads
+  // modules from. The rest of the user's environment is passed through.
+  const neutral = path.parse(command).root;
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: outsidePath, PWD: neutral };
+  delete env.OLDPWD;
+  delete env.INIT_CWD;
+  delete env.NODE_PATH;
+  // The resolved path is what runs. The name it was found under goes along
+  // as argv[0] only, for a launcher that decides what to be from the name
+  // it was called by; a script's interpreter line replaces it anyway.
+  const versionProbe = { command, argv: binary.versionProbe.argv, argv0: binary.versionProbe.command };
+  return ask({ ...binary, versionProbe }, gate, neutral, env, options);
+}
+
+/**
+ * What every search shares: the directory standing for the root, the
+ * absolute entries of PATH (an empty or relative one means "the working
+ * directory", which here is the checkout), the boundary (the root and every
+ * directory above it that has a .git entry; with no repository at all, the
+ * working directory alone), and PATH without the entries inside it.
+ */
+function searchPlace(options: DoctorOptions): { root: string; searchPath: string; bounds: string[]; outsidePath: string } {
+  const root = options.repoRoot ?? options.cwd;
+  const searchPath = absolutePathEntries(options.pathValue).value;
+  const bounds = [root, ...(options.boundary ?? [])];
+  return { root, searchPath, bounds, outsidePath: pathOutsideRepository(searchPath, bounds) };
+}
+
+/** Whether an external tool is on PATH, and the version it prints. Never a judgement on that version. */
+function externalTool(role: GateRole, options: DoctorOptions): ExternalTool {
+  const gate = unconfiguredGate(role);
+  const { root, searchPath, bounds, outsidePath } = searchPlace(options);
+  const binary = resolveGateBinary(gate, root, searchPath, { skipNodeModules: true });
+  if (binary === null) {
+    return { name: gate.product, found: false, version: null, versionUnknownReason: null, executed: false };
+  }
+  const { version, reason, executed } = askPathCopy(binary, gate, bounds, outsidePath, options);
+  return { name: gate.product, found: true, version: version?.text ?? null, versionUnknownReason: reason, executed };
+}
+
 function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | null, options: DoctorOptions): Installed {
   const role = ROLE_FOR_GATE[name];
   const written = policy?.gates[role];
   const own = written !== undefined && written.product === name ? written : undefined;
   const enabled = policy === null ? null : own !== undefined && own.enabled;
-  const root = options.repoRoot ?? options.cwd;
   const nothing = { version: null, found: false, source: null, install: null, enabled, lookedIn: [], reason: null, executed: false };
   if (enabled === false) {
     // Not looked for, by any route: a run here does not use it.
@@ -655,11 +884,8 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
     // The program is the repository's choice. Not resolved, not run.
     return { ...nothing, found: true, source: 'policy', install: 'policy-command', skipped: 'policy-command' };
   }
-  const gate: GatePolicy =
-    own ?? { role, product: name, enabled: true, stage: DEFAULT_STAGE_FOR_ROLE[role], enforce: true, excludedByCli: false, options: {} };
-  // Only the absolute entries of PATH are searched. An empty or relative one
-  // means "the working directory", which here is the checkout.
-  const searchPath = absolutePathEntries(options.pathValue).value;
+  const gate: GatePolicy = own ?? unconfiguredGate(role);
+  const { root, searchPath, bounds, outsidePath } = searchPlace(options);
   let binary: ResolvedBinary | null;
   try {
     // The same call a run with no trust base makes. Outside a repository
@@ -679,92 +905,77 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
     const read = localPackageVersion(binary.program, root, FAMILY_PACKAGES[name]);
     return 'version' in read ? { ...found, install: 'project', version: read.version } : { ...found, install: 'project', reason: read.reason };
   }
-  const install: InstallKind = binary.source === 'path' ? 'global' : 'policy-command';
-  if (binary.versionProbe === null) {
-    return { ...found, install, reason: 'no-safe-probe' };
+  if (binary.source === 'path') {
+    return { ...found, install: 'global', ...askPathCopy(binary, gate, bounds, outsidePath, options) };
   }
-  const timeoutMs = options.probeTimeoutMs ?? 10_000;
-  const probe = options.probe ?? probeInstalledVersion;
-  // The boundary: the root and every directory above it that has a .git
-  // entry. With no repository at all it is the working directory alone.
-  const bounds = [root, ...(options.boundary ?? [])];
-  const outsidePath = pathOutsideRepository(searchPath, bounds);
-  const finish = (probed: string | null): Installed => {
-    const version = probed === null ? null : parseInstalledVersion(probed);
-    return { ...found, install, version, reason: version === null ? 'probe-failed' : null, executed: true };
-  };
-  if (binary.source !== 'path') {
-    // A policy command, reached only under --run-policy-commands: the one
-    // case a program the repository names is run, and it is run as a run
-    // would run its probe, from the repository root.
-    //
-    // ONLY THE PROGRAM THE POLICY NAMES. For a command that cannot be asked
-    // its version safely, resolution offers a sibling to ask instead, found
-    // in node_modules/.bin or on PATH; the flag is consent to run the named
-    // program and nothing else, so that sibling is not run.
-    if (binary.versionProbe.command !== binary.command) {
-      return { ...found, install, reason: 'no-safe-probe' };
-    }
-    return finish(probe(binary, name, root, timeoutMs, { ...process.env, PATH: outsidePath }));
+  // A policy command, reached only under --run-policy-commands: the one case
+  // a program the repository names is run, and it is run as a run would run
+  // its probe, from the repository root.
+  //
+  // ONLY THE PROGRAM THE POLICY NAMES. For a command that cannot be asked
+  // its version safely, resolution offers a sibling to ask instead, found in
+  // node_modules/.bin or on PATH; the flag is consent to run the named
+  // program and nothing else, so that sibling is not run.
+  if (binary.versionProbe === null || binary.versionProbe.command !== binary.command) {
+    return { ...found, install: 'policy-command', reason: 'no-safe-probe' };
   }
-  // A PATH copy. WHAT IS VETTED IS WHAT IS SPAWNED: the probe's command is
-  // resolved to one absolute path first, the containment check reads that
-  // path (and every path resolution named on the way to it), and the spawn
-  // is handed that same resolved path, so a link changed in between cannot
-  // make the two disagree.
-  if (options.boundaryUnresolved === true) {
-    return { ...found, install, reason: 'working-directory-unresolved' };
+  // AND ONLY WHEN IT ANSWERS FOR THE GATE: the version of a wrapper is not
+  // the version of the gate it starts.
+  if (!probeAsksTheGate(gate, binary)) {
+    return { ...found, install: 'policy-command', reason: 'policy-command-wrapper' };
   }
-  let command: string;
-  try {
-    command = realpathSync.native(path.resolve(binary.versionProbe.command));
-  } catch {
-    return { ...found, install, reason: 'inside-repository-not-run' };
-  }
-  if ([binary.command, binary.program, binary.versionProbe.command, command].some((each) => insideRepository(each, bounds))) {
-    return { ...found, install, reason: 'inside-repository-not-run' };
-  }
-  if (outsidePath === '') {
-    return { ...found, install, reason: 'no-path-outside-repository' };
-  }
-  // A NEUTRAL WORKING DIRECTORY, never the checkout: the root of the file
-  // system the program is on. A script that starts something relative to
-  // where it is run, and a version manager that reads a file from there or
-  // above, then find nothing the repository wrote. PWD says the same; the
-  // two variables that name the directory conductor was started from are
-  // dropped, and so is NODE_PATH, which names directories Node loads
-  // modules from. The rest of the user's environment is passed through.
-  const neutral = path.parse(command).root;
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: outsidePath, PWD: neutral };
-  delete env.OLDPWD;
-  delete env.INIT_CWD;
-  delete env.NODE_PATH;
-  // The resolved path is what runs. The name it was found under goes along
-  // as argv[0] only, for a launcher that decides what to be from the name
-  // it was called by; a script's interpreter line replaces it anyway.
-  return finish(
-    probe(
-      { ...binary, versionProbe: { command, argv: binary.versionProbe.argv, argv0: binary.versionProbe.command } },
-      name,
-      neutral,
-      timeoutMs,
-      env
-    )
+  return { ...found, install: 'policy-command', ...ask(binary, gate, root, { ...process.env, PATH: outsidePath }, options) };
+}
+
+/**
+ * Whether the installed version is newer than the published one and the
+ * registry lists it with no readable publish time: neither inside the window
+ * nor past it can then be said, and "not published" would be untrue.
+ */
+function installedAgeUnknown(version: InstalledVersion, lookup: Lookup & { ok: true }): boolean {
+  const published = parseReleaseVersion(lookup.version);
+  return (
+    published !== null &&
+    !version.prerelease &&
+    compareWithPublished(version, published) === 'newer' &&
+    lookup.undated.includes(renderReleaseVersion(version.release))
   );
 }
 
+/** One package's entry. The answer is null for a disabled gate alone: nothing was asked about it. */
 function judge(
   name: FamilyName,
   installed: Installed,
-  lookup: Lookup,
+  answer: Lookup | null,
   manager: DoctorReport['packageManager']
 ): DoctorPackage {
   const pkg = FAMILY_PACKAGES[name];
+  if (answer === null) {
+    return {
+      name,
+      package: pkg,
+      state: 'disabled',
+      installed: null,
+      versionUnknownReason: null,
+      executed: false,
+      source: null,
+      install: null,
+      enabled: installed.enabled,
+      published: null,
+      publishedAt: null,
+      newer: null,
+      lookupFailure: null,
+      upgrade: null,
+      lookedIn: [],
+    };
+  }
+  const lookup: Lookup =
+    answer.ok && installed.version !== null && installedAgeUnknown(installed.version, answer)
+      ? { ok: false, failure: { kind: 'installed-age-unknown' } }
+      : answer;
   const published = lookup.ok ? parseReleaseVersion(lookup.version) : null;
   let state: DoctorState;
-  if (installed.skipped === 'disabled') {
-    state = 'disabled';
-  } else if (installed.skipped === 'policy-command') {
+  if (installed.skipped === 'policy-command') {
     state = 'policy-command-not-run';
   } else if (!installed.found) {
     state = 'not-installed';
@@ -773,7 +984,8 @@ function judge(
   } else if (!lookup.ok || published === null) {
     state = 'lookup-failed';
   } else {
-    state = compareWithPublished(installed.version, published);
+    const order = compareWithPublished(installed.version, published);
+    state = order === 'newer' ? newerThanPublished(installed.version, lookup) : order;
   }
   let upgrade: string | null = null;
   if (lookup.ok && published !== null) {
@@ -806,27 +1018,40 @@ function judge(
 }
 
 /**
- * 2 when the command could not do its whole job (a lookup failed, or an
- * installed version could not be read), since nothing then says "current";
- * 1 when something is behind or a gate is not installed; 0 otherwise.
- * Neither disabled nor policy-command-not-run moves the code: the first is
- * a gate a run here does not use, the second a version doctor chose not to
- * ask, which is neither behind nor a failure.
+ * 2 when the command could not do its whole job (a lookup failed, an
+ * installed version could not be read, or it is newer than the published one
+ * and the registry does not list it), since nothing then says "current";
+ * 1 when something is behind or deprecated or a gate is not installed; 0
+ * otherwise. Neither disabled nor policy-command-not-run moves the code: the
+ * first is a gate a run here does not use, the second a version doctor chose
+ * not to ask, which is neither behind nor a failure.
+ *
+ * With no repository root no gate is known to be enabled, so one that is not
+ * installed leaves nothing to do. When it could not be told whether there is
+ * a repository, there may be a policy that was not read, and that is 2.
  */
-export function doctorExitCode(packages: readonly DoctorPackage[]): number {
-  if (packages.some((each) => each.lookupFailure !== null || each.state === 'version-unknown')) {
+export function doctorExitCode(packages: readonly DoctorPackage[], policyNotRead: PolicyNotReadReason | null): number {
+  if (
+    policyNotRead === 'working-directory-unresolved' ||
+    packages.some((each) => each.lookupFailure !== null || each.state === 'version-unknown' || each.state === 'not-published')
+  ) {
     return EXIT_COULD_NOT_RUN;
   }
-  if (packages.some((each) => each.state === 'behind' || each.state === 'not-installed')) {
-    return EXIT_BLOCKED;
-  }
-  return EXIT_OK;
+  const toDo = (state: DoctorState): boolean =>
+    state === 'behind' || state === 'deprecated' || (state === 'not-installed' && policyNotRead === null);
+  return packages.some((each) => toDo(each.state)) ? EXIT_BLOCKED : EXIT_OK;
 }
 
 /** The whole command, less argument parsing and printing. Never throws for a lookup. */
 export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
   const { policy, problem } = readPolicy(options.repoRoot);
   const manager = detectPackageManager(options.repoRoot);
+  const policyNotRead: PolicyNotReadReason | null =
+    options.repoRoot !== null
+      ? null
+      : options.boundaryUnresolved === true
+        ? 'working-directory-unresolved'
+        : 'not-a-git-repository';
   // Probes first, lookups after: a probe is a synchronous spawn, and a
   // lookup's clock must not run while one holds the process.
   const installed: Record<FamilyName, Installed> = {
@@ -844,29 +1069,36 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     'vault-guard': gateInstalled('vault-guard', policy, options),
     'intent-guard': gateInstalled('intent-guard', policy, options),
   };
-  // Each lookup is total (lookupPublished), so one failure is one line.
-  const lookups = await Promise.all(
-    FAMILY_NAMES.map((name) =>
-      lookupPublished(name, {
-        httpGet: options.httpGet,
-        nowMs: options.nowMs,
-        minAgeDays: options.minAgeDays,
-        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-      })
-    )
+  const externalTools = policyNotRead === null ? [] : EXTERNAL_ROLES.map((role) => externalTool(role, options));
+  // Each lookup is total (lookupPublished), so one failure is one line. A
+  // gate the policy disables is not looked up at all: a run here does not
+  // use it, so a failure to ask about it must not count.
+  const packages = await Promise.all(
+    FAMILY_NAMES.map(async (name) => {
+      const answer =
+        installed[name].skipped === 'disabled'
+          ? null
+          : await lookupPublished(name, {
+              httpGet: options.httpGet,
+              nowMs: options.nowMs,
+              ...(options.lookupTimeoutMs === undefined ? {} : { lookupTimeoutMs: options.lookupTimeoutMs }),
+            });
+      return judge(name, installed[name], answer, manager);
+    })
   );
-  const packages = FAMILY_NAMES.map((name, index) => judge(name, installed[name], lookups[index] as Lookup, manager));
   return {
     schema: 'conductor-doctor/1',
     checkedAt: new Date(options.nowMs).toISOString(),
-    minAgeDays: options.minAgeDays,
+    minimumReleaseAgeDays: MINIMUM_RELEASE_AGE_DAYS,
     registry: REGISTRY_ORIGIN,
     repository: options.repoRoot !== null,
+    policyNotRead,
     policyReadable: problem === null,
     policyUnreadableReason: problem,
     packageManager: manager,
     packages,
-    exitCode: doctorExitCode(packages),
+    externalTools,
+    exitCode: doctorExitCode(packages, policyNotRead),
   };
 }
 
@@ -874,7 +1106,21 @@ function days(count: number): string {
   return count + (count === 1 ? ' day' : ' days');
 }
 
-function failureWords(failure: LookupFailure, minAgeDays: number): string {
+/** The window as an adjective: "7 day". */
+const WINDOW = MINIMUM_RELEASE_AGE_DAYS + ' day';
+
+/** The last line of every text report. */
+const WINDOW_NOTE =
+  'Published means on npm for at least ' + days(MINIMUM_RELEASE_AGE_DAYS) + ": that is doctor's own window, " +
+  "not dep-guard's minAgeDays setting.";
+
+const POLICY_NOT_READ: Record<PolicyNotReadReason, string> = {
+  'not-a-git-repository': 'this directory is not inside a git repository',
+  'working-directory-unresolved':
+    'the real path of this directory could not be read, so whether it is inside a git repository is not known',
+};
+
+function failureWords(failure: LookupFailure): string {
   switch (failure.kind) {
     case 'network-error':
       return 'the registry could not be reached';
@@ -887,7 +1133,11 @@ function failureWords(failure: LookupFailure, minAgeDays: number): string {
     case 'unparseable':
       return 'the package document could not be read';
     case 'no-eligible-version':
-      return 'no release at least ' + days(minAgeDays) + ' old';
+      return 'no release at least ' + days(MINIMUM_RELEASE_AGE_DAYS) + ' old';
+    case 'clock-mismatch':
+      return 'the clock of this machine and the times from the registry do not agree';
+    case 'installed-age-unknown':
+      return 'the registry has no readable publish time for the installed version';
   }
 }
 
@@ -901,7 +1151,11 @@ function placeWords(each: DoctorPackage): string {
   return each.source === null ? '' : resolutionPlace(each.source);
 }
 
-function unknownWords(each: DoctorPackage, repository: boolean): string {
+/** Why a copy that was found has no version, for a package of the family and for an external tool. */
+function unknownWords(
+  each: { versionUnknownReason: VersionUnknownReason | null; package?: string; source?: DoctorPackage['source'] },
+  repository: boolean
+): string {
   switch (each.versionUnknownReason) {
     case 'bin-outside-node-modules':
       return 'its node_modules/.bin entry leads outside node_modules, and doctor does not run it';
@@ -917,7 +1171,7 @@ function unknownWords(each: DoctorPackage, repository: boolean): string {
     case 'package-json-missing':
       return 'no readable package.json was found for it in node_modules, and doctor does not run it';
     case 'package-name-mismatch':
-      return 'the package.json found for it in node_modules is not that of ' + each.package + ', and doctor does not run it';
+      return 'the package.json found for it in node_modules is not that of ' + (each.package ?? 'the gate') + ', and doctor does not run it';
     case 'version-not-a-version':
       return 'the version in its package.json is not a version, and doctor does not run it';
     case 'inside-repository-not-run':
@@ -928,13 +1182,22 @@ function unknownWords(each: DoctorPackage, repository: boolean): string {
       return 'the real path of the working directory could not be read, so what is inside the repository is not known, and doctor runs no program found on PATH';
     case 'no-safe-probe':
       return 'the program found cannot itself be asked its version safely, and doctor runs no other in its place';
+    case 'policy-command-wrapper':
+      return 'the policy command is a wrapper, whose own version is not the version of the gate, and doctor does not run it';
     default:
       return each.source === 'self' ? 'its own version is not a version' : 'it did not answer --version with a version';
   }
 }
 
-function newerWords(newer: NewerRelease | null, report: DoctorReport): string {
-  if (newer === null) {
+/** The release held back, when it is newer than the installed version too; one that is not would misread as news. */
+function newerWords(each: DoctorPackage, report: DoctorReport): string {
+  const { newer } = each;
+  const release = newer === null ? null : parseReleaseVersion(newer.version);
+  if (newer === null || release === null) {
+    return '';
+  }
+  const installed = each.installed === null ? null : parseInstalledVersion(each.installed);
+  if (installed !== null && compareWithPublished(installed, release) !== 'behind') {
     return '';
   }
   if (newer.reason === 'age-unknown' || newer.publishedAt === null) {
@@ -942,7 +1205,7 @@ function newerWords(newer: NewerRelease | null, report: DoctorReport): string {
   }
   const age = Math.max(0, Math.floor((Date.parse(report.checkedAt) - Date.parse(newer.publishedAt)) / 86_400_000));
   return (
-    ' Newer: ' + newer.version + ', published ' + days(age) + ' ago, is younger than ' + days(report.minAgeDays) +
+    ' Newer: ' + newer.version + ', published ' + days(age) + ' ago, is younger than ' + days(report.minimumReleaseAgeDays) +
     ' and is not recommended yet.'
   );
 }
@@ -953,14 +1216,29 @@ function packageLine(each: DoctorPackage, report: DoctorReport): string {
   const failed =
     each.lookupFailure === null
       ? ''
-      : ' The lookup failed (' + failureWords(each.lookupFailure, report.minAgeDays) + '), so what is published is not known.';
-  const newer = newerWords(each.newer, report);
+      : ' The lookup failed (' + failureWords(each.lookupFailure) + '), so what is published is not known.';
+  const newer = newerWords(each, report);
   const published = each.published === null ? '' : ', published ' + each.published;
   switch (each.state) {
     case 'current':
       return subject + published + ': current.' + newer;
-    case 'ahead':
-      return subject + published + ': ahead. The installed version is newer than any release counted as published.' + newer;
+    case 'inside-window':
+      return (
+        subject + published + ": inside-window. The installed version is a release inside doctor's own " + WINDOW + ' window; ' +
+        each.published + ' is the newest release past it.' + newer
+      );
+    case 'not-comparable':
+      return subject + published + ': not-comparable. The installed version is a prerelease newer than the published one.' + newer;
+    case 'deprecated':
+      return (
+        subject + published + ': deprecated. The installed version is deprecated on npm. ' + each.published +
+        " is older, and is the newest release past doctor's own " + WINDOW + ' window that is not deprecated.' + newer
+      );
+    case 'not-published':
+      return (
+        subject + published + ': not-published. The installed version is newer than the published one and the registry does not list it, ' +
+        'so it could not be checked.' + newer
+      );
     case 'behind': {
       const how =
         each.upgrade !== null
@@ -977,8 +1255,8 @@ function packageLine(each: DoctorPackage, report: DoctorReport): string {
     }
     case 'disabled':
       return (
-        each.name + published + ': disabled. ' + POLICY_FILE_NAME + ' does not enable it, so a run here does not use it and it was not looked for.' +
-        failed + newer
+        each.name + ': disabled. ' + POLICY_FILE_NAME + ' does not enable it, so a run here does not use it, and it was not looked for, ' +
+        'here or on the registry.'
       );
     case 'policy-command-not-run':
       return (
@@ -990,30 +1268,48 @@ function packageLine(each: DoctorPackage, report: DoctorReport): string {
     case 'lookup-failed':
       return (
         subject + ': lookup-failed (' +
-        failureWords(each.lookupFailure ?? { kind: 'unparseable' }, report.minAgeDays) +
+        failureWords(each.lookupFailure ?? { kind: 'unparseable' }) +
         '). What is published is not known, so this does not say it is current.'
       );
   }
 }
 
+function externalLine(each: ExternalTool): string {
+  if (!each.found) {
+    return each.name + ': not found on PATH.';
+  }
+  return (
+    each.name + (each.version === null ? '' : ' ' + each.version) + ' (PATH): found, not compared with a published version.' +
+    (each.versionUnknownReason === null
+      ? ''
+      : ' Its version is not known (' +
+        // The one reason worded for --version, which gitleaks is not asked with.
+        (each.versionUnknownReason === 'probe-failed' ? 'it did not answer with a version' : unknownWords(each, false)) +
+        ').')
+  );
+}
+
 /**
- * The text form, one line per package between a first line that says what
- * "published" means and a last line that counts the states. Every line is
+ * The text form: that no policy was read, when there is no repository; what
+ * "published" means; one line per package; the external tools, when there is
+ * no repository; the counts; and last whose window it is. Every line is
  * put through oneLine and escapeNonAscii: each is composed here from fixed
  * words and validated versions, and this makes that true of the output
  * whatever a later change puts into a line.
  */
 export function renderDoctorText(report: DoctorReport): string {
-  const lines = [
-    'conductor doctor: "published" is the newest release at least ' + days(report.minAgeDays) + ' old on ' +
-      report.registry.replace('https://', '') + '; prereleases and deprecated versions are not counted.',
-  ];
-  if (!report.repository) {
+  const lines: string[] = [];
+  if (report.policyNotRead !== null) {
     lines.push(
-      'conductor doctor: not in a git repository, so the gates were looked for on PATH only, and only a program under the ' +
-        'working directory is not run.'
+      'No policy was read: ' + POLICY_NOT_READ[report.policyNotRead] + '. So no gate is known to be enabled. The gates were looked for ' +
+        'on PATH only' +
+        (report.policyNotRead === 'not-a-git-repository' ? ', and only a program under the working directory is not run.' : '.')
     );
   }
+  lines.push(
+    'conductor doctor: "published" is the newest release at least ' + days(report.minimumReleaseAgeDays) + ' old on ' +
+      report.registry.replace('https://', '') + '; prereleases and deprecated versions are not counted.'
+  );
   if (!report.policyReadable) {
     const why =
       report.policyUnreadableReason === 'not-a-regular-file'
@@ -1031,6 +1327,7 @@ export function renderDoctorText(report: DoctorReport): string {
   for (const each of report.packages) {
     lines.push(packageLine(each, report));
   }
+  lines.push(...report.externalTools.map(externalLine));
   if (report.packages.some((each) => each.upgrade !== null)) {
     const manager = report.packageManager;
     const basis =
@@ -1049,5 +1346,6 @@ export function renderDoctorText(report: DoctorReport): string {
     count: report.packages.filter((each) => each.state === state).length,
   })).filter((each) => each.count > 0);
   lines.push('conductor doctor: ' + counts.map((each) => each.count + ' ' + each.state).join(', ') + '.');
+  lines.push(WINDOW_NOTE);
   return lines.map((line) => escapeNonAscii(oneLine(line))).join('\n') + '\n';
 }

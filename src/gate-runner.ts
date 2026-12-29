@@ -318,8 +318,11 @@ export function versionSkewRemedy(product: string, source: ResolutionSource, exp
 
 /**
  * A gate's time limit, and where it came from. THE ONE PLACE the precedence
- * is written: the test hook (`RunGateOptions.timeoutMs`, which no CLI path
- * sets), then the policy's `timeout-seconds`, then the product's default.
+ * is written: the caller's override, then the policy's `timeout-seconds`,
+ * then the product's default. On a run the override is the test hook
+ * (`RunGateOptions.timeoutMs`), which no CLI path sets; `conductor doctor`
+ * does set it, to its own short limit on a version probe (PROBE_LIMIT_MS in
+ * src/doctor.ts), since the other two are limits for a scan.
  * runGate and the intent gate's preparation in run.ts both call this, so the
  * two cannot disagree about a gate's limit.
  */
@@ -1953,7 +1956,9 @@ function probeVersion(
   timeLimit: TimeLimit,
   preview?: PreviewSpawn,
   /** The environment to start from; a run passes none and gets the process's own. */
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  /** The signal at the limit, for conductor doctor; a run passes none and nothing about its spawn changes. */
+  killSignal?: 'SIGKILL'
 ): ProbeResult {
   const spec = profileFor(product).versionProbe;
   if (binary.versionProbe === null || spec === null) {
@@ -1968,6 +1973,7 @@ function probeVersion(
         ...limits.options,
         // Set only by conductor doctor (VersionProbe.argv0); absent on a run.
         ...(binary.versionProbe.argv0 === undefined ? {} : { argv0: binary.versionProbe.argv0 }),
+        ...(killSignal === undefined ? {} : { killSignal }),
       })
     : notStartedResult();
   // FIRST, before the status: a probe that handled SIGTERM can exit 0 with a
@@ -1991,9 +1997,12 @@ function probeVersion(
 
 /**
  * The version `conductor run` would report for a resolved gate binary, or
- * null when it cannot be read or the probe was stopped at `timeoutMs`. The
- * same probe runGate makes, exported for `conductor doctor` (issue 185) so
- * the two cannot disagree about which version a binary is. `cwd` is the
+ * null when it cannot be read or the probe was stopped at its limit
+ * (`resolveTimeLimit` decides it, for the caller). The same probe runGate
+ * makes, exported for `conductor doctor` (issue 185) so the two cannot
+ * disagree about which version a binary is, with one difference: it is
+ * stopped with SIGKILL, so a program that ignores SIGTERM cannot hold a
+ * status command. `cwd` is the
  * probe's working directory, a parameter because doctor does not use the
  * repository root for a gate found on PATH. `env` is the environment the
  * probe starts from: doctor passes one whose PATH has no entry inside the
@@ -2005,10 +2014,10 @@ export function probeInstalledVersion(
   binary: ResolvedBinary,
   product: Product,
   cwd: string,
-  timeoutMs: number,
+  timeLimit: TimeLimit,
   env?: NodeJS.ProcessEnv
 ): string | null {
-  const probed = probeVersion(binary, product, cwd, { ms: timeoutMs, source: 'override' }, undefined, env);
+  const probed = probeVersion(binary, product, cwd, timeLimit, undefined, env, 'SIGKILL');
   return probed.kind === 'version' ? probed.value : null;
 }
 

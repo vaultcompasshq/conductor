@@ -5,10 +5,10 @@
 // import inside the doctor command's action and nowhere else. "conductor run"
 // and "conductor init" therefore never load this file, let alone call it:
 // a run stays a function of the repository and the installed tools
-// (tests/doctor-cli.test.ts holds that by reading the imports).
+// (tests/doctor-import-graph.test.ts holds that by parsing the imports).
 //
-// What leaves the machine is a GET of four fixed URLs, one per package name
-// in FAMILY_PACKAGES. No version, no path, no repository data, no header
+// What leaves the machine is a GET of at most four fixed URLs, one per
+// package name in FAMILY_PACKAGES. No version, no path, no repository data, no header
 // beyond what fetch itself sends, and no redirect is followed, so a name is
 // never sent anywhere but REGISTRY_ORIGIN. A registry setting (.npmrc,
 // npm_config_registry) is deliberately NOT read: honouring one would send
@@ -18,7 +18,8 @@
 // What comes back is untrusted. The document is capped in size, parsed as
 // JSON, and only two things are taken out of it: version keys that match a
 // strict x.y.z shape, and publish times that match a strict UTC timestamp.
-// Neither is printed as received: a version is re-rendered from its three
+// One response header is read, Date, and only to compare it with this
+// machine's clock (clockDisagrees). Neither is printed as received: a version is re-rendered from its three
 // numbers and a time from its parsed instant, so nothing in the document can
 // put a character of its own on a line this command prints.
 
@@ -37,9 +38,14 @@ export type FamilyName = keyof typeof FAMILY_PACKAGES;
 
 export const FAMILY_NAMES = Object.keys(FAMILY_PACKAGES) as FamilyName[];
 
-/** The package document's URL: the scope's slash encoded the way the npm client encodes it. */
+/** A package name as one path segment: every slash encoded the way the npm client encodes the scope's. */
+export function encodePackageName(name: string): string {
+  return name.replaceAll('/', '%2f');
+}
+
+/** The package document's URL. */
 export function registryUrl(name: FamilyName): string {
-  return REGISTRY_ORIGIN + '/' + FAMILY_PACKAGES[name].replace('/', '%2f');
+  return REGISTRY_ORIGIN + '/' + encodePackageName(FAMILY_PACKAGES[name]);
 }
 
 /** The largest package document read. A larger one is a failed lookup (too-large), never a partial read. */
@@ -48,10 +54,19 @@ export const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
 /** How long one lookup may take, connection and body together. */
 export const DEFAULT_LOOKUP_TIMEOUT_MS = 10_000;
 
-/** The minimum release age, in days, when --min-age-days is not given: dep-guard's own default. */
-export const DEFAULT_MIN_AGE_DAYS = 7;
+/**
+ * Doctor's own window: how many days a release has to have been on npm before
+ * doctor compares with it or recommends it. A constant, with no option, and
+ * NOT dep-guard's minAgeDays setting, which is about a repository's
+ * dependencies and is never read here: conductor never reads a gate's own
+ * config.
+ */
+export const MINIMUM_RELEASE_AGE_DAYS = 7;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** How far the registry's Date header may be from this machine's clock. */
+const CLOCK_TOLERANCE_MS = DAY_MS;
 
 /** A release version, as three numbers. Never a prerelease: those are not counted as published. */
 export interface ReleaseVersion {
@@ -84,7 +99,7 @@ export function renderReleaseVersion(version: ReleaseVersion): string {
 /** A newer release that was not chosen, and why. */
 export interface NewerRelease {
   version: string;
-  /** younger: published less than the minimum age ago. age-unknown: no readable publish time. */
+  /** younger: still inside the window (MINIMUM_RELEASE_AGE_DAYS). age-unknown: no readable publish time. */
   reason: 'younger' | 'age-unknown';
   /** ISO 8601, UTC; null when the reason is age-unknown. */
   publishedAt: string | null;
@@ -96,7 +111,15 @@ export type LookupFailure =
   | { kind: 'http-status'; status: number }
   | { kind: 'too-large' }
   | { kind: 'unparseable' }
-  | { kind: 'no-eligible-version' };
+  | { kind: 'no-eligible-version' }
+  /** The answer's Date header is more than a day from this machine's clock, so no age can be trusted. */
+  | { kind: 'clock-mismatch' }
+  /**
+   * The installed version is newer than the published one and the registry
+   * lists it with no readable publish time. Set by src/doctor.ts, which
+   * knows what is installed; never by lookupPublished.
+   */
+  | { kind: 'installed-age-unknown' };
 
 export type Lookup =
   | {
@@ -107,11 +130,19 @@ export type Lookup =
       publishedAt: string;
       /** The newest release above version that was not chosen, or null. */
       newer: NewerRelease | null;
+      /** Every release that is not deprecated and is still inside the window. */
+      younger: string[];
+      /** Every release that is not deprecated and has no readable publish time. */
+      undated: string[];
+      /** Every release that is deprecated, whatever its age. */
+      deprecated: string[];
     }
   | { ok: false; failure: LookupFailure };
 
 export interface HttpResponse {
   status: number;
+  /** The Date header as received, or null for none. Compared with the clock and never printed. */
+  date: string | null;
   body: AsyncIterable<Uint8Array> | null;
 }
 
@@ -127,7 +158,11 @@ export type HttpGet = (url: string, signal: AbortSignal) => Promise<HttpResponse
  */
 export const fetchGet: HttpGet = async (url, signal) => {
   const response = await fetch(url, { signal, redirect: 'error' });
-  return { status: response.status, body: response.body as AsyncIterable<Uint8Array> | null };
+  return {
+    status: response.status,
+    date: response.headers.get('date'),
+    body: response.body as AsyncIterable<Uint8Array> | null,
+  };
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -163,22 +198,34 @@ function isDeprecated(entry: Record<string, unknown>): boolean {
  * any other shape and a deprecated version are not counted at all.
  *
  * Of those, the newest one whose publish time in the "time" map is readable
- * and at least minAgeDays old (exactly minAgeDays counts) is the answer. A
- * counted release above it that is younger, or has no readable time, is
- * named as "newer" and is never the answer: an age that cannot be read is
- * not an age that was met.
+ * and at least MINIMUM_RELEASE_AGE_DAYS old (exactly that age counts) is the
+ * answer. A counted release above it that is younger, or has no readable
+ * time, is named as "newer" and is never the answer: an age that cannot be
+ * read is not an age that was met.
+ *
+ * The three lists say what the registry knows about a version that is NOT
+ * the answer, so an installed version newer than the answer can be told
+ * apart (src/doctor.ts). Each entry is re-rendered from its numbers. A
+ * deprecated version is in its own list alone.
  */
-export function selectPublished(document: unknown, name: FamilyName, nowMs: number, minAgeDays: number): Lookup {
+export function selectPublished(document: unknown, name: FamilyName, nowMs: number): Lookup {
   if (!isRecord(document) || document.name !== FAMILY_PACKAGES[name] || !isRecord(document.versions)) {
     return { ok: false, failure: { kind: 'unparseable' } };
   }
-  const oldEnough = nowMs - minAgeDays * DAY_MS;
+  const oldEnough = nowMs - MINIMUM_RELEASE_AGE_DAYS * DAY_MS;
   let chosen: { version: ReleaseVersion; at: number } | null = null;
   let held: { version: ReleaseVersion; at: number | null } | null = null;
+  const younger: string[] = [];
+  const undated: string[] = [];
+  const deprecated: string[] = [];
   for (const key of Object.keys(document.versions)) {
     const version = parseReleaseVersion(key);
     const entry = document.versions[key];
-    if (version === null || !isRecord(entry) || isDeprecated(entry)) {
+    if (version === null || !isRecord(entry)) {
+      continue;
+    }
+    if (isDeprecated(entry)) {
+      deprecated.push(renderReleaseVersion(version));
       continue;
     }
     const at = publishTime(document.time, key);
@@ -186,7 +233,10 @@ export function selectPublished(document: unknown, name: FamilyName, nowMs: numb
       if (chosen === null || compareReleaseVersions(version, chosen.version) > 0) {
         chosen = { version, at };
       }
-    } else if (held === null || compareReleaseVersions(version, held.version) > 0) {
+      continue;
+    }
+    (at === null ? undated : younger).push(renderReleaseVersion(version));
+    if (held === null || compareReleaseVersions(version, held.version) > 0) {
       held = { version, at };
     }
   }
@@ -206,6 +256,9 @@ export function selectPublished(document: unknown, name: FamilyName, nowMs: numb
     version: renderReleaseVersion(chosen.version),
     publishedAt: new Date(chosen.at).toISOString(),
     newer,
+    younger,
+    undated,
+    deprecated,
   };
 }
 
@@ -213,9 +266,20 @@ export interface LookupOptions {
   httpGet: HttpGet;
   /** The current time in milliseconds, injected so the age rule is testable. */
   nowMs: number;
-  minAgeDays: number;
-  timeoutMs?: number;
+  /** The limit on this lookup, not on a gate: a gate's limit is resolveTimeLimit's (src/gate-runner.ts). */
+  lookupTimeoutMs?: number;
   maxBytes?: number;
+}
+
+/**
+ * Whether an answer's Date header is more than a day from this machine's
+ * clock. Every age here is measured from that clock, and one that is ahead
+ * would let a release out of the window early. A header that is missing or is
+ * no date proves nothing, and the lookup goes on.
+ */
+function clockDisagrees(date: string | null, nowMs: number): boolean {
+  const said = Date.parse(date ?? '');
+  return !Number.isNaN(said) && Math.abs(said - nowMs) > CLOCK_TOLERANCE_MS;
 }
 
 async function readCapped(body: AsyncIterable<Uint8Array>, maxBytes: number): Promise<string | null> {
@@ -237,16 +301,16 @@ async function readCapped(body: AsyncIterable<Uint8Array>, maxBytes: number): Pr
  * result with it, and none of them can be read as "current".
  */
 export async function lookupPublished(name: FamilyName, options: LookupOptions): Promise<Lookup> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS;
+  const lookupTimeoutMs = options.lookupTimeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? MAX_DOCUMENT_BYTES;
   const controller = new AbortController();
-  const timedOut: Lookup = { ok: false, failure: { kind: 'timeout', seconds: timeoutMs / 1000 } };
+  const timedOut: Lookup = { ok: false, failure: { kind: 'timeout', seconds: lookupTimeoutMs / 1000 } };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<Lookup>((resolve) => {
     timer = setTimeout(() => {
       controller.abort();
       resolve(timedOut);
-    }, timeoutMs);
+    }, lookupTimeoutMs);
   });
   const work = (async (): Promise<Lookup> => {
     let text: string | null;
@@ -255,6 +319,9 @@ export async function lookupPublished(name: FamilyName, options: LookupOptions):
       if (response.status !== 200) {
         const status = Number.isInteger(response.status) && response.status >= 100 && response.status <= 599;
         return { ok: false, failure: status ? { kind: 'http-status', status: response.status } : { kind: 'network-error' } };
+      }
+      if (clockDisagrees(response.date, options.nowMs)) {
+        return { ok: false, failure: { kind: 'clock-mismatch' } };
       }
       if (response.body === null) {
         return { ok: false, failure: { kind: 'unparseable' } };
@@ -272,7 +339,7 @@ export async function lookupPublished(name: FamilyName, options: LookupOptions):
     } catch {
       return { ok: false, failure: { kind: 'unparseable' } };
     }
-    return selectPublished(document, name, options.nowMs, options.minAgeDays);
+    return selectPublished(document, name, options.nowMs);
   })();
   try {
     return await Promise.race([work, deadline]);

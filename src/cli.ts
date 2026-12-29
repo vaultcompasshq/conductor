@@ -344,10 +344,15 @@ const RUN_HELP_EXAMPLES = [
 const DOCTOR_HELP_NOTES = [
   '',
   'The only command in which conductor itself makes a network request (the',
-  'gates a run starts make their own). It sends four GET requests to',
-  'registry.npmjs.org, one per package name, and nothing else: no version, no',
-  'path, nothing from the repository. A registry setting (.npmrc) is not read,',
-  'so a private mirror is not asked.',
+  'gates a run starts make their own). It sends one GET request to',
+  'registry.npmjs.org for conductor and one for each gate the policy does not',
+  'disable, by package name, and nothing else: no version, no path, nothing',
+  'from the repository. A registry setting (.npmrc) is not read, so a private',
+  'mirror is not asked.',
+  '',
+  'Published means on npm for at least 7 days. That is a window of its own,',
+  "fixed, and not dep-guard's minAgeDays setting. A newer, younger release is",
+  'named and not recommended.',
   '',
   'What it runs: a gate binary found on PATH outside the repository, with',
   '--version, and nothing else: no git, and nothing from the repository. That',
@@ -356,25 +361,34 @@ const DOCTOR_HELP_NOTES = [
   'of the environment is passed through. A gate in node_modules/.bin is not',
   'run: its version is read from its package.json. A program a policy',
   'command: names is not run unless --run-policy-commands is passed, and then',
-  'only that program. A gate the policy does not enable is not looked for. A',
-  'copy on PATH that is inside the repository is not run, where the repository',
-  'is every directory above that has a .git entry. With no .git entry above,',
-  'only a copy under the working directory is not run.',
+  'only that program, and not when it is a wrapper such as pnpm exec, whose own',
+  "version is not the gate's. A gate the policy does not enable is not looked",
+  'for. A copy on PATH that is inside the repository is not run, where the',
+  'repository is every directory above that has a .git entry. With no .git',
+  'entry above, only a copy under the working directory is not run. Each',
+  'program is killed if it has not answered within 10 seconds.',
   '',
-  'States: current, behind, ahead, not-installed, disabled,',
-  'policy-command-not-run, version-unknown, lookup-failed.',
-  'Exit codes: 0 nothing is behind or missing; 1 one or more is behind or not',
-  'installed; 2 a lookup failed or an installed version could not be read, so',
-  'nothing here says "current". disabled and policy-command-not-run do not',
-  'change the exit code.',
+  'Outside a git repository no policy is read, the gates are looked for on',
+  'PATH only, one that is not installed does not change the exit code, and',
+  'gitleaks and osv-scanner are listed as found or not, asked their version on',
+  'the same terms.',
+  '',
+  'States: current, behind, not-installed, disabled, policy-command-not-run,',
+  'version-unknown, lookup-failed, and for an installed version newer than the',
+  'published one: inside-window (a release younger than 7 days),',
+  'not-comparable (a prerelease), deprecated, not-published.',
+  'Exit codes: 0 nothing to do; 1 one or more is behind, deprecated or not',
+  'installed; 2 a lookup failed, an installed version could not be read or is',
+  'not-published, so nothing here says "current". inside-window,',
+  'not-comparable, disabled and policy-command-not-run do not change the exit',
+  'code.',
   '',
   'Examples:',
   '  # One line per package, and the upgrade command for each one behind.',
   '  conductor doctor',
   '',
-  '  # The same as one line of JSON, counting a release as published the day',
-  '  # it appears.',
-  '  conductor doctor --json --min-age-days 0',
+  '  # The same as one line of JSON, for a script.',
+  '  conductor doctor --json',
 ].join('\n');
 
 /**
@@ -1365,11 +1379,6 @@ export function buildProgram(): Command {
     .description(
       'Report the installed version of conductor and of dep-guard, vault-guard and intent-guard, and whether each is behind what is published. Reads the public npm registry; installs and changes nothing.'
     )
-    .option(
-      '--min-age-days <days>',
-      'count a release as published only once it is at least this many days old, a whole number from 0 to 3650. A newer, younger release is named and not recommended.',
-      '7'
-    )
     .option('--json', 'print the result as one line of JSON')
     .option(
       '--run-policy-commands',
@@ -1381,14 +1390,11 @@ export function buildProgram(): Command {
     )
     .addHelpText('after', DOCTOR_HELP_NOTES)
     .exitOverride()
-    .action(async (options: { minAgeDays: string; json?: boolean; project?: string; runPolicyCommands?: boolean }) => {
+    .action(async (options: { json?: boolean; project?: string; runPolicyCommands?: boolean }) => {
       try {
-        if (!/^(0|[1-9]\d{0,3})$/.test(options.minAgeDays) || Number(options.minAgeDays) > 3650) {
-          throw new Error('--min-age-days must be a whole number of days from 0 to 3650.');
-        }
         // THE ONLY IMPORT OF src/doctor.ts, and through it of the registry
         // lookup: inside this action, so no other command loads either
-        // (tests/doctor-cli.test.ts).
+        // (tests/doctor-import-graph.test.ts).
         const { fetchGet, renderDoctorText, repositoryBoundary, runDoctor } = await import('./doctor.js');
         // THE ROOT IS FOUND WITH THE FILE SYSTEM ALONE, never with
         // repoRoot(): that starts git, found on PATH and run in the
@@ -1425,7 +1431,6 @@ export function buildProgram(): Command {
           cwd: start,
           pathValue: process.env.PATH ?? '',
           self: { version: pkg.version, entry: fileURLToPath(import.meta.url) },
-          minAgeDays: Number(options.minAgeDays),
           nowMs: Date.now(),
           httpGet: fetchGet,
           runPolicyCommands: options.runPolicyCommands === true,

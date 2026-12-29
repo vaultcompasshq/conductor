@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it } from '@jest/globals';
 
 import {
   DEFAULT_LOOKUP_TIMEOUT_MS,
-  DEFAULT_MIN_AGE_DAYS,
   FAMILY_NAMES,
   FAMILY_PACKAGES,
   MAX_DOCUMENT_BYTES,
+  MINIMUM_RELEASE_AGE_DAYS,
   compareReleaseVersions,
+  encodePackageName,
   fetchGet,
   lookupPublished,
   parseReleaseVersion,
@@ -43,9 +44,12 @@ function document(releases: Record<string, Release>, name: string = FAMILY_PACKA
   return { name, 'dist-tags': { latest: Object.keys(releases).pop() }, versions, time };
 }
 
-function select(releases: Record<string, Release>, minAgeDays = 7): Lookup {
-  return selectPublished(document(releases), 'dep-guard', NOW, minAgeDays);
+function select(releases: Record<string, Release>): Lookup {
+  return selectPublished(document(releases), 'dep-guard', NOW);
 }
+
+/** The lists of a lookup in which every counted release is past the window. */
+const NOTHING_ELSE = { younger: [], undated: [], deprecated: [] };
 
 async function* chunksOf(text: string, size = 1024): AsyncGenerator<Uint8Array> {
   const bytes = Buffer.from(text, 'utf8');
@@ -54,17 +58,17 @@ async function* chunksOf(text: string, size = 1024): AsyncGenerator<Uint8Array> 
   }
 }
 
-function answering(body: unknown, status = 200): { get: HttpGet; calls: unknown[][] } {
+function answering(body: unknown, date: string | null = null): { get: HttpGet; calls: unknown[][] } {
   const calls: unknown[][] = [];
   const get: HttpGet = async (...args) => {
     calls.push(args);
-    return { status, body: chunksOf(typeof body === 'string' ? body : JSON.stringify(body)) };
+    return { status: 200, date, body: chunksOf(typeof body === 'string' ? body : JSON.stringify(body)) };
   };
   return { get, calls };
 }
 
-function lookup(get: HttpGet, extra: { timeoutMs?: number; maxBytes?: number } = {}): Promise<Lookup> {
-  return lookupPublished('dep-guard', { httpGet: get, nowMs: NOW, minAgeDays: 7, ...extra });
+function lookup(get: HttpGet, extra: { lookupTimeoutMs?: number; maxBytes?: number } = {}): Promise<Lookup> {
+  return lookupPublished('dep-guard', { httpGet: get, nowMs: NOW, ...extra });
 }
 
 describe('the four fixed registry URLs', () => {
@@ -78,8 +82,13 @@ describe('the four fixed registry URLs', () => {
     ]);
   });
 
-  it('defaults to seven days, a ten second limit and an eight mebibyte cap', () => {
-    expect(DEFAULT_MIN_AGE_DAYS).toBe(7);
+  it('encodes every slash of a name, not the first alone', () => {
+    expect(encodePackageName('@scope/name')).toBe('@scope%2fname');
+    expect(encodePackageName('@scope/name/../other')).toBe('@scope%2fname%2f..%2fother');
+  });
+
+  it('has a window of seven days, a ten second limit and an eight mebibyte cap', () => {
+    expect(MINIMUM_RELEASE_AGE_DAYS).toBe(7);
     expect(DEFAULT_LOOKUP_TIMEOUT_MS).toBe(10_000);
     expect(MAX_DOCUMENT_BYTES).toBe(8 * 1024 * 1024);
   });
@@ -117,6 +126,8 @@ describe('what counts as published: the age rule', () => {
       version: '1.9.0',
       publishedAt: daysAgo(30),
       newer: { version: '1.10.0', reason: 'younger', publishedAt: daysAgo(2) },
+      ...NOTHING_ELSE,
+      younger: ['1.10.0'],
     });
   });
 
@@ -133,12 +144,18 @@ describe('what counts as published: the age rule', () => {
     });
   });
 
-  it('takes the age as an option: zero days counts a release published this instant', () => {
-    expect(select({ '1.0.0': {}, '1.1.0': { time: daysAgo(0) } }, 0)).toMatchObject({ version: '1.1.0', newer: null });
-    expect(select({ '1.0.0': {}, '1.1.0': { time: daysAgo(20) } }, 30)).toMatchObject({
-      version: '1.0.0',
-      newer: { version: '1.1.0', reason: 'younger' },
-    });
+  it('lists every younger, undated and deprecated release, each in one list, and no prerelease', () => {
+    expect(
+      select({
+        '1.0.0': {},
+        '1.1.0': { time: daysAgo(3) },
+        '1.2.0': { time: null },
+        '1.3.0': { time: daysAgo(30), deprecated: 'broken' },
+        '1.4.0': { time: daysAgo(1), deprecated: 'broken' },
+        '1.5.0': { time: daysAgo(2) },
+        '1.6.0-rc.1': { time: daysAgo(1), deprecated: 'broken' },
+      })
+    ).toMatchObject({ version: '1.0.0', younger: ['1.1.0', '1.5.0'], undated: ['1.2.0'], deprecated: ['1.3.0', '1.4.0'] });
   });
 
   it('never chooses a release with no entry in the time map, and says its age is unknown', () => {
@@ -147,6 +164,8 @@ describe('what counts as published: the age rule', () => {
       version: '1.0.0',
       publishedAt: daysAgo(100),
       newer: { version: '1.1.0', reason: 'age-unknown', publishedAt: null },
+      ...NOTHING_ELSE,
+      undated: ['1.1.0'],
     });
   });
 
@@ -155,8 +174,7 @@ describe('what counts as published: the age rule', () => {
       const result = selectPublished(
         { ...document({ '1.0.0': {} }), versions: { '1.0.0': {}, '1.1.0': {} }, time: { '1.0.0': daysAgo(100), '1.1.0': time } },
         'dep-guard',
-        NOW,
-        7
+        NOW
       );
       expect(result).toMatchObject({ ok: true, version: '1.0.0', newer: { version: '1.1.0', reason: 'age-unknown' } });
     }
@@ -166,8 +184,8 @@ describe('what counts as published: the age rule', () => {
     expect(select({ '1.0.0': { time: daysAgo(1) } })).toEqual({ ok: false, failure: { kind: 'no-eligible-version' } });
     const noTimes = document({ '1.0.0': {} });
     delete noTimes.time;
-    expect(selectPublished(noTimes, 'dep-guard', NOW, 7)).toEqual({ ok: false, failure: { kind: 'no-eligible-version' } });
-    expect(selectPublished({ ...noTimes, time: 'soon' }, 'dep-guard', NOW, 7)).toEqual({
+    expect(selectPublished(noTimes, 'dep-guard', NOW)).toEqual({ ok: false, failure: { kind: 'no-eligible-version' } });
+    expect(selectPublished({ ...noTimes, time: 'soon' }, 'dep-guard', NOW)).toEqual({
       ok: false,
       failure: { kind: 'no-eligible-version' },
     });
@@ -179,6 +197,7 @@ describe('what counts as published: the age rule', () => {
       version: '1.0.0',
       publishedAt: daysAgo(100),
       newer: null,
+      ...NOTHING_ELSE,
     });
   });
 
@@ -188,6 +207,8 @@ describe('what counts as published: the age rule', () => {
       version: '1.0.0',
       publishedAt: daysAgo(100),
       newer: null,
+      ...NOTHING_ELSE,
+      deprecated: ['1.1.0', '1.2.0'],
     });
     expect(select({ '1.0.0': {}, '1.1.0': { deprecated: '' } })).toMatchObject({ version: '1.1.0' });
     expect(select({ '1.0.0': {}, '1.1.0': { deprecated: false } })).toMatchObject({ version: '1.1.0' });
@@ -204,19 +225,20 @@ describe('what counts as published: the age rule', () => {
     // A version whose entry is not an object is not counted either.
     versions['8.0.0'] = 'yes';
     time['8.0.0'] = daysAgo(100);
-    expect(selectPublished(hostile, 'dep-guard', NOW, 7)).toEqual({
+    expect(selectPublished(hostile, 'dep-guard', NOW)).toEqual({
       ok: true,
       version: '1.0.0',
       publishedAt: daysAgo(100),
       newer: null,
+      ...NOTHING_ELSE,
     });
   });
 
   it('refuses a document that is not this package or has no versions object', () => {
     const unparseable = { ok: false, failure: { kind: 'unparseable' } };
-    expect(selectPublished(document({ '1.0.0': {} }, '@vaultcompass/conductor'), 'dep-guard', NOW, 7)).toEqual(unparseable);
+    expect(selectPublished(document({ '1.0.0': {} }, '@vaultcompass/conductor'), 'dep-guard', NOW)).toEqual(unparseable);
     for (const value of [null, 'text', 7, [], { name: FAMILY_PACKAGES['dep-guard'] }, { name: FAMILY_PACKAGES['dep-guard'], versions: ['1.0.0'] }]) {
-      expect(selectPublished(value, 'dep-guard', NOW, 7)).toEqual(unparseable);
+      expect(selectPublished(value, 'dep-guard', NOW)).toEqual(unparseable);
     }
   });
 });
@@ -247,6 +269,7 @@ describe('one lookup', () => {
       let read = false;
       const get: HttpGet = async () => ({
         status,
+        date: null,
         body: (async function* () {
           read = true;
           yield Buffer.from(JSON.stringify(document({ '1.0.0': {} })));
@@ -261,13 +284,14 @@ describe('one lookup', () => {
     for (const body of ['<html>busy</html>', '', '{"name":', 'null']) {
       expect(await lookup(answering(body).get)).toEqual({ ok: false, failure: { kind: 'unparseable' } });
     }
-    const none: HttpGet = async () => ({ status: 200, body: null });
+    const none: HttpGet = async () => ({ status: 200, date: null, body: null });
     expect(await lookup(none)).toEqual({ ok: false, failure: { kind: 'unparseable' } });
   });
 
   it('is network-error when the body breaks off while it is read', async () => {
     const get: HttpGet = async () => ({
       status: 200,
+      date: null,
       body: (async function* () {
         yield Buffer.from('{"name":');
         throw new Error('socket hang up');
@@ -280,6 +304,7 @@ describe('one lookup', () => {
     let produced = 0;
     const endless: HttpGet = async () => ({
       status: 200,
+      date: null,
       body: (async function* () {
         const chunk = Buffer.alloc(1024 * 1024, 0x20);
         for (;;) {
@@ -304,7 +329,7 @@ describe('one lookup', () => {
       signalSeen = signal;
       return new Promise<HttpResponse>(() => {});
     };
-    expect(await lookup(silent, { timeoutMs: 40 })).toEqual({ ok: false, failure: { kind: 'timeout', seconds: 0.04 } });
+    expect(await lookup(silent, { lookupTimeoutMs: 40 })).toEqual({ ok: false, failure: { kind: 'timeout', seconds: 0.04 } });
     expect(signalSeen?.aborted).toBe(true);
   });
 
@@ -313,26 +338,42 @@ describe('one lookup', () => {
       new Promise<HttpResponse>((_resolve, reject) => {
         signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
       });
-    expect(await lookup(aborting, { timeoutMs: 40 })).toEqual({ ok: false, failure: { kind: 'timeout', seconds: 0.04 } });
+    expect(await lookup(aborting, { lookupTimeoutMs: 40 })).toEqual({ ok: false, failure: { kind: 'timeout', seconds: 0.04 } });
 
     const stalling: HttpGet = async () => ({
       status: 200,
+      date: null,
       body: (async function* () {
         yield Buffer.from('{');
         await new Promise<void>(() => {});
       })(),
     });
-    expect(await lookup(stalling, { timeoutMs: 40 })).toEqual({ ok: false, failure: { kind: 'timeout', seconds: 0.04 } });
+    expect(await lookup(stalling, { lookupTimeoutMs: 40 })).toEqual({ ok: false, failure: { kind: 'timeout', seconds: 0.04 } });
   });
 
   it('aborts its signal once it has an answer, so nothing more is read', async () => {
     let signalSeen: AbortSignal | undefined;
     const get: HttpGet = async (_url, signal) => {
       signalSeen = signal;
-      return { status: 503, body: chunksOf('busy') };
+      return { status: 503, date: null, body: chunksOf('busy') };
     };
     await lookup(get);
     expect(signalSeen?.aborted).toBe(true);
+  });
+
+  it('is clock-mismatch when the Date header is more than a day from this clock, either way', async () => {
+    for (const offset of [-DAY - 1000, DAY + 1000]) {
+      const { get } = answering(document({ '1.0.0': {} }), new Date(NOW + offset).toUTCString());
+      expect(await lookup(get)).toEqual({ ok: false, failure: { kind: 'clock-mismatch' } });
+    }
+  });
+
+  it('goes on when the Date header is within a day of this clock, missing, or no date', async () => {
+    for (const date of [new Date(NOW - DAY).toUTCString(), new Date(NOW + DAY).toUTCString(), null, '', 'HOSTILE']) {
+      const result = await lookup(answering(document({ '1.0.0': {} }), date).get);
+      expect(result).toMatchObject({ ok: true, version: '1.0.0' });
+      expect(JSON.stringify(result)).not.toContain('HOSTILE');
+    }
   });
 });
 
@@ -347,7 +388,7 @@ describe('the real call', () => {
     const seen: unknown[][] = [];
     globalThis.fetch = (async (...args: unknown[]) => {
       seen.push(args);
-      return new Response('{"ok":true}', { status: 203 });
+      return new Response('{"ok":true}', { status: 203, headers: { date: 'Mon, 15 Jun 2026 12:00:00 GMT' } });
     }) as typeof fetch;
     const controller = new AbortController();
 
@@ -361,6 +402,7 @@ describe('the real call', () => {
     expect(init.redirect).toBe('error');
     expect(init.signal).toBe(controller.signal);
     expect(response.status).toBe(203);
+    expect(response.date).toBe('Mon, 15 Jun 2026 12:00:00 GMT');
     const parts: Buffer[] = [];
     for await (const chunk of response.body ?? []) {
       parts.push(Buffer.from(chunk));

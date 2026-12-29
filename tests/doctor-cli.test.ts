@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { DOCTOR_STATES } from '../src/doctor.js';
 import { childEnv, shimGit } from './helpers/child-env.js';
-import { CLEAN_DEP_GUARD, stubGate } from './helpers/stub-gate.js';
+import { CLEAN_DEP_GUARD, CLEAN_INTENT_GUARD, CLEAN_VAULT_GUARD, stubGate } from './helpers/stub-gate.js';
 
 // The doctor command through the built CLI, and the boundary that keeps the
-// registry lookup out of every other command.
+// registry lookup out of every other command. Which source file may import
+// what is in tests/doctor-import-graph.test.ts.
 //
 // NO TEST HERE REACHES A NETWORK. The spawned CLI is started with a preload
 // module that replaces the global fetch with one that answers from a file
@@ -99,14 +101,14 @@ function fakeRegistry(shelves: Record<string, Record<string, number> | { status:
   };
 }
 
-function runCli(cwd: string, args: string[], pathValue: string, env: Record<string, string> = {}, git = true) {
+function runCli(cwd: string, args: string[], pathValue: string, env: Record<string, string> = {}, git = true, cli = CONDUCTOR_CLI) {
   // run and init need git to find the repository root. doctor must not
   // start it, and the tests that hold that pass git = false, so the only
   // git on PATH is the marker program the test placed.
   if (git) {
     shimGit(pathValue);
   }
-  const result = spawnSync(process.execPath, [CONDUCTOR_CLI, ...args], {
+  const result = spawnSync(process.execPath, [cli, ...args], {
     cwd,
     encoding: 'utf8',
     // NODE_OPTIONS is replaced, never inherited: the jest run's own value
@@ -167,51 +169,11 @@ describe('the registry lookup is reachable from the doctor command only', () => 
   const sources = readdirSync(SRC)
     .filter((file) => file.endsWith('.ts'))
     .map((file) => ({ file, text: readFileSync(path.join(SRC, file), 'utf8') }));
-  /** Every module specifier a file names in an import or export, static or dynamic. */
-  const specifiers = (text: string): string[] => [
-    ...[...text.matchAll(/\b(?:import|export)\b[^'";]*?\bfrom\s*['"]([^'"]+)['"]/g)].map((match) => match[1] as string),
-    ...[...text.matchAll(/\bimport\s*['"]([^'"]+)['"]/g)].map((match) => match[1] as string),
-    ...[...text.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map((match) => match[1] as string),
-  ];
-
-  it('only src/doctor.ts imports the registry lookup', () => {
-    const importers = sources.filter(({ text }) => specifiers(text).some((each) => each.includes('registry-lookup'))).map(({ file }) => file);
-
-    expect(importers).toEqual(['doctor.ts']);
-  });
-
-  it('only src/cli.ts loads src/doctor.ts, once, with a dynamic import inside the doctor action', () => {
-    const importers = sources.filter(({ text }) => specifiers(text).some((each) => /(^|\/)doctor(\.js)?$/.test(each))).map(({ file }) => file);
-    expect(importers).toEqual(['cli.ts']);
-
-    const cli = sources.find(({ file }) => file === 'cli.ts')?.text ?? '';
-    // No static import or re-export of it, type-only or not: the module is
-    // not loaded until the action runs.
-    expect(cli).not.toMatch(/\bfrom\s*['"]\.\/doctor\.js['"]/);
-    expect(cli.match(/import\(\s*['"]\.\/doctor\.js['"]\s*\)/g)).toHaveLength(1);
-    const action = cli.indexOf(".command('doctor')");
-    const dynamic = cli.indexOf("import('./doctor.js')");
-    expect(action).toBeGreaterThan(-1);
-    expect(dynamic).toBeGreaterThan(action);
-    // And it is after the run command's whole definition, not inside it.
-    expect(action).toBeGreaterThan(cli.indexOf(".command('run')"));
-    // It is the only import() call in src at all, so no computed one could
-    // name the module instead.
-    expect(sources.filter(({ text }) => /\bimport\(/.test(text)).map(({ file }) => file)).toEqual(['cli.ts']);
-    expect(cli.match(/\bimport\(/g)).toHaveLength(1);
-  });
 
   it('no source file loads a module any other way: no require call and no createRequire', () => {
     const loading = sources.filter(({ text }) => /\brequire\s*\(|\bcreateRequire\b|\bprocess\.binding\b|\bimport\.meta\.resolve\b/.test(text)).map(({ file }) => file);
 
     expect(loading).toEqual([]);
-  });
-
-  it('no other source file names a network API', () => {
-    const network = /\bfetch\s*\(|['"]node:(?:https?|http2|net|tls|dns|dgram)['"]|['"](?:https?|http2|net|tls|dns|dgram|undici)['"]|\bWebSocket\b|\bXMLHttpRequest\b|\bEventSource\b/;
-    const naming = sources.filter(({ text }) => network.test(text)).map(({ file }) => file);
-
-    expect(naming).toEqual(['registry-lookup.ts']);
   });
 
   it('a run and an init make no request, through the built CLI', () => {
@@ -229,9 +191,57 @@ describe('the registry lookup is reachable from the doctor command only', () => 
     expect(help.status).toBe(0);
     expect(fake.requests()).toEqual([]);
     // The preload was live for those three: the same environment, on the
-    // doctor command, is asked four times.
+    // doctor command, is asked for conductor and the one enabled gate.
     runCli(dir, ['doctor'], bin, fake.env);
-    expect(fake.requests()).toHaveLength(4);
+    expect(fake.requests()).toHaveLength(2);
+  });
+
+  it('leaves run and init as they are with the lookup modules removed, and neither ever calls fetch', () => {
+    // A copy of the build without doctor.js and registry-lookup.js: a run
+    // that could reach either would fail to load it.
+    const copy = tempDir();
+    cpSync(path.join(CONDUCTOR_ROOT, 'dist'), path.join(copy, 'dist'), { recursive: true });
+    cpSync(path.join(CONDUCTOR_ROOT, 'schema'), path.join(copy, 'schema'), { recursive: true });
+    cpSync(path.join(CONDUCTOR_ROOT, 'package.json'), path.join(copy, 'package.json'));
+    symlinkSync(path.join(CONDUCTOR_ROOT, 'node_modules'), path.join(copy, 'node_modules'));
+    rmSync(path.join(copy, 'dist', 'doctor.js'));
+    rmSync(path.join(copy, 'dist', 'registry-lookup.js'));
+    const stripped = path.join(copy, 'dist', 'cli.js');
+
+    const dir = repo({
+      '.guardrails.yaml': [
+        'version: 1',
+        'gates:',
+        '  dependencies:',
+        '    product: dep-guard',
+        '  secrets:',
+        '    product: vault-guard',
+        '  intent:',
+        '    product: intent-guard',
+        '',
+      ].join('\n'),
+    });
+    const bin = tempDir();
+    stubGate(bin, 'dep-guard', { stdout: CLEAN_DEP_GUARD });
+    stubGate(bin, 'vault-guard', { stdout: CLEAN_VAULT_GUARD });
+    stubGate(bin, 'intent-guard', { stdout: CLEAN_INTENT_GUARD });
+    const fake = fakeRegistry(EVERYTHING_CURRENT);
+    const steady = (result: ReturnType<typeof runCli>): string => JSON.stringify(result).replace(/\b\d+(?:\.\d+)? ?m?s\b/g, 'TIME');
+    for (const args of [
+      ['run'],
+      ['run', '--verbose'],
+      ['run', '--format', 'sarif'],
+      ['run', '--staged', '--stage', 'commit'],
+      ['run', '--help'],
+      ['init', '--dry-run'],
+    ]) {
+      const whole = runCli(dir, args, bin, fake.env);
+      expect(steady(runCli(dir, args, bin, fake.env, true, stripped))).toBe(steady(whole));
+      expect(whole.status).toBe(0);
+    }
+    expect(fake.requests()).toEqual([]);
+    // And the copy really is missing them.
+    expect(runCli(dir, ['doctor'], bin, fake.env, true, stripped).status).toBe(2);
   });
 });
 
@@ -245,8 +255,7 @@ describe('conductor doctor through the CLI', () => {
     expect(own.status).toBe(0);
     expect(own.stderr).toBe('');
     for (const expected of [
-      '--min-age-days <days>',
-      '(default: "7")',
+      "not dep-guard's minAgeDays setting",
       '--json',
       '--run-policy-commands',
       '--project <dir>',
@@ -256,9 +265,14 @@ describe('conductor doctor through the CLI', () => {
       'policy-command-not-run',
       'Exit codes:',
       'Examples:',
-      'conductor doctor --json --min-age-days 0',
+      'conductor doctor --json',
     ]) {
       expect(own.stdout).toContain(expected);
+    }
+    expect(own.stdout).not.toContain('--min-age-days');
+    // Every state the report can print is in the help.
+    for (const state of DOCTOR_STATES) {
+      expect(own.stdout).toContain(state);
     }
   });
 
@@ -277,6 +291,7 @@ describe('conductor doctor through the CLI', () => {
         'vault-guard 2.0.0 (PATH), published 2.0.0: current.',
         'intent-guard 2.0.0 (PATH), published 2.0.0: current.',
         'conductor doctor: 4 current.',
+        "Published means on npm for at least 7 days: that is doctor's own window, not dep-guard's minAgeDays setting.",
         '',
       ].join('\n')
     );
@@ -351,7 +366,7 @@ describe('conductor doctor through the CLI', () => {
     expect(byDefault.stdout).toContain(
       'dep-guard (the policy command), published 2.0.0: policy-command-not-run. .guardrails.yaml names a command for it, and doctor does not run a program the repository names. Pass --run-policy-commands to run it with --version.'
     );
-    expect(byDefault.stdout).toContain('intent-guard, published 2.0.0: disabled.');
+    expect(byDefault.stdout).toContain('intent-guard: disabled.');
     expect(byDefault.stdout).toContain('conductor doctor: 2 current, 1 disabled, 1 policy-command-not-run.');
     expect(byDefault.status).toBe(0);
     expect(existsSync(marker)).toBe(false);
@@ -383,7 +398,7 @@ describe('conductor doctor through the CLI', () => {
       // one reported) with no git on PATH but the marker ones.
       expect(result.stdout).toContain('dep-guard 2.0.0 (node_modules/.bin), published 2.0.0: current.');
       expect(result.stdout).toContain('conductor doctor: 4 current.');
-      expect(result.stdout).not.toContain('not in a git repository');
+      expect(result.stdout).not.toContain('No policy was read');
       expect(result.status).toBe(0);
     }
     const viaProject = runCli(tempDir(), ['doctor', '--project', path.join(dir, 'sub')], pathValue, fake.env, false);
@@ -450,12 +465,12 @@ describe('conductor doctor through the CLI', () => {
   it('prints one line of JSON under --json, with the exit code in it', () => {
     const fake = fakeRegistry({ ...EVERYTHING_CURRENT, 'vault-guard': { '2.1.0': 30 } });
 
-    const result = runCli(repo(), ['doctor', '--json', '--min-age-days', '10'], allGates(tempDir()), fake.env);
+    const result = runCli(repo(), ['doctor', '--json'], allGates(tempDir()), fake.env);
 
     expect(result.stdout.trimEnd().split('\n')).toHaveLength(1);
-    const report = JSON.parse(result.stdout) as { schema: string; minAgeDays: number; exitCode: number; packages: Array<{ name: string; state: string }> };
+    const report = JSON.parse(result.stdout) as { schema: string; minimumReleaseAgeDays: number; exitCode: number; packages: Array<{ name: string; state: string }> };
     expect(report.schema).toBe('conductor-doctor/1');
-    expect(report.minAgeDays).toBe(10);
+    expect(report.minimumReleaseAgeDays).toBe(7);
     expect(report.packages.map((each) => each.name + ' ' + each.state)).toEqual([
       'conductor current',
       'dep-guard current',
@@ -466,30 +481,42 @@ describe('conductor doctor through the CLI', () => {
     expect(result.status).toBe(1);
   });
 
-  it('works outside a repository, from PATH alone', () => {
+  it('outside a repository, reads no policy file from the directory or its parent, starts no git, and works from PATH alone', () => {
     const fake = fakeRegistry(EVERYTHING_CURRENT);
-    const outside = tempDir();
+    const parent = tempDir();
+    const outside = path.join(parent, 'plain');
     mkdirSync(path.join(outside, 'node_modules', '.bin'), { recursive: true });
+    // Either file, if it were read, would disable every gate.
+    for (const dir of [parent, outside]) {
+      writeFileSync(path.join(dir, '.guardrails.yaml'), ['version: 1', 'gates:', '  dependencies:', '    product: dep-guard', '    enabled: false', ''].join('\n'));
+    }
+    const bin = allGates(tempDir());
+    const marker = path.join(tempDir(), 'started.log');
+    markerProgram(path.join(bin, 'git'), marker, 'git version 9.9.9');
 
-    const result = runCli(outside, ['doctor'], allGates(tempDir()), fake.env);
+    const result = runCli(outside, ['doctor'], bin, fake.env, false);
 
-    expect(result.stdout).toContain(
-      'conductor doctor: not in a git repository, so the gates were looked for on PATH only, and only a program under the working directory is not run.'
+    expect(result.stdout.split('\n')[0]).toBe(
+      'No policy was read: this directory is not inside a git repository. So no gate is known to be enabled. The gates were looked for on PATH only, and only a program under the working directory is not run.'
     );
     expect(result.stdout).toContain('conductor doctor: 4 current.');
+    expect(result.stdout).toContain('gitleaks: not found on PATH.\nosv-scanner: not found on PATH.\n');
     expect(result.status).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+
+    // A gate that is not installed does not raise the exit code here, and does in a repository.
+    expect(runCli(outside, ['doctor'], tempDir(), fake.env, false).status).toBe(0);
+    expect(runCli(repo(), ['doctor'], tempDir(), fake.env, false).status).toBe(1);
   });
 
-  it('refuses a --min-age-days that is not a whole number of days, and a --project that is not a repository, with exit 2 and no request', () => {
+  it('refuses --min-age-days, which is no option, and a --project that is not a repository, with exit 2 and no request', () => {
     const fake = fakeRegistry(EVERYTHING_CURRENT);
     const bin = allGates(tempDir());
 
-    for (const value of ['-1', '1.5', 'seven', '', '3651', '07']) {
-      const result = runCli(repo(), ['doctor', '--min-age-days=' + value], bin, fake.env);
-      expect(result.stderr).toBe('conductor: --min-age-days must be a whole number of days from 0 to 3650.\n');
-      expect(result.stdout).toBe('');
-      expect(result.status).toBe(2);
-    }
+    const window = runCli(repo(), ['doctor', '--min-age-days', '0'], bin, fake.env);
+    expect(window.stderr).toContain("unknown option '--min-age-days'");
+    expect(window.stdout).toBe('');
+    expect(window.status).toBe(2);
     const missing = runCli(repo(), ['doctor', '--project', path.join(tempDir(), 'nowhere')], bin, fake.env);
     expect(missing.stderr).toContain('--project');
     expect(missing.status).toBe(2);

@@ -49,8 +49,9 @@ against the previous version is a major release:
   [Commands](../commands.md).
 
 `conductor doctor` is not yet part of that surface. Its flags, its exit
-codes (0 nothing behind or missing, 1 behind or not installed, 2 a lookup
-failed or a version could not be read), its eight state words and its
+codes (0 nothing to do, 1 behind, deprecated or not installed, 2 a lookup
+failed or an installed version could not be read or is not published), its
+eleven state words and its
 `--json` shape (`conductor-doctor/1`) are
 provisional in the release that first ships it, and may change in a minor
 release with a CHANGELOG entry. They join the list above in a later release,
