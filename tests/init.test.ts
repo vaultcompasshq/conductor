@@ -1374,6 +1374,50 @@ describe('hook collisions', () => {
     }
   });
 
+  /** Exit status of an sh script in which `conductor` and `own-check` exit as given. */
+  const shStatus = (script: string, conductor: number, ownCheck: number): number | null => {
+    const bin = tempDir();
+    for (const [name, status] of [['conductor', conductor], ['own-check', ownCheck]] as const) {
+      writeFileSync(path.join(bin, name), `#!/bin/sh\nexit ${status}\n`);
+      chmodSync(path.join(bin, name), 0o755);
+    }
+    return spawnSync('/bin/sh', ['-c', script], { env: { PATH: bin } }).status;
+  };
+
+  // An adopter followed the old advice, and a commit their own type check
+  // failed on went through: the hook's status was the umbrella's alone.
+  it("gives a sh hook a line that leaves the hook's own check able to stop the commit", () => {
+    const repo = gitRepo();
+    mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+    writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nown-check\n');
+    const guidance = init(repo).conflicts[0].guidance;
+
+    const line = /put this line above its first command: "([^"]+)"/.exec(guidance)?.[1] as string;
+    expect(line).toBe('conductor run --staged --stage commit || exit $?');
+    expect(guidance).toContain('Do not add conductor as the last line instead');
+    const merged = `${line}\nown-check\n`;
+    expect(shStatus(merged, 0, 0)).toBe(0);
+    expect(shStatus(merged, 0, 1)).toBe(1);
+    expect(shStatus(merged, 2, 0)).toBe(2);
+  });
+
+  it('joins the umbrella to an existing entry so that either failure stops the commit', () => {
+    const repo = gitRepo();
+    writeFileSync(
+      path.join(repo, 'package.json'),
+      JSON.stringify({ 'simple-git-hooks': { 'pre-commit': 'npx lint-staged' } })
+    );
+    const guidance = init(repo).conflicts[0].guidance;
+
+    const example = /for example "(npx lint-staged[^"]+)"/.exec(guidance)?.[1] as string;
+    expect(guidance).toContain('Do not join them with a semicolon or a line break');
+    expect(guidance).not.toContain('as its own command');
+    const merged = example.replace('npx lint-staged', 'own-check');
+    expect(shStatus(merged, 0, 0)).toBe(0);
+    expect(shStatus(merged, 0, 1)).toBe(1);
+    expect(shStatus(merged, 2, 0)).toBe(2);
+  });
+
   it('does not overwrite a foreign hook even with --adopt', () => {
     const repo = gitRepo();
     mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });

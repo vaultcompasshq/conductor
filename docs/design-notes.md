@@ -483,10 +483,11 @@ The refusal points at the entry to edit rather than offering to edit it,
 because init writes a hook, a policy file and a manifest, and the manifest is
 what makes `--revert` honest: a merge into somebody's package.json has no
 revert story that is not a guess about which later edits were theirs. The
-guidance says to put the umbrella last and as its own command, never chained
-behind `&&`, because a chain stops at the first failure: an umbrella in front
-hides the other command's verdict, and one behind an `&&` never runs at all
-once anything ahead of it fails.
+guidance says to keep what the entry already runs and join the umbrella on the
+end with `&&`, so the commit stops when either fails. After a semicolon the
+hook would exit with the umbrella's status alone, and the project's own check
+would no longer stop a commit. The cost of `&&` is that the umbrella does not
+run on a commit that check has already stopped.
 
 ## The report
 

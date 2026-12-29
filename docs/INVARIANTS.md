@@ -3833,10 +3833,22 @@ with `--hook` a hook too, and the manifest is what makes `--revert` honest;
 an edit merged into somebody's package.json has no revert story that is not
 a guess about which of their later edits were theirs. The guidance says a
 later release
-may offer to, and says to put the umbrella LAST and as its own command
-rather than chained behind `&&`: a chain stops at the first failure, so an
-umbrella in front hides the other command's verdict and one behind an `&&`
-never runs once anything ahead of it fails.
+may offer to, and says to keep what is in the entry and join the umbrella on
+the end with `&&`, so that the commit stops when either fails.
+
+NO HOOK ADVICE MAY WEAKEN THE HOOK IT IS ADDED TO. A hook's exit status is
+its last command's, so an umbrella added after a semicolon or on a last line
+of its own makes a failing check above it pass. The guidance once said "as
+its own command rather than chained behind `&&`", and following it let a
+commit with a type error through. What `&&` costs is only that the umbrella
+does not run on a commit the project's own check has already stopped. For a
+sh hook of somebody's own (src/init-hook-detect.ts#foreignGuidance) the
+umbrella goes above the first command as
+`conductor run --staged --stage commit || exit $?`, which leaves the rest of
+the hook, and its exit status, as they were. Both forms are run under sh by
+tests/init.test.ts ("gives a sh hook a line that leaves the hook's own check
+able to stop the commit") and tests/init.test.ts ("joins the umbrella to an
+existing entry so that either failure stops the commit").
 
 Pinned by tests/init.test.ts ("refuses on a bare clone that only DECLARES %s, with no hook file yet") (the bare clone: the key alone, with no
 hook file, for both managers), tests/init.test.ts ("does not let --force override the %s refusal") (`--force` and `--adopt` together do
@@ -6455,7 +6467,9 @@ shows an ordinary pull request's change twice under an Actions-style merge,
 so `normalizeGitleaks` (src/normalize.ts) collapses entries sharing rule,
 file, line and column to the earliest-dated one and lists the other commits
 in `details.alsoIn`. Both are pinned against the real binary in
-tests/external-gates.real.e2e.test.ts.
+tests/external-gates.real.e2e.test.ts. The text report prints those ids whole
+(src/output-text.ts#gitleaksLines), because `.gitleaksignore` ignores a short
+one: tests/readable-reports.test.ts ("prints every also-in commit id whole").
 
 GITLEAKS LOGS AT INFO, ALWAYS. The ERR-line check above depends on gitleaks
 printing its errors, so the umbrella passes `--log-level info` and reserves

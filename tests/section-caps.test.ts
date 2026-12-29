@@ -444,7 +444,7 @@ describe('each capped field', () => {
   it('is cut in a list of commits: the items of "also in", at most the row cap', () => {
     const alsoIn = Array.from({ length: SECTION_ROWS_MAX + 2 }, () => 'abcdef0123');
     const text = render(gitleaks({ details: { alsoIn } }));
-    expect(text).toContain(`abcdef0, 2 more item(s), not shown here: ${SARIF}\n`);
+    expect(text).toContain(`abcdef0123, 2 more item(s), not shown here: ${SARIF}\n`);
   });
 
   it('is cut in the grouped manifests of the partial results, on the head line and in the list', () => {

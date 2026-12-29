@@ -250,6 +250,33 @@ any of the standalone config files simple-git-hooks reads. Their hook text
 lives in package.json, which conductor does not write, so the guidance names
 the entry to add and `--force` does not override the refusal.
 
+**Adding conductor to a hook you already have.** A hook's exit status is its
+last command's, so conductor added after a semicolon, or as a new last line,
+can switch off the check that was there. Two forms keep it:
+
+- In a plain `sh` hook, or a tracked `.husky/pre-commit`, put conductor above
+  the first command and leave the rest as it is:
+
+  ```sh
+  #!/bin/sh
+  conductor run --staged --stage commit || exit $?
+  npm run lint
+  ```
+
+- In a one-line entry (simple-git-hooks, yorkie), join it on the end with
+  `&&`:
+
+  ```json
+  { "simple-git-hooks": { "pre-commit": "npx lint-staged && conductor run --staged --stage commit" } }
+  ```
+
+**husky before version 5** takes its hooks from its own configuration
+(`husky.hooks` in package.json for husky 1 to 4) and never runs
+`.husky/pre-commit`. On a clone where `core.hooksPath` is not set, init reads
+the husky range in package.json: below 5 it still writes the file and says that nothing runs it
+and what to do; when the range does not name one major version (`latest`,
+`>=4`, `catalog:`) it says it could not tell.
+
 That refusal applies only where git actually runs `.git/hooks`. Both managers
 write that directory and neither reads `core.hooksPath`, so a repository that
 has pointed git somewhere else has taken their file out of play, and init
@@ -326,8 +353,9 @@ without it. `conductor init --json` carries it in `notes`.
   many more there are; every count, the verdict and SARIF include all of
   them. `--verbose` also lists the lockfiles behind an osv-scanner line
   that groups one advisory across several ("lodash@4.17.20 2 lockfiles
-  fix 4.17.21"). A gitleaks finding shows its short commit and the
-  fingerprint `.gitleaksignore` takes. With or without `--verbose`, one
+  fix 4.17.21"). A gitleaks finding shows its short commit, the
+  fingerprint `.gitleaksignore` takes, and the full id of every other commit
+  it is "also in". With or without `--verbose`, one
   field in a gate's section (a message, a path, a package name, a rule id, a
   line of its stderr) that is over 4,000 characters is cut there and ends
   with `[truncated by conductor, N characters in total; ...]`. The notice

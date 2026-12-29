@@ -67,14 +67,40 @@ described on one page: [docs/rule-ids.md](docs/rule-ids.md).
 
 ## Quick start
 
-Install the umbrella and the three gates, look at what init would write, then
-write it with one pre-commit hook:
+With Node 22 or later, from the root of a git repository:
 
 ```sh
 npm install -g @vaultcompass/conductor @vaultcompass/dep-guard @vaultcompass/vault-guard @vaultcompass/intent-guard
-conductor init --hook --dry-run   # prints every file it would write, writes nothing
-conductor init --hook             # writes .guardrails.yaml, .guardrails/manifest.json and one pre-commit hook
+conductor init --dry-run   # prints every file it would write, writes nothing
+conductor init             # writes .guardrails.yaml and .guardrails/manifest.json
+conductor run              # runs every enabled gate and prints one report
 ```
+
+**Read the result.** A clean run prints one line that starts `conductor:
+clean, nothing blocked` and exits 0. Otherwise read the `verdict-token:` line
+at the top of the report: `blocked (N)` is exit 1, N findings to look at, and
+`could-not-run` is exit 2, a gate that could not check, with the reason
+beside its name ([every token](docs/commands.md#the-verdict-token)).
+
+**Your first run is red? Do this.** A local run judges all of git history and
+every lockfile, and every finding blocks, whatever its severity. That is the
+backlog, not what a pull request is judged on, and you can go on without
+clearing it:
+
+1. Rotate any key that was ever live. Then run `conductor run --stage commit`,
+   which leaves out history and advisories, and fix or accept what the
+   secrets gate still reports: it blocks every pull request until you do.
+2. Leave the old advisories and history findings for now. Under the policy
+   init writes, a pull request blocks on the advisories it introduces and on
+   secrets in the commits it adds, not on the ones already there.
+3. Commit `.guardrails.yaml` and add the workflow below with `advisory: true`
+   beside `stage:`, so findings are reported and do not fail the check.
+4. Work through the backlog later, in each tool's own file:
+   [the commands and the file formats](docs/adopter-runbook.md#record-reviewed-findings).
+   Advisories are recorded by hand, one entry each.
+
+**Check every commit too (optional).** `conductor init --hook` adds one
+pre-commit hook; put `--dry-run` after it to look first.
 
 Init also adds a `.guardrails/` line to `.gitignore` when it is missing
 (the dry run lists it), and it turns on the gitleaks and osv-scanner gates
@@ -612,11 +638,15 @@ first pull request gets switched off. The order that works:
 
 3. **Accept an old history finding.** A secret that is already in history and
    already rotated stays in every history scan. Put its fingerprint on its own
-   line in a `.gitleaksignore` file at the repository root. gitleaks' own
-   report carries the fingerprint, in the form `commit:path:rule:line`:
+   line in a `.gitleaksignore` file at the repository root.
+   `conductor run --gate secrets-history --verbose` prints it under each
+   finding after the word `fingerprint`, in the form `commit:file:rule:line`,
+   with the full commit id (gitleaks does not match a short one). For a
+   finding "also in" one more commit, that is two lines:
 
    ```
    0a1b2c3d4e5f60718293a4b5c6d7e8f901234567:docs/example.md:generic-api-key:12
+   89abcdef0123456789abcdef0123456789abcdef:docs/example.md:generic-api-key:12
    ```
 
    conductor reads `.gitleaksignore` from the base branch on a pull request,

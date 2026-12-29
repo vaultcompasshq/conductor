@@ -126,7 +126,7 @@ the hook, and exits 2 for that reason alone:
 conductor init: wrote everything except the pre-commit hook, which was refused.
   wrote .guardrails.yaml (create)
   refused .git/hooks/pre-commit (foreign-hook)
-    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
+    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, put this line above its first command: "conductor run --staged --stage commit || exit $?". What the hook already runs then stops the commit as before. Do not add conductor as the last line instead: a hook's exit status is its last command's, so a check above it could fail and no longer stop the commit. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
 ```
 
 Those are three of its lines; the last one says `.guardrails.yaml is in
@@ -499,8 +499,39 @@ the check is advisory.
 | dependencies (dep-guard) | `.dep-guard.baseline.json` at the repository root | A JSON file of accepted fingerprints, `{"version": 1, "fingerprints": [...]}`. You write it by hand; each finding in dep-guard's own JSON output carries its fingerprint. To accept a package everywhere, use `allow` in `.dep-guard.json` instead. See dep-guard's [configuration](https://github.com/vaultcompasshq/dep-guard/blob/main/docs/configuration.md). |
 | secrets (vault-guard) | `.vault-guard.baseline.json` at the repository root | `vault-guard baseline` lists what would be accepted and writes nothing. `vault-guard baseline --write` writes the file. Critical findings are refused unless you pass `--include-critical`: rotate those instead. See the [vault-guard README](https://github.com/vaultcompasshq/vault-guard). |
 | intent (intent-guard) | The contract itself, `.intent-guard/intent-contract.yaml` | intent-guard has no ignore file. A change the contract does not allow is recorded by changing the contract, on the base branch. A judged pull request that retires or replaces a frozen contract is refused by the gate and needs an administrator to merge it. See [Intent at a pull request](intent-at-a-pull-request.md). |
-| secrets-history (gitleaks) | `.gitleaksignore` at the repository root | One fingerprint per line, in the form `commit:file:rule:line`. The report prints the fingerprint for each gitleaks finding with `--verbose`, and so does the pull request comment. Add one line per commit the finding lists, its own and each "also in". For rule tuning and path allowlists use `.gitleaks.toml`. |
+| secrets-history (gitleaks) | `.gitleaksignore` at the repository root | One fingerprint per line, in the form `commit:file:rule:line`, with the full commit id. The report prints it under each gitleaks finding (`--verbose` lists them all), and so does the pull request comment. Add one line per commit the finding lists: its fingerprint, then the same line with each "also in" id in place of the first. For rule tuning and path allowlists use `.gitleaks.toml`. |
 | vulnerabilities (osv-scanner) | `osv-scanner.toml` at the repository root | An `[[IgnoredVulns]]` entry with a reason and an `ignoreUntil` date. See the [osv-scanner configuration docs](https://google.github.io/osv-scanner/configuration/). Only the root file is read from the base on a pull request. |
+
+**The command that prints what each file needs.** Run these from the
+repository root:
+
+| Gate | Command | What to copy |
+| --- | --- | --- |
+| dependencies | `dep-guard scan --format json` | `fingerprint` of each entry in `findings`, into `fingerprints`. conductor's own report does not print it, with or without `--verbose`. |
+| secrets | `vault-guard baseline`, then `vault-guard baseline --write` | Nothing: the second command writes the file. |
+| secrets-history | `conductor run --gate secrets-history --verbose` | The `fingerprint` under each finding, plus one line per "also in" id. |
+| vulnerabilities | `conductor run --gate vulnerabilities --verbose` | The advisory id: what follows `osv-scanner/` on the finding's line. |
+
+For the last two, by hand:
+
+```
+# .gitleaksignore: one finding that the report says is "also in" one more commit
+0a1b2c3d4e5f60718293a4b5c6d7e8f901234567:docs/example.md:generic-api-key:12
+89abcdef0123456789abcdef0123456789abcdef:docs/example.md:generic-api-key:12
+```
+
+```toml
+# osv-scanner.toml: one entry per advisory
+[[IgnoredVulns]]
+id = "GHSA-35jh-r3h4-6jhm"
+ignoreUntil = 2027-03-31
+reason = "reviewed: only the test runner uses it"
+```
+
+conductor has no command that writes these entries, so
+a large advisory backlog is one entry per advisory. You do not have to clear
+it to go on: with `present-on-base: report`, a pull request does not block on
+an advisory the base branch already has.
 
 **Whole folders of fixtures.** To leave a folder out, not one finding at a
 time, each of the two npm gates has a path list in its own config file at

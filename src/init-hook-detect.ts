@@ -336,6 +336,71 @@ export function declaredHusky(root: string): string | null {
   return null;
 }
 
+/** One plain version or caret or tilde range, and nothing that could name two majors. */
+const ONE_MAJOR = /^[\^~]?v?(\d{1,4})(?:\.(?:\d{1,9}|[x*])){0,2}$/;
+
+/**
+ * What the husky range in package.json says about .husky/pre-commit, the
+ * file init writes. husky runs it from version 5 on; an older one takes its
+ * hooks from its own configuration and never reads that file, so "husky will
+ * run this" is a promise init can only make when it knows the version.
+ *
+ * Read from the declared range and nothing else, and only when the range can
+ * mean one major: ">=4", "4 || 9", "latest" and "catalog:" are `unknown`. No
+ * dependency at all (a prepare script, a tracked .husky directory) is
+ * `null`: there is no version to speak of.
+ */
+export type HuskyVersion = { kind: 'unknown' } | { kind: 'known'; range: string; runsTrackedHook: boolean };
+
+export function declaredHuskyVersion(root: string): HuskyVersion | null {
+  const raw = readIfExists(path.join(root, 'package.json'));
+  if (raw === undefined) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) {
+    return null;
+  }
+  for (const key of ['devDependencies', 'dependencies']) {
+    const deps = (parsed as Record<string, unknown>)[key];
+    const range = isPlainObject(deps) ? (deps as Record<string, unknown>).husky : undefined;
+    if (range === undefined) {
+      continue;
+    }
+    const major = typeof range === 'string' ? ONE_MAJOR.exec(range.trim())?.[1] : undefined;
+    return major === undefined
+      ? { kind: 'unknown' }
+      : { kind: 'known', range: (range as string).trim(), runsTrackedHook: Number(major) >= 5 };
+  }
+  return null;
+}
+
+/** What init says beside a .husky/pre-commit it writes on a clone where husky has set nothing up. */
+export function freshHuskyDetail(declaredIn: string, version: HuskyVersion | null): string {
+  if (version?.kind === 'known' && !version.runsTrackedHook) {
+    return (
+      `husky is declared in ${declaredIn} as ${version.range}, and husky before version 5 never runs this file: it ` +
+      'takes its hooks from its own configuration (husky 1 to 4: "husky.hooks" in package.json). So commits are NOT ' +
+      'checked by it. Upgrade to husky 5 or later, or add "conductor run --staged --stage commit" to the pre-commit ' +
+      'entry husky reads, joined with && after anything already there'
+    );
+  }
+  const promise =
+    version?.kind === 'unknown'
+      ? "(husky's prepare script) and husky 5 or later will run this tracked file; init could not tell the husky " +
+        'version from package.json, and a husky before version 5 never runs it, so check yours'
+      : "(husky's prepare script) and husky will run this tracked file; .git/hooks would be bypassed then";
+  return (
+    `husky is declared in ${declaredIn} but has not been installed in this ` +
+    `clone (core.hooksPath is not set), so git runs nothing from here yet. Run your install ${promise}`
+  );
+}
+
 function isPlainObject(value: unknown): boolean {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -402,10 +467,12 @@ export function managedHooksGuidance(
     'guardrail it no longer has. No hook was written, and --force does not override this: that ' +
     `file was never conductor's to hold. To run the umbrella under ${manager}, set ${entry} ` +
     'to "conductor run --staged --stage commit" yourself, and ' +
-    `${reinstall}. If something is already in that entry, put the umbrella LAST, as its own ` +
-    'command rather than chained behind && : a chain stops at the first failure, so an ' +
-    "umbrella in front of it hides the other command's verdict and one behind an && never " +
-    `runs at all once anything ahead of it fails. conductor does not edit ${home}, so it ` +
+    `${reinstall}. If something is already in that entry, keep it and join the umbrella on the ` +
+    'end with && , for example "npx lint-staged && conductor run --staged --stage commit", so ' +
+    'the commit stops when either one fails. Do not join them with a semicolon or a line break: ' +
+    "a hook's exit status is its last command's, so what you already run would no longer stop " +
+    'the commit. When your own command fails first the umbrella has not run; it runs on the ' +
+    `next attempt. conductor does not edit ${home}, so it ` +
     'cannot do that for you; a later release may offer to. ' +
     exitCodes
   );
@@ -444,7 +511,10 @@ function isFile(file: string): boolean {
 export function foreignGuidance(relPath: string): string {
   return (
     `${relPath} already exists and was not written by conductor init. Merge ` +
-    '"conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. Init never replaces a hook it does not ' +
+    '"conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, put ' +
+    'this line above its first command: "conductor run --staged --stage commit || exit $?". What the hook already ' +
+    "runs then stops the commit as before. Do not add conductor as the last line instead: a hook's exit status is " +
+    "its last command's, so a check above it could fail and no longer stop the commit. Init never replaces a hook it does not " +
     "recognise, because that hook is somebody's working setup."
   );
 }

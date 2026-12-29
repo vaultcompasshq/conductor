@@ -96,6 +96,8 @@ import {
   INTENT_GUARD_HOOK_MARKER,
   MANAGED_HOOK_MARKER,
   declaredHusky,
+  declaredHuskyVersion,
+  freshHuskyDetail,
   declaredManagedHooks,
   detectGateHook,
   detectGeneratedHook,
@@ -2612,9 +2614,7 @@ export function planInit(options: InitOptions): InitResult {
       // here, where it informs, rather than tested in the rule, where it
       // would send a cleaned repository back into the trap.
       detail: huskyDeclaredIn !== null
-        ? `${created}: husky is declared in ${huskyDeclaredIn} but has not been installed in this ` +
-          'clone (core.hooksPath is not set), so git runs nothing from here yet. Run your install ' +
-          "(husky's prepare script) and husky will run this tracked file; .git/hooks would be bypassed then"
+        ? `${created}: ${freshHuskyDetail(huskyDeclaredIn, declaredHuskyVersion(root))}`
         : husky
         ? `${created}: husky runs ${path
             .relative(root, executedHookPath)
