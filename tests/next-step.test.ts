@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 
+import { buildProgram } from '../src/cli.js';
 import {
   NEXT_STEP_DOCS,
   controlChangesPointer,
@@ -263,6 +264,28 @@ describe('what a next-step line points at', () => {
       }
     }
     expect(help.stdout).toMatch(/--gate <role>/);
+  });
+});
+
+describe("the README's Quick start", () => {
+  it('names only commands and flags the CLI has', () => {
+    const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    const start = readme.indexOf('\n## Quick start\n');
+    expect(start).toBeGreaterThan(-1);
+    const section = readme.slice(start, readme.indexOf('\n## ', start + 1));
+    // The lines of its sh block, without their comments, then the code spans in its prose.
+    const block = [...section.matchAll(/^conductor (.+?)(?: +#.*)?$/gm)].map((match) => match[1] as string);
+    const prose = section.replace(/^```[\s\S]*?^```$/gm, '').replace(/\s+/g, ' ');
+    const spans = [...prose.matchAll(/`conductor ([^`]+)`/g)].map((match) => match[1] as string);
+    expect(block).toEqual(['init --dry-run', 'init', 'run']);
+    expect(spans).toEqual(['run --stage commit', 'init --hook']);
+    for (const line of [...block, ...spans]) {
+      const [name, ...args] = line.split(' ');
+      const command = buildProgram().commands.find((candidate) => candidate.name() === name);
+      // Parsed by the CLI's own definition and not run: nothing left over, no flag it does not know.
+      expect([line, command?.parseOptions(args)]).toEqual([line, { operands: [], unknown: [] }]);
+      expect([undefined, 'commit', 'push', 'ci']).toContain(command?.opts().stage);
+    }
   });
 });
 

@@ -380,15 +380,48 @@ export function declaredHuskyVersion(root: string): HuskyVersion | null {
   return null;
 }
 
+/** Why a husky older than 5 leaves .husky/pre-commit unrun, and what to do, with no full stop. */
+function oldHuskyText(declared: string, file: string): string {
+  return (
+    `${declared}, and husky before version 5 never runs ${file}: it ` +
+    'takes its hooks from its own configuration (husky 1 to 4: "husky.hooks" in package.json). So commits are NOT ' +
+    'checked by it. Upgrade to husky 5 or later, or add "conductor run --staged --stage commit" to the pre-commit ' +
+    'entry husky reads, joined with && after anything already there'
+  );
+}
+
+/** The fix for a .husky/pre-commit of init's that git does not run: husky's install, where that makes it run. */
+export function inactiveHuskyFix(version: HuskyVersion | null): string {
+  if (version?.kind === 'known' && !version.runsTrackedHook) {
+    return `${oldHuskyText(`package.json declares husky ${version.range}`, 'that file')}.`;
+  }
+  if (version?.kind === 'unknown') {
+    return (
+      "Run your install (husky's prepare script), and husky 5 or later will run it; the husky version could not be " +
+      'told from package.json, and a husky before version 5 never runs it, so check yours.'
+    );
+  }
+  return "Run your install (husky's prepare script), which makes husky run it.";
+}
+
+/** What the refusal of somebody's own .husky/pre-commit adds on a clone where husky has set nothing up. */
+export function foreignHuskyNote(version: HuskyVersion | null): string {
+  if (version?.kind === 'known' && !version.runsTrackedHook) {
+    return ` Note that ${oldHuskyText(`package.json declares husky ${version.range}`, 'that hook')}.`;
+  }
+  return (
+    ' Note that husky is not installed in this clone (core.hooksPath is not set), so that hook ' +
+    "does not run at all until the install (husky's prepare script) has run" +
+    (version?.kind === 'unknown'
+      ? ', and then only under husky 5 or later; the husky version could not be told from package.json, so check yours.'
+      : '.')
+  );
+}
+
 /** What init says beside a .husky/pre-commit it writes on a clone where husky has set nothing up. */
 export function freshHuskyDetail(declaredIn: string, version: HuskyVersion | null): string {
   if (version?.kind === 'known' && !version.runsTrackedHook) {
-    return (
-      `husky is declared in ${declaredIn} as ${version.range}, and husky before version 5 never runs this file: it ` +
-      'takes its hooks from its own configuration (husky 1 to 4: "husky.hooks" in package.json). So commits are NOT ' +
-      'checked by it. Upgrade to husky 5 or later, or add "conductor run --staged --stage commit" to the pre-commit ' +
-      'entry husky reads, joined with && after anything already there'
-    );
+    return oldHuskyText(`husky is declared in ${declaredIn} as ${version.range}`, 'this file');
   }
   const promise =
     version?.kind === 'unknown'
@@ -471,7 +504,9 @@ export function managedHooksGuidance(
     'end with && , for example "npx lint-staged && conductor run --staged --stage commit", so ' +
     'the commit stops when either one fails. Do not join them with a semicolon or a line break: ' +
     "a hook's exit status is its last command's, so what you already run would no longer stop " +
-    'the commit. When your own command fails first the umbrella has not run; it runs on the ' +
+    'the commit. If the entry uses exec or exit, or ends in a comment, take that out first, or the ' +
+    'umbrella never runs; then make a commit and check that its output shows a conductor line. ' +
+    'When your own command fails first the umbrella has not run; it runs on the ' +
     `next attempt. conductor does not edit ${home}, so it ` +
     'cannot do that for you; a later release may offer to. ' +
     exitCodes
@@ -512,9 +547,10 @@ export function foreignGuidance(relPath: string): string {
   return (
     `${relPath} already exists and was not written by conductor init. Merge ` +
     '"conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, put ' +
-    'this line above its first command: "conductor run --staged --stage commit || exit $?". What the hook already ' +
-    "runs then stops the commit as before. Do not add conductor as the last line instead: a hook's exit status is " +
-    "its last command's, so a check above it could fail and no longer stop the commit. Init never replaces a hook it does not " +
+    '"|| exit $?" after each command that must stop the commit, take off a final exec or exit, then add this as the ' +
+    'last line, below any line that sources husky.sh or sets PATH: "conductor run --staged --stage commit || exit $?". ' +
+    'Last, so it sees what the commands above it stage. Then make a commit and check that its output shows a conductor ' +
+    "line. docs/commands.md in conductor's repository has the cases. Init never replaces a hook it does not " +
     "recognise, because that hook is somebody's working setup."
   );
 }

@@ -3836,19 +3836,33 @@ later release
 may offer to, and says to keep what is in the entry and join the umbrella on
 the end with `&&`, so that the commit stops when either fails.
 
-NO HOOK ADVICE MAY WEAKEN THE HOOK IT IS ADDED TO. A hook's exit status is
-its last command's, so an umbrella added after a semicolon or on a last line
-of its own makes a failing check above it pass. The guidance once said "as
-its own command rather than chained behind `&&`", and following it let a
-commit with a type error through. What `&&` costs is only that the umbrella
-does not run on a commit the project's own check has already stopped. For a
-sh hook of somebody's own (src/init-hook-detect.ts#foreignGuidance) the
-umbrella goes above the first command as
-`conductor run --staged --stage commit || exit $?`, which leaves the rest of
-the hook, and its exit status, as they were. Both forms are run under sh by
-tests/init.test.ts ("gives a sh hook a line that leaves the hook's own check
-able to stop the commit") and tests/init.test.ts ("joins the umbrella to an
-existing entry so that either failure stops the commit").
+NO HOOK ADVICE MAY WEAKEN THE HOOK IT IS ADDED TO, OR PUT THE UMBRELLA WHERE
+IT MISSES WHAT THE HOOK STAGES. A hook's exit status is its last command's,
+so an umbrella added after a semicolon or on a last line of its own makes a
+failing check above it pass; the guidance once said that, and a commit with a
+type error went through. An umbrella above the hook's first command judges
+the index before a formatter or a code generator stages into it, so what that
+step stages is committed unchecked; and above the line that sources
+`husky.sh` it runs twice, first without the PATH husky's startup file sets.
+So the umbrella is last in both forms, and each form has a cost:
+
+- A one-line entry (src/init-hook-detect.ts#managedHooksGuidance) is joined
+  with `&&`. When the project's own check fails first, the umbrella has not
+  run. An entry that uses `exec` or `exit`, or ends in a comment, never gets
+  to it, so the guidance says to take that out and to look for a conductor
+  line in a commit's output.
+- A sh hook of somebody's own (src/init-hook-detect.ts#foreignGuidance) gets
+  `conductor run --staged --stage commit || exit $?` as its last line, and
+  every earlier line has to stop the commit itself, which `|| exit $?` after
+  it does. A line the reader leaves bare stops nothing any more, unless the
+  hook runs under `set -e` or `sh -e`, and there `a && b` still does not
+  when `a` fails. Conductor above a final `exec` is not advised: a command
+  that stages would do so after it, so the advice is to take the `exec` off.
+
+The sh form is applied to a plain hook, a `set -e` hook and a husky 8 hook,
+and real commits made under it, by tests/init.test.ts ("gives %s lines that stop the commit on either failure and see what the hook stages")
+and tests/init.test.ts ("tells the owner of a sh hook to take off a final exec or exit, and to check that conductor ran").
+The entry form is run under sh by tests/init.test.ts ("joins the umbrella to an existing entry so that either failure stops the commit").
 
 Pinned by tests/init.test.ts ("refuses on a bare clone that only DECLARES %s, with no hook file yet") (the bare clone: the key alone, with no
 hook file, for both managers), tests/init.test.ts ("does not let --force override the %s refusal") (`--force` and `--adopt` together do
@@ -3997,6 +4011,13 @@ tests/hook-inactive.test.ts ("prints the plain form for a core.hooksPath from th
 tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config includes the value from another file"),
 tests/hook-inactive.test.ts (describe block "the hook is where git looks and git skips it, because it is not executable (issue 203)")
 and tests/hook-inactive.test.ts ("but a husky whose generated directory is gone is not working, and the fix is its install").
+Husky's install is the fix only for a husky that runs `.husky/pre-commit`,
+which is 5 or later, so the range in package.json words it
+(src/init-hook-detect.ts#inactiveHuskyFix):
+tests/hook-inactive.test.ts ("but a husky declared as %s that has set nothing up is not working, and the fix is true of that version").
+The refusal of a foreign `.husky/pre-commit` follows the same rule
+(src/init-hook-detect.ts#foreignHuskyNote):
+tests/init-phase3.test.ts ("does not tell the owner of a foreign .husky/pre-commit that the install runs it when husky is older than 5").
 Also pinned by
 tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config sets the value twice, which git config refuses to change"),
 tests/hook-inactive.test.ts ("says the value comes from the environment and prints no git config command, with %s"),
@@ -6469,7 +6490,8 @@ file, line and column to the earliest-dated one and lists the other commits
 in `details.alsoIn`. Both are pinned against the real binary in
 tests/external-gates.real.e2e.test.ts. The text report prints those ids whole
 (src/output-text.ts#gitleaksLines), because `.gitleaksignore` ignores a short
-one: tests/readable-reports.test.ts ("prints every also-in commit id whole").
+one: tests/readable-reports.test.ts ("prints every also-in commit id whole"),
+and against the real binary tests/external-gates.real.e2e.test.ts ("accepts a finding in .gitleaksignore by a full commit id, one line per commit, and never by a short one").
 
 GITLEAKS LOGS AT INFO, ALWAYS. The ERR-line check above depends on gitleaks
 printing its errors, so the umbrella passes `--log-level info` and reserves

@@ -250,18 +250,43 @@ any of the standalone config files simple-git-hooks reads. Their hook text
 lives in package.json, which conductor does not write, so the guidance names
 the entry to add and `--force` does not override the refusal.
 
-**Adding conductor to a hook you already have.** A hook's exit status is its
-last command's, so conductor added after a semicolon, or as a new last line,
-can switch off the check that was there. Two forms keep it:
+That refusal applies only where git actually runs `.git/hooks`. Both managers
+write that directory and neither reads `core.hooksPath`, so a repository that
+has pointed git somewhere else has taken their file out of play, and init
+proceeds normally without mentioning them.
 
-- In a plain `sh` hook, or a tracked `.husky/pre-commit`, put conductor above
-  the first command and leave the rest as it is:
+**Adding conductor to a hook you already have.** Two things have to hold.
+conductor runs after every command that changes or stages files (lint-staged,
+a formatter, a code generator), or what they stage is committed unchecked.
+And every check already in the hook still stops the commit: a hook's exit
+status is its last command's, so a check with conductor after it no longer
+does so by itself.
+
+- In a `sh` hook, a tracked `.husky/pre-commit` included, put `|| exit $?`
+  after each command that must stop the commit, and conductor on the last
+  line:
 
   ```sh
   #!/bin/sh
+  npx lint-staged || exit $?
+  npm run lint && npm test || exit $?
   conductor run --staged --stage commit || exit $?
-  npm run lint
   ```
+
+  - Keep conductor below any line that sources `husky.sh` or sets `PATH`.
+    husky 8 runs the hook a second time from that line, so a command above it
+    runs twice, the first time without the `PATH` husky's own startup file
+    sets.
+  - Take `exec` off a last command (`exec npm test` becomes
+    `npm test || exit $?`), and delete a last `exit $?` or `exit 0`. Nothing
+    below either one runs, and `exit $?` below conductor would report
+    conductor's status and not your check's.
+  - Put `|| exit $?` before a comment on the same line, and after the `fi` or
+    `done` of a block.
+  - Under `set -e`, or in a hook husky runs (`sh -e`), a plain command
+    already stops the commit. `npm run lint && npm test` on a line above
+    conductor does not when the first half fails, so add `|| exit $?` there
+    too.
 
 - In a one-line entry (simple-git-hooks, yorkie), join it on the end with
   `&&`:
@@ -270,17 +295,21 @@ can switch off the check that was there. Two forms keep it:
   { "simple-git-hooks": { "pre-commit": "npx lint-staged && conductor run --staged --stage commit" } }
   ```
 
+  If the entry uses `exec` or `exit`, or ends in a comment, take that out
+  first: conductor would never run, and nothing would say so.
+
+Then make a commit and check that its output shows a line that starts
+`conductor`. On a commit that your own check stops first there is none:
+conductor has not run.
+
 **husky before version 5** takes its hooks from its own configuration
 (`husky.hooks` in package.json for husky 1 to 4) and never runs
-`.husky/pre-commit`. On a clone where `core.hooksPath` is not set, init reads
-the husky range in package.json: below 5 it still writes the file and says that nothing runs it
-and what to do; when the range does not name one major version (`latest`,
-`>=4`, `catalog:`) it says it could not tell.
-
-That refusal applies only where git actually runs `.git/hooks`. Both managers
-write that directory and neither reads `core.hooksPath`, so a repository that
-has pointed git somewhere else has taken their file out of play, and init
-proceeds normally without mentioning them.
+`.husky/pre-commit`. Where `core.hooksPath` is not set, init reads the husky
+range in package.json. Below 5 it still writes the file, and says that
+nothing runs it and what to do; when the range does not name one major
+version (`latest`, `>=4`, `catalog:`) it says it could not tell. The refusal
+of a `.husky/pre-commit` of your own says the same, and so does the
+`installed but inactive` line below.
 
 When a hook an earlier init wrote is still there but git runs its pre-commit
 hook from another directory, usually because `core.hooksPath` was set since,

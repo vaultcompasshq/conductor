@@ -1384,21 +1384,85 @@ describe('hook collisions', () => {
     return spawnSync('/bin/sh', ['-c', script], { env: { PATH: bin } }).status;
   };
 
-  // An adopter followed the old advice, and a commit their own type check
-  // failed on went through: the hook's status was the umbrella's alone.
-  it("gives a sh hook a line that leaves the hook's own check able to stop the commit", () => {
+  /**
+   * What one real commit does under the hook at `hook`: the files it
+   * committed, or null when it was refused, and what ran. `conductor` exits as
+   * given, or 1 when the index holds the marker text a staging `own-check`
+   * writes and stages.
+   */
+  const commitUnder = (
+    repo: string,
+    hook: string,
+    given: { conductor?: number; ownCheck?: number; stages?: boolean }
+  ): { committed: string[] | null; ran: string[] } => {
+    const bin = shimDirWithGit();
+    const log = path.join(tempDir(), 'log');
+    writeFileSync(log, '');
+    shim(
+      bin,
+      'conductor',
+      `#!/bin/sh\necho conductor >> '${log}'\ngit grep --cached -q MARKER-TEXT && exit 1\nexit ${given.conductor ?? 0}\n`
+    );
+    const step = given.stages === true ? 'echo MARKER-TEXT > generated.txt\ngit add generated.txt\n' : '';
+    shim(bin, 'own-check', `#!/bin/sh\necho own-check >> '${log}'\n${step}exit ${given.ownCheck ?? 0}\n`);
+    chmodSync(hook, 0o755);
+    writeFileSync(path.join(repo, 'change.txt'), 'staged\n');
+    execFileSync('git', ['add', 'change.txt'], { cwd: repo });
+    const commit = spawnSync(GIT, ['commit', '--quiet', '-m', 'change'], { cwd: repo, env: childEnv(pathLedBy(bin)) });
+    const files = execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: repo, encoding: 'utf8' });
+    return {
+      committed: commit.status === 0 ? files.trim().split('\n') : null,
+      ran: readFileSync(log, 'utf8').trim().split('\n'),
+    };
+  };
+
+  // Two ways this advice has been wrong. After a bare line, the hook's status
+  // was the umbrella's alone, and a commit the project's own check failed on
+  // went through. Above the first command, the umbrella judged the index before
+  // a code generator staged a secret into it, and ran twice in a husky 8 hook.
+  // So the advice init prints is applied to each kind of sh hook, and real
+  // commits are made under the result.
+  it.each([
+    ['a plain sh hook', '#!/bin/sh\nown-check\n'],
+    ['a sh hook under set -e', '#!/bin/sh\nset -e\nown-check\n'],
+    ['a sh hook whose check is a list, under set -e', '#!/bin/sh\nset -e\nown-check && true\n'],
+    ['a husky 8 hook with its preamble', HUSKY_8_TRACKED_HOOK.replace('vault-guard scan --staged', 'own-check')],
+  ])('gives %s lines that stop the commit on either failure and see what the hook stages', (name, before) => {
+    const wire = (): { repo: string; hook: string } => {
+      const husky = name.includes('husky');
+      const repo = husky ? husky8Repo() : gitRepo();
+      const hook = path.join(repo, husky ? '.husky' : path.join('.git', 'hooks'), 'pre-commit');
+      mkdirSync(path.dirname(hook), { recursive: true });
+      writeFileSync(hook, before);
+      return { repo, hook };
+    };
+    const guidance = init(wire().repo).conflicts[0].guidance;
+    const suffix = /put "([^"]+)" after each command that must stop the commit/.exec(guidance)?.[1] as string;
+    const last = /add this as the last line, below any line that sources husky\.sh or sets PATH: "([^"]+)"/.exec(guidance)?.[1] as string;
+    expect([suffix, last]).toEqual(['|| exit $?', 'conductor run --staged --stage commit || exit $?']);
+
+    const after = `${before.trimEnd()} ${suffix}\n${last}\n`;
+    const commit = (given: Parameters<typeof commitUnder>[2]): ReturnType<typeof commitUnder> => {
+      const { repo, hook } = wire();
+      writeFileSync(hook, after);
+      return commitUnder(repo, hook, given);
+    };
+    // Each once: above husky's preamble a line runs twice.
+    const both = ['own-check', 'conductor'];
+    expect(commit({})).toEqual({ committed: ['change.txt'], ran: both });
+    expect(commit({ ownCheck: 1 })).toEqual({ committed: null, ran: ['own-check'] });
+    expect(commit({ conductor: 1 })).toEqual({ committed: null, ran: both });
+    expect(commit({ conductor: 2 })).toEqual({ committed: null, ran: both });
+    expect(commit({ stages: true })).toEqual({ committed: null, ran: both });
+  });
+
+  it('tells the owner of a sh hook to take off a final exec or exit, and to check that conductor ran', () => {
     const repo = gitRepo();
     mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
-    writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nown-check\n');
+    writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexec own-check\n');
     const guidance = init(repo).conflicts[0].guidance;
-
-    const line = /put this line above its first command: "([^"]+)"/.exec(guidance)?.[1] as string;
-    expect(line).toBe('conductor run --staged --stage commit || exit $?');
-    expect(guidance).toContain('Do not add conductor as the last line instead');
-    const merged = `${line}\nown-check\n`;
-    expect(shStatus(merged, 0, 0)).toBe(0);
-    expect(shStatus(merged, 0, 1)).toBe(1);
-    expect(shStatus(merged, 2, 0)).toBe(2);
+    expect(guidance).toContain('take off a final exec or exit');
+    expect(guidance).toContain('make a commit and check that its output shows a conductor line');
   });
 
   it('joins the umbrella to an existing entry so that either failure stops the commit', () => {
@@ -1416,6 +1480,11 @@ describe('hook collisions', () => {
     expect(shStatus(merged, 0, 0)).toBe(0);
     expect(shStatus(merged, 0, 1)).toBe(1);
     expect(shStatus(merged, 2, 0)).toBe(2);
+    // What the guidance says to take out first: the umbrella does not run.
+    expect(guidance).toContain('If the entry uses exec or exit, or ends in a comment, take that out first');
+    for (const entry of ['exec own-check', 'own-check; exit $?', 'own-check # quick']) {
+      expect([entry, shStatus(example.replace('npx lint-staged', entry), 2, 0)]).toEqual([entry, 0]);
+    }
   });
 
   it('does not overwrite a foreign hook even with --adopt', () => {

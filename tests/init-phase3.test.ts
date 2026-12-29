@@ -304,6 +304,24 @@ describe('husky on a fresh clone (3.4d)', () => {
     );
   });
 
+  it('does not tell the owner of a foreign .husky/pre-commit that the install runs it when husky is older than 5', () => {
+    const guidanceFor = (range: string): string | undefined => {
+      const repo = gitRepo({
+        '.husky/pre-commit': 'pnpm lint\n',
+        'package.json': JSON.stringify({ devDependencies: { husky: range } }),
+      });
+      return init(repo, { hook: true }).conflicts[0]?.guidance;
+    };
+    const old = guidanceFor('^4.3.8');
+    expect(old).toContain('Note that package.json declares husky ^4.3.8, and husky before version 5 never runs that hook');
+    expect(old).toContain('joined with && after anything already there.');
+    expect(old).not.toContain('until the install');
+    expect(guidanceFor('latest')).toContain(
+      "until the install (husky's prepare script) has run, and then only under husky 5 or later; the husky version could not be told"
+    );
+    expect(guidanceFor('^9.1.7')).toMatch(/until the install \(husky's prepare script\) has run\.$/);
+  });
+
   it('leaves a repository with no husky declaration on .git/hooks', () => {
     const repo = gitRepo({ 'package.json': JSON.stringify({ devDependencies: { jest: '1' }, scripts: { prepare: 'tsc' } }) });
     const result = init(repo, { hook: true });

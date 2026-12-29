@@ -487,7 +487,14 @@ guidance says to keep what the entry already runs and join the umbrella on the
 end with `&&`, so the commit stops when either fails. After a semicolon the
 hook would exit with the umbrella's status alone, and the project's own check
 would no longer stop a commit. The cost of `&&` is that the umbrella does not
-run on a commit that check has already stopped.
+run on a commit that check has already stopped, and an entry that uses `exec`
+or `exit`, or ends in a comment, never reaches it.
+
+For a `sh` hook of somebody's own the umbrella goes on the last line, not the
+first: a step such as lint-staged or a code generator changes the index, and
+an umbrella above it has already judged the index without that change. The
+cost is that every earlier line then has to stop the commit itself, so the
+guidance says to put `|| exit $?` after each one that must.
 
 ## The report
 

@@ -151,6 +151,30 @@ function run(repo: string, trustBase?: string) {
     expect(out.findings[0]!.details.alsoIn).toEqual([git(repo, 'rev-parse', 'HEAD').trim()]);
   });
 
+  it('accepts a finding in .gitleaksignore by a full commit id, one line per commit, and never by a short one', () => {
+    const repo = repoOnMain({ 'config.env': `TOKEN=${TOKEN}\n` });
+    const first = git(repo, 'rev-parse', 'HEAD').trim();
+    git(repo, 'rm', '--quiet', 'config.env');
+    git(repo, 'commit', '--quiet', '-m', 'remove it');
+    commit(repo, { 'config.env': `TOKEN=${TOKEN}\n` }, 'add it back');
+    const second = git(repo, 'rev-parse', 'HEAD').trim();
+
+    const found = run(repo);
+    expect(found.findings).toHaveLength(1);
+    const print = found.findings[0]!.fingerprint!.value;
+    const kept = print.slice(0, print.indexOf(':'));
+    expect([first, second]).toContain(kept);
+    const lineFor = (id: string): string => `${id}${print.slice(kept.length)}\n`;
+
+    const exitWith = (ignore: string): number | null => {
+      put(repo, { '.gitleaksignore': ignore });
+      return run(repo).exitCode;
+    };
+    expect(exitWith(lineFor(first.slice(0, 7)) + lineFor(second.slice(0, 7)))).toBe(3);
+    expect(exitWith(lineFor(first))).toBe(3);
+    expect(exitWith(lineFor(first) + lineFor(second))).toBe(0);
+  });
+
   it('on a pull request, finds a secret in a file the head marks binary in .gitattributes', () => {
     const repo = repoOnMain();
     git(repo, 'checkout', '--quiet', '-b', 'pr');

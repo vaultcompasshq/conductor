@@ -104,10 +104,12 @@ import {
   detectManagedHook,
   editedManagedGuidance,
   foreignGuidance,
+  foreignHuskyNote,
   gateHookGuidance,
   generatedHookGuidance,
   huskyDirectoryFor,
   huskyShimPresent,
+  inactiveHuskyFix,
   managedHooksGuidance,
 } from './init-hook-detect.js';
 import type { HookManager, ManagedDeclaration, ManagedHookManager } from './init-hook-detect.js';
@@ -1441,7 +1443,7 @@ export function inactiveHookNotice(root: string, env: NodeJS.ProcessEnv = proces
     }
     let fix: string;
     if (isWhereInitWrites && location.huskyDir !== null) {
-      fix = "Run your install (husky's prepare script), which makes husky run it.";
+      fix = inactiveHuskyFix(declaredHuskyVersion(root));
     } else if (shared.includes(hook)) {
       fix = `${pointGitAt(root, commonDir, path.dirname(hook), false, env)}.`;
     } else if (inDefaultDir && location.huskyDir === null) {
@@ -2577,10 +2579,7 @@ export function planInit(options: InitOptions): InitResult {
         guidance:
           foreignGuidance(relHook) +
           // On a fresh husky clone the tracked hook is not run by anything yet.
-          (huskyDeclaredIn === null
-            ? ''
-            : ' Note that husky is not installed in this clone (core.hooksPath is not set), so that hook ' +
-              "does not run at all until the install (husky's prepare script) has run."),
+          (huskyDeclaredIn === null ? '' : foreignHuskyNote(declaredHuskyVersion(root))),
       });
       return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
     }

@@ -80,21 +80,29 @@ conductor run              # runs every enabled gate and prints one report
 clean, nothing blocked` and exits 0. Otherwise read the `verdict-token:` line
 at the top of the report: `blocked (N)` is exit 1, N findings to look at, and
 `could-not-run` is exit 2, a gate that could not check, with the reason
-beside its name ([every token](docs/commands.md#the-verdict-token)).
+beside its name. Exit 0 is `pass`, or `nothing-checked` or
+`unenforced-findings (N)`, which are not a pass
+([every token](docs/commands.md#the-verdict-token)).
 
-**Your first run is red? Do this.** A local run judges all of git history and
-every lockfile, and every finding blocks, whatever its severity. That is the
-backlog, not what a pull request is judged on, and you can go on without
-clearing it:
+**Your first run is red? Do this.** If gitleaks and osv-scanner were on
+`PATH` when you ran init, a local run judges all of git history and every
+lockfile, and every known advisory and every history finding blocks,
+whatever its severity. That is the backlog, not what a pull request is judged
+on, and you can go on without clearing it:
 
 1. Rotate any key that was ever live. Then run `conductor run --stage commit`,
    which leaves out history and advisories, and fix or accept what the
-   secrets gate still reports: it blocks every pull request until you do.
+   secrets gate still reports: it blocks every pull request until you do, and
+   a baseline entry counts there only once it is on the base branch.
 2. Leave the old advisories and history findings for now. Under the policy
    init writes, a pull request blocks on the advisories it introduces and on
-   secrets in the commits it adds, not on the ones already there.
+   secrets in the commits it adds, not on the ones already there. One
+   exception: merging the base into a branch can report a history secret
+   already on the base again; rebasing avoids it.
 3. Commit `.guardrails.yaml` and add the workflow below with `advisory: true`
-   beside `stage:`, so findings are reported and do not fail the check.
+   beside `stage:`, so findings are reported and do not fail the check. Take
+   it out again before you
+   [make the check required](docs/adopter-runbook.md#7-make-the-check-required).
 4. Work through the backlog later, in each tool's own file:
    [the commands and the file formats](docs/adopter-runbook.md#record-reviewed-findings).
    Advisories are recorded by hand, one entry each.
