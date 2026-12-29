@@ -797,7 +797,9 @@ path or a package name as a `\uXXXX` escape. SARIF keeps the characters.
   `verdict` output is also `could-not-run` when a step before the gates
   failed (a refused input, the install, the signature audit, the fetch of the
   base branch): no gate ran, `conductor run` was never started, and that
-  step's own failure is what fails the job.
+  step's own failure is what fails the job. And when the installed conductor
+  failed its help request and its run then exited with a status other than 0
+  or 1, as one that cannot be started does.
 - `proposal (N)` and `proposal-nothing-checked`: exit 0 on a
   [proposal](#a-proposal) run, where nothing was enforced. N is what would
   block once the proposed policy is on the base branch. Neither is a pass,

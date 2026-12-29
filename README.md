@@ -1572,10 +1572,16 @@ summary. A note id that one gate gives more than once is one line there,
 with how many notes it stands for and their message
 (`- dependencies (dep-guard), note multiple-lockfiles, 4 times: ...`), and
 when the messages are not all the same it says that the one shown is the
-first (`4 times, the first: ...`). Two gates never share a line. Each note is
-still on its own line in the report under the summary, cut there only past
-4000 characters; the SARIF log has conductor's own notes and intent-guard's
-warning, not the other gate notes. At most ten lines are listed, and the line
+first (`4 times, the first: ...`). Two gates never share a line. In the
+comment, each note is still on its own line in the collapsed report under
+the summary, cut there only past 4000 characters, or lost with the end of a
+report too long for a comment. Without the comment (`pr-comment` is off by
+default, and a run that is not for a pull request has none) the job summary
+has the folded line and not the report, and the job log does not print the
+report. The SARIF log has conductor's own notes and intent-guard's warning,
+not the other gate notes, so for a repeated dep-guard or vault-guard note
+only the first message is shown on such a run. Turn `pr-comment` on, or run
+`conductor run --verbose` yourself, to read each one. At most ten lines are listed, and the line
 after them counts the notes left out. The summary never says a run has no limits: with nothing to list
 there is no Limits block, and it always ends with the sentence that it is a
 short reading of the report, which is the record.
@@ -1669,9 +1675,12 @@ gates fails, no gate runs, the job fails, the summary says
 old, a failed `npm install`, a failed signature audit and a base branch that
 could not be fetched, for example `conductor verdict: could-not-run (the
 "Install the gates outside the workspace" step failed: npm install of the
-gate packages failed, and the npm output is in the job log)`. On a run whose
-steps all started, the output is empty only when the installed
-`conductor-version` predates the token. It is also empty when the runner
+gate packages failed, and the npm output is in the job log)`. The same line
+and output are written when the installed conductor fails its help request
+and its run then exits with a status other than 0 or 1, as one that cannot
+be started does; the step keeps that status. The output is empty when the
+installed `conductor-version` predates the token, or when its help request
+failed and its run then exited 0 or 1. It is also empty when the runner
 could not start a step at all (a `working-directory` that does not exist) or
 killed one before it could write; the job is not green then.
 

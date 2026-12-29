@@ -155,11 +155,13 @@ outputs:
       the validate, install or fetch step failed, so no gate ran: an input
       that was refused, an npm that is missing or too old, an npm install or
       signature audit that failed, or a base branch that could not be
-      fetched. On a run whose steps all started, empty means only that the
-      installed conductor-version predates the token (it has no
-      --text-report). It is also empty when the runner could not start a step
-      at all (a working-directory that does not exist) or killed one before
-      it could write, and the job is not green then.
+      fetched. could-not-run also when the installed conductor fails its help
+      request and its run then exits with a status other than 0 or 1, as one
+      that cannot be started does. Empty when the installed conductor-version
+      predates the token (it has no --text-report), or when its help request
+      failed and its run then exited 0 or 1. It is also empty when the runner
+      could not start a step at all (a working-directory that does not exist)
+      or killed one before it could write, and the job is not green then.
     value: ${{ steps.gates.outputs.verdict || steps.fetch-base.outputs.verdict || steps.install.outputs.verdict || steps.validate.outputs.verdict }}
 
 runs:
@@ -1095,7 +1097,7 @@ runs:
         if [ "$fetch_ok" -ne 1 ]; then
           git update-ref --no-deref -d refs/conductor/trust-base >/dev/null 2>&1 || true
           fail "the base branch ${GITHUB_BASE_REF} could not be fetched into refs/conductor/trust-base, so there is no trust base, no gate was run and nothing was checked. Fix: give this job permissions: contents: read so github.token can read this repository. A network failure or a base branch that no longer exists gives the same result, so if the permission is already there, check the base branch and re-run." \
-            'the base branch could not be fetched, and the job needs permissions: contents: read to fetch it'
+            'the fetch of the base branch failed; things to check are permissions: contents: read on the job, the network, and that the branch still exists'
         fi
 
         # The fetched commit, as a full object id, read from the ref the
@@ -1336,7 +1338,11 @@ runs:
         text_report_supported=0
         preview_supported=0
         adoption_proposal_supported=0
+        # Whether the help request itself succeeded, read again after the run:
+        # one that failed may be a conductor that cannot start at all.
+        conductor_help_ok=0
         if conductor_help="$(env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u NODE_BIN -u ACTION_PATH "$CONDUCTOR_BIN" run --help 2>/dev/null)"; then
+          conductor_help_ok=1
           case "$conductor_help" in
             *--text-report*) text_report_supported=1 ;;
           esac
@@ -2216,6 +2222,22 @@ runs:
                 printf 'preview under the proposed rules:\n\n```text\n%s\n```\n\n' "$preview_line" >> "$GITHUB_STEP_SUMMARY"
               fi
             fi
+          fi
+        elif [ "$conductor_help_ok" -ne 1 ] && [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then
+          # NO TOKEN TO READ, AND NOT AN OLD CONDUCTOR THAT RAN. The help
+          # request failed and the run then ended with a status that is
+          # neither a pass (0) nor a block (1): 126 or 127 for a program that
+          # cannot be started, 2 for conductor's own could-not-run, 128 and up
+          # for one that was killed. So the verdict is could-not-run, in the
+          # line the validate, install and fetch steps write. A label only:
+          # the exit status below is still conductor's own. With status 0 or 1
+          # the output stays empty, as for any conductor older than the token;
+          # a program that fails to start with status 1 is not told apart.
+          printf 'verdict=could-not-run\n' >> "$GITHUB_OUTPUT"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'conductor verdict: could-not-run (%s%s)\n\n' \
+              'the "Run the gates" step failed: ' \
+              'conductor failed its help request, and its run then ended with an exit status other than 0 or 1; the job log has its output' >> "$GITHUB_STEP_SUMMARY"
           fi
         fi
         # SARIF WRITTEN, NOT UPLOADED (issue 104). This action never uploads

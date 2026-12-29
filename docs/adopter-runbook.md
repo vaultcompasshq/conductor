@@ -432,7 +432,24 @@ The action can also fail before conductor runs: the validate step refuses a
 version input that is not an exact version, a version input pinned below
 what the action tag ships (on a pull request), and the `trust-base` input on
 a pull request. All of these are under
-[The Action](../README.md#the-action).
+[The Action](../README.md#the-action). The install of the gate packages and
+the fetch of the base branch can fail too. On every one of these the
+`verdict` output is `could-not-run`, the job is red, and the job summary has
+one line naming the step and the reason in place of a report:
+
+```
+conductor verdict: could-not-run (the "Validate the pinned versions" step failed: an input is not an exact version (dep-guard-version))
+conductor verdict: could-not-run (the "Install the gates outside the workspace" step failed: npm install of the gate packages failed, and the npm output is in the job log)
+conductor verdict: could-not-run (the "Fetch the trust base" step failed: the fetch of the base branch failed; things to check are permissions: contents: read on the job, the network, and that the branch still exists)
+```
+
+The words after `step failed:` differ by cause, and the job log has the
+detail. A failed signature audit has its own line, below. An installed
+conductor that cannot be started gives the same output and this line:
+
+```
+conductor verdict: could-not-run (the "Run the gates" step failed: conductor failed its help request, and its run then ended with an exit status other than 0 or 1; the job log has its output)
+```
 
 ### When it is not the repository's fault
 
@@ -456,7 +473,10 @@ the runner or a service instead:
   once, and treat a repeat as real.`
 - **A step that fails outright**: the download or checksum in your own
   install step, the action's install of the gate packages, or its fetch of
-  the base branch. None of these has a reason code.
+  the base branch. None of these has a reason code from the table. For the
+  action's own two, the `verdict` output is `could-not-run` and the job
+  summary has the line shown above. A failure in your own install step stops
+  the job before the action starts, so there is no verdict and no line.
 
 conductor has no input that turns a could-not-run into a pass, on purpose:
 a run that could not look is not a clean run. **Re-running the failed job

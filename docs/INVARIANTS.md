@@ -6235,9 +6235,19 @@ with no length bound, as it was. Unset or unwritable runner files lose their
 own line only; the step still fails and its reason is still in the log. With
 the install verified, a fetch step outcome of `failure`, and no other
 outcome, makes the pull request comment say "Conductor could not run." too,
-and run nothing. Not covered: a step the runner could not start
+and run nothing. The gates step (action.yml#runs.steps.gates) has no such
+trap. It writes the same verdict and the same shape of line for one more
+stop: the help request it sends the installed conductor failed, and the run
+that followed exited with a status other than 0 or 1 (126 or 127 for a
+program that cannot be started). It is a label only: the step's exit status
+is still conductor's own. Not covered: a step the runner could not start
 (a `working-directory` that does not exist) or that was killed outright
-writes nothing, and the output is then empty on a job that is not green.
+writes nothing, and the output is then empty on a job that is not green. A
+conductor whose help request failed and whose run exited 0 or 1 leaves the
+output empty too, so a program that fails to start with status 1 is not told
+apart from an old one that blocked; its job is red. The gates step's own
+`exit 2` for a missing base commit writes no verdict, and is not reached
+after the fetch step succeeds, which publishes a checked commit id.
 Pinned by tests/action-could-not-run.test.ts ("an input that is not an exact version: names every such input and never its value",
 "a backward pin on a pull request: names every such input",
 "a trust-base input on a pull request: names the input and never its value",
@@ -6249,8 +6259,11 @@ Pinned by tests/action-could-not-run.test.ts ("an input that is not an exact ver
 "is set before the first command that can fail, and disarmed only by the last line" and
 "feeds the verdict output, after the gates step"), under the bash on PATH and
 the system bash; by tests/action.test.ts
-("a base branch that cannot be fetched: the branch name never reaches the summary" and
-"a repoint that %s says could-not-run"); and by tests/action-pr-comment.test.ts
+("a base branch that cannot be fetched: the branch name never reaches the summary",
+"a repoint that %s says could-not-run",
+"a help that fails and a run that exits %i: could-not-run, one summary line, and the status kept",
+"a conductor that cannot be started (%s) says could-not-run, and the step exits %i" and
+"a help that fails and a run that exits %i: an empty verdict, no summary line, and the status kept"); and by tests/action-pr-comment.test.ts
 ("a trust-base fetch failure says could not run, runs nothing, and does not blame the registry" and
 "only a failed fetch says so: with the fetch outcome %s the comment is the report").
 
@@ -7398,7 +7411,9 @@ comparing version numbers: the backward-pin rule in the validate step only
 guards `pull_request` events and compares against `TAG_CONDUCTOR_*`
 constants that move with a release, so it does not by itself guarantee the
 flag. An older binary gets no token and the comment step's old render run,
-marked by the `report-fallback` step output. That path has no token, so the
+marked by the `report-fallback` step output. That path reads no token (its
+one verdict is the could-not-run for a conductor that failed its help
+request and then exited neither 0 nor 1), so the
 comment/verdict agreement claimed above holds for every installed conductor
 that has the flag and, by construction, says nothing for one that does not.
 
@@ -8276,8 +8291,11 @@ same, the line reads "N times, the first:". Notes of two gates never share a
 line. Ids are compared exactly, case included; a note that came once prints
 as it always did; and the line about the rest counts notes, not lines. Only
 the summary folds: the report under it, the SARIF log and every count are
-what they were, since nothing under src/ reads this module. The lists are
-held to the gates this
+what they were, since nothing under src/ reads this module. The notes behind
+a folded line are shown one by one only where that report is, in the pull
+request comment: the job summary does not carry the report and the job log
+does not print it. The SARIF log has conductor's own notes and
+intent-guard's warning, not the other gate notes. The lists are held to the gates this
 repository pins: scripts/tests/summary-codes.test.mjs reads the installed
 dep-guard (every code literal in its compiled sources) and vault-guard
 (its DiagnosticCode type), at the versions action.yml installs, and

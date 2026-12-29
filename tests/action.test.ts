@@ -968,7 +968,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       expect(run.output).toContain('no-such-`branch`');
       expectFetchCouldNotRun(
         run,
-        'the base branch could not be fetched, and the job needs permissions: contents: read to fetch it'
+        'the fetch of the base branch failed; things to check are permissions: contents: read on the job, the network, and that the branch still exists'
       );
       expect(run.tokenSeenBy).toEqual([]);
     });
@@ -3042,6 +3042,8 @@ describe('action.yml: the verdict token from the gates step', () => {
      * (while printing the flag, so only the exit status can give it away).
      */
     help?: 'format-only' | 'exits-1';
+    /** A conductor that cannot be started: not there, or there and not executable. */
+    unstartable?: 'missing' | 'not-executable';
     /** What the run writes to the report path; undefined means it writes nothing. */
     body?: string;
     /** What the run writes to the --output (SARIF) path; undefined means it writes nothing. */
@@ -3115,7 +3117,7 @@ describe('action.yml: the verdict token from the gates step', () => {
         '',
       ].join('\n')
     );
-    chmodSync(shim, 0o755);
+    chmodSync(shim, options.unstartable === 'not-executable' ? 0o644 : 0o755);
     const githubOutput = path.join(dir, 'github-output.txt');
     writeFileSync(githubOutput, '');
     const summary = path.join(dir, 'summary.md');
@@ -3123,7 +3125,7 @@ describe('action.yml: the verdict token from the gates step', () => {
 
     const env: Record<string, string> = {
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
-      CONDUCTOR_BIN: shim,
+      CONDUCTOR_BIN: options.unstartable === 'missing' ? path.join(dir, 'no-such-conductor') : shim,
       GITHUB_OUTPUT: githubOutput,
       GITHUB_EVENT_PATH: '',
       GITHUB_BASE_REF: '',
@@ -4514,8 +4516,47 @@ describe('action.yml: the verdict token from the gates step', () => {
           expect(run.argv).not.toContain('--text-report');
           expect(run.runs).toBe(1);
           expect(outputLines(run)).toContain('report-fallback=true');
-          expect(outputLines(run).some((line) => line.startsWith('verdict='))).toBe(false);
+          // A failed help and a run that exits 2 is could-not-run, below.
+          const verdicts = help === 'exits-1' && exit === 2 ? ['verdict=could-not-run'] : [];
+          expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(verdicts);
         }
+      }
+    });
+
+    const CANNOT_START_LINE =
+      'conductor verdict: could-not-run (the "Run the gates" step failed: conductor failed its help request, and its run then ended with an exit status other than 0 or 1; the job log has its output)\n\n';
+
+    it.each([2, 126, 127])('a help that fails and a run that exits %i: could-not-run, one summary line, and the status kept', (exit) => {
+      const run = runGatesForVerdict({ help: 'exits-1', exit });
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(['verdict=could-not-run']);
+      expect(run.summary).toBe(CANNOT_START_LINE);
+      expect(steps.find((step) => step.id === 'gates')?.name).toBe('Run the gates');
+    });
+
+    it.each([
+      ['missing', 127],
+      ['not-executable', 126],
+    ] as const)('a conductor that cannot be started (%s) says could-not-run, and the step exits %i', (unstartable, exit) => {
+      const run = runGatesForVerdict({ unstartable, exit: 0 });
+      expect(run.runs).toBe(0);
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(['verdict=could-not-run']);
+      expect(run.summary).toBe(CANNOT_START_LINE);
+    });
+
+    it.each([0, 1])('a help that fails and a run that exits %i: an empty verdict, no summary line, and the status kept', (exit) => {
+      const run = runGatesForVerdict({ help: 'exits-1', exit });
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual([]);
+      expect(run.summary).toBe('');
+    });
+
+    it('a conductor that cannot be started keeps its status when the summary is unset or cannot be written', () => {
+      for (const summaryPath of ['none', tempDir()]) {
+        const run = runGatesForVerdict({ help: 'exits-1', exit: 127, summaryPath });
+        expect(run.status).toBe(127);
+        expect(outputLines(run)).toContain('verdict=could-not-run');
       }
     });
 
