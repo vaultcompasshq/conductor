@@ -16,12 +16,14 @@
 // documented limit of this command, not a flag.
 //
 // What comes back is untrusted. The document is capped in size, parsed as
-// JSON, and only two things are taken out of it: version keys that match a
-// strict x.y.z shape, and publish times that match a strict UTC timestamp.
-// One response header is read, Date, and only to compare it with this
-// machine's clock (clockDisagrees). Neither is printed as received: a version is re-rendered from its three
-// numbers and a time from its parsed instant, so nothing in the document can
-// put a character of its own on a line this command prints.
+// JSON, and only three things are taken out of it: version keys that match a
+// strict x.y.z shape, publish times that match a strict UTC timestamp, and
+// whether a version is marked deprecated (never the words of the mark). One
+// response header is read, Date, and only to compare it with this machine's
+// clock (clockDisagrees). None of it is printed as received: a version is
+// re-rendered from its three numbers and a time from its parsed instant, so
+// nothing in the document can put a character of its own on a line this
+// command prints.
 
 /** The registry asked. Fixed: see the header for why no setting changes it. */
 export const REGISTRY_ORIGIN = 'https://registry.npmjs.org';
@@ -65,7 +67,7 @@ export const MINIMUM_RELEASE_AGE_DAYS = 7;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** How far the registry's Date header may be from this machine's clock. */
+/** How far the registry's Date header may be from this machine's clock, and how far ahead of it a publish time may be. */
 const CLOCK_TOLERANCE_MS = DAY_MS;
 
 /** A release version, as three numbers. Never a prerelease: those are not counted as published. */
@@ -99,7 +101,7 @@ export function renderReleaseVersion(version: ReleaseVersion): string {
 /** A newer release that was not chosen, and why. */
 export interface NewerRelease {
   version: string;
-  /** younger: still inside the window (MINIMUM_RELEASE_AGE_DAYS). age-unknown: no readable publish time. */
+  /** younger: still inside the window (MINIMUM_RELEASE_AGE_DAYS). age-unknown: no usable publish time (publishTime). */
   reason: 'younger' | 'age-unknown';
   /** ISO 8601, UTC; null when the reason is age-unknown. */
   publishedAt: string | null;
@@ -116,7 +118,7 @@ export type LookupFailure =
   | { kind: 'clock-mismatch' }
   /**
    * The installed version is newer than the published one and the registry
-   * lists it with no readable publish time. Set by src/doctor.ts, which
+   * lists it with no usable publish time. Set by src/doctor.ts, which
    * knows what is installed; never by lookupPublished.
    */
   | { kind: 'installed-age-unknown' };
@@ -132,7 +134,7 @@ export type Lookup =
       newer: NewerRelease | null;
       /** Every release that is not deprecated and is still inside the window. */
       younger: string[];
-      /** Every release that is not deprecated and has no readable publish time. */
+      /** Every release that is not deprecated and has no usable publish time. */
       undated: string[];
       /** Every release that is deprecated, whatever its age. */
       deprecated: string[];
@@ -172,7 +174,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** 2026-01-02T03:04:05.678Z, the form the registry writes. Anything else is no time at all. */
 const TIME_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 
-function publishTime(time: unknown, key: string): number | null {
+/**
+ * A version's publish time, or null when there is none to use: missing, not
+ * of the one shape, or more than a day in the future. Nothing was published
+ * tomorrow, so such a time says nothing about the release's age; within the
+ * day it is a difference between two clocks, and the release is young.
+ */
+function publishTime(time: unknown, key: string, nowMs: number): number | null {
   if (!isRecord(time) || !Object.hasOwn(time, key)) {
     return null;
   }
@@ -181,7 +189,7 @@ function publishTime(time: unknown, key: string): number | null {
     return null;
   }
   const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  return Number.isFinite(parsed) && parsed - nowMs <= CLOCK_TOLERANCE_MS ? parsed : null;
 }
 
 /** npm writes a non-empty string; anything set at all, other than false or '', is read as deprecated. */
@@ -197,11 +205,11 @@ function isDeprecated(entry: Record<string, unknown>): boolean {
  * entry is an object that is not marked deprecated. A prerelease, a key of
  * any other shape and a deprecated version are not counted at all.
  *
- * Of those, the newest one whose publish time in the "time" map is readable
- * and at least MINIMUM_RELEASE_AGE_DAYS old (exactly that age counts) is the
- * answer. A counted release above it that is younger, or has no readable
- * time, is named as "newer" and is never the answer: an age that cannot be
- * read is not an age that was met.
+ * Of those, the newest one whose publish time in the "time" map is usable
+ * (publishTime) and at least MINIMUM_RELEASE_AGE_DAYS old (exactly that age
+ * counts) is the answer. A counted release above it that is younger, or has
+ * no usable time, is named as "newer" and is never the answer: an age that
+ * is not known is not an age that was met.
  *
  * The three lists say what the registry knows about a version that is NOT
  * the answer, so an installed version newer than the answer can be told
@@ -228,7 +236,7 @@ export function selectPublished(document: unknown, name: FamilyName, nowMs: numb
       deprecated.push(renderReleaseVersion(version));
       continue;
     }
-    const at = publishTime(document.time, key);
+    const at = publishTime(document.time, key, nowMs);
     if (at !== null && at <= oldEnough) {
       if (chosen === null || compareReleaseVersions(version, chosen.version) > 0) {
         chosen = { version, at };

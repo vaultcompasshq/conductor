@@ -50,7 +50,8 @@ against the previous version is a major release:
 
 `conductor doctor` is not yet part of that surface. Its flags, its exit
 codes (0 nothing to do, 1 behind, deprecated or not installed, 2 a lookup
-failed or an installed version could not be read or is not published), its
+failed, an installed version could not be read or is not published, or a
+policy file is there and could not be used), its
 eleven state words and its
 `--json` shape (`conductor-doctor/1`) are
 provisional in the release that first ships it, and may change in a minor

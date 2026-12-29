@@ -19,8 +19,8 @@
 //    installed package's own package.json (localPackageVersion);
 //  - a gate whose policy entry names a "command:" is not run and is reported
 //    as policy-command-not-run, unless --run-policy-commands was passed, and
-//    then only when that command answers for the gate and not for a wrapper
-//    around it (probeAsksTheGate);
+//    then only when that command is named like the gate or is an interpreter
+//    handed a script (probeAsksTheGate);
 //  - a gate the policy does not enable is not looked for at all, here or on
 //    the registry;
 //  - a gate found on PATH is run with --version only when neither the path
@@ -111,12 +111,16 @@ export type VersionUnknownReason =
   | 'version-not-a-version'
   /** The copy found on PATH is inside the repository, so it was not run. */
   | 'inside-repository-not-run'
-  /** The working directory has no real path that could be read, so what is inside the repository is not known; nothing on PATH was run. */
+  /** The working directory has no real path that could be read, so what is inside the repository is not known; nothing was run. */
   | 'working-directory-unresolved'
   /** The binary found has no safe way to be asked its version. */
   | 'no-safe-probe'
-  /** The policy command is a wrapper, which would answer with its own version; it was not run. */
-  | 'policy-command-wrapper';
+  /**
+   * The policy command is not named like the gate, and is not an interpreter
+   * handed a script: a wrapper, a renamed gate binary, anything. Whose
+   * version it would answer with cannot be told; it was not run.
+   */
+  | 'policy-command-unrecognised';
 
 /** Every state, in the order the last line counts them. */
 export const DOCTOR_STATES: readonly DoctorState[] = [
@@ -253,8 +257,9 @@ export interface DoctorOptions {
   boundary?: readonly string[];
   /**
    * The boundary is known to be incomplete: the working directory could not
-   * be resolved to its real path (repositoryBoundary). No program found on
-   * PATH is started then.
+   * be resolved to its real path (repositoryBoundary). No program is started
+   * then, neither one found on PATH nor a policy command, whatever
+   * runPolicyCommands says.
    */
   boundaryUnresolved?: boolean;
   /** A test hook: the probe, in place of the gate runner's. No CLI path sets it. */
@@ -450,7 +455,8 @@ export const MAX_POLICY_BYTES = 64 * 1024;
  * a link is not followed, so one pointing at a device or a pipe cannot hold
  * the command, and an oversized file is never handed to the parser. No file
  * is no policy; a file that is there and was not used comes back with the
- * reason, and resolution goes on without it.
+ * reason, resolution goes on without it, and the exit code is 2
+ * (doctorExitCode).
  */
 function readPolicy(repoRoot: string | null): { policy: Policy | null; problem: PolicyUnreadableReason | null } {
   if (repoRoot === null) {
@@ -500,8 +506,14 @@ function readPolicy(repoRoot: string | null): { policy: Policy | null; problem: 
  * node_modules are looked for. All of them together are the boundary a
  * program must be outside of to be run (insideRepository): a nested
  * checkout or a submodule sits inside its parent's tree, and a nearer .git
- * (which an unpacked archive can hold, though a clone cannot) must not make
- * the rest of that tree read as outside.
+ * must not make the rest of that tree read as outside.
+ *
+ * That holds only as far up as a .git entry is found. An unpacked archive
+ * can hold a .git in a subdirectory (a clone cannot) and none at its top:
+ * started in evil/sub, with evil/sub/.git and no .git in evil or above, the
+ * boundary is evil/sub alone, and a program in evil/tools/bin is outside it
+ * and is run when the user's own PATH names that directory. A stated limit
+ * (docs/commands.md), like that of a tree with no .git anywhere.
  */
 export function findRepositoryRoots(start: string): string[] {
   const roots: string[] = [];
@@ -536,8 +548,8 @@ export function findRepositoryRoots(start: string): string[] {
  * chain as given.
  *
  * resolved is false when the real path could not be had. The boundary is
- * then known to be incomplete, and the caller must start no program found
- * on PATH (DoctorOptions.boundaryUnresolved).
+ * then known to be incomplete, and the caller must start no program
+ * (DoctorOptions.boundaryUnresolved).
  */
 export function repositoryBoundary(start: string): { root: string | null; boundary: string[]; resolved: boolean } {
   const written = findRepositoryRoots(start);
@@ -579,9 +591,12 @@ function identityOf(target: string): string | null {
  * folds them is inside, where a string comparison called it outside.
  *
  * Both the path as written and the file it resolves to are walked, so a
- * link out of the tree and a link into it are both inside. Anything that
- * cannot be resolved or identified is inside: not running is the safe
- * reading.
+ * link out of the tree and a link into it are both inside. The file it
+ * resolves to is asked of the file system for the path EXACTLY AS GIVEN:
+ * path.resolve drops "x/.." as text, while the kernel follows x first when
+ * it is a link, so resolving the shortened path would answer about another
+ * file. Anything that cannot be resolved or identified is inside: not
+ * running is the safe reading.
  */
 export function insideRepository(file: string, root: string | readonly string[]): boolean {
   const roots = typeof root === 'string' ? [root] : root;
@@ -593,7 +608,7 @@ export function insideRepository(file: string, root: string | readonly string[])
   const written = path.resolve(file);
   let real: string;
   try {
-    real = realpathSync.native(written);
+    real = realpathSync.native(file);
   } catch {
     return true;
   }
@@ -620,12 +635,32 @@ export function insideRepository(file: string, root: string | readonly string[])
  * interpreter on PATH, and a package manager's "exec" puts the repository's
  * node_modules/.bin at the front of it, so without this a program outside
  * the tree could still start one inside it.
+ *
+ * WHAT IS CHECKED IS WHAT IS SEARCHED: each entry is resolved once, as the
+ * kernel resolves it, and the resolved directory is both what the check
+ * reads and what the child is handed. The entry as written is checked too,
+ * and never handed on: a link in it could be read one way here and lead
+ * somewhere else in the child. An entry that cannot be resolved is dropped,
+ * and so is one that resolves to a name holding the PATH delimiter, which
+ * the child would read as two entries nobody checked.
  */
 export function pathOutsideRepository(pathValue: string, root: string | readonly string[]): string {
-  return pathValue
-    .split(path.delimiter)
-    .filter((entry) => entry !== '' && path.isAbsolute(entry) && !insideRepository(entry, root))
-    .join(path.delimiter);
+  const kept: string[] = [];
+  for (const entry of pathValue.split(path.delimiter)) {
+    if (entry === '' || !path.isAbsolute(entry)) {
+      continue;
+    }
+    let resolved: string;
+    try {
+      resolved = realpathSync.native(entry);
+    } catch {
+      continue;
+    }
+    if (!resolved.includes(path.delimiter) && !insideRepository(entry, root) && !insideRepository(resolved, root)) {
+      kept.push(resolved);
+    }
+  }
+  return kept.join(path.delimiter);
 }
 
 /** A package.json as a record, or null: not a regular file, too large, not JSON, not an object. Never throws. */
@@ -747,14 +782,17 @@ function unconfiguredGate(role: GateRole): GatePolicy {
  * which for `pnpm exec dep-guard` is the version of pnpm; a run compares that
  * with the pin and refuses it, and here it would read as the gate's own.
  *
- * True when the command is named as the gate, or when the probe goes through
+ * True when the command is NAMED as the gate, and the name is all that is
+ * asked: a wrapper given the gate's name is trusted by it, here as on a run
+ * (commandIsGateProgram). True too when the probe goes through
  * a script the args hand to an interpreter (scriptVersionProbe,
  * src/resolve.ts). That script must be written as a path or with an
  * extension, since a bare word is as likely a subcommand (`exec`), and any
  * option before it must carry its value after an `=`: in `node -r ./setup.js`
  * the file belongs to the option, and node answers for itself. What a script
  * prints is taken as the gate's version; one that is itself a wrapper is not
- * recognised.
+ * recognised. False says only that it cannot be told whose version would
+ * come back: a wrapper and a renamed gate binary look the same from here.
  */
 function probeAsksTheGate(gate: GatePolicy, binary: ResolvedBinary): boolean {
   if (commandIsGateProgram(gate)) {
@@ -814,7 +852,7 @@ function askPathCopy(
   }
   let command: string;
   try {
-    command = realpathSync.native(path.resolve(binary.versionProbe.command));
+    command = realpathSync.native(binary.versionProbe.command);
   } catch {
     return notAsked('inside-repository-not-run');
   }
@@ -848,7 +886,14 @@ function askPathCopy(
  * absolute entries of PATH (an empty or relative one means "the working
  * directory", which here is the checkout), the boundary (the root and every
  * directory above it that has a .git entry; with no repository at all, the
- * working directory alone), and PATH without the entries inside it.
+ * working directory alone), and PATH as a child gets it: resolved, and
+ * without the entries inside the boundary.
+ *
+ * searchPath, where a gate is LOOKED FOR, keeps the entries as written, so
+ * the copy found is the one a run finds (findOnPath, src/resolve.ts). That
+ * lookup joins the entry and the name as text, "x/.." dropped, and the
+ * joined path is what askPathCopy resolves, checks and spawns, so there too
+ * the file checked is the file started.
  */
 function searchPlace(options: DoctorOptions): { root: string; searchPath: string; bounds: string[]; outsidePath: string } {
   const root = options.repoRoot ?? options.cwd;
@@ -884,6 +929,12 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
     // The program is the repository's choice. Not resolved, not run.
     return { ...nothing, found: true, source: 'policy', install: 'policy-command', skipped: 'policy-command' };
   }
+  if (own?.command !== undefined && options.boundaryUnresolved === true) {
+    // The flag is consent to run the named program with a PATH that has
+    // nothing of the repository in it, and with the boundary unknown no such
+    // PATH can be made. So nothing runs, as for a copy found on PATH.
+    return { ...nothing, found: true, source: 'policy', install: 'policy-command', reason: 'working-directory-unresolved' };
+  }
   const gate: GatePolicy = own ?? unconfiguredGate(role);
   const { root, searchPath, bounds, outsidePath } = searchPlace(options);
   let binary: ResolvedBinary | null;
@@ -893,7 +944,9 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
     binary = resolveGateBinary(gate, root, searchPath, { skipNodeModules: options.repoRoot === null });
   } catch (error) {
     if (error instanceof ResolveError) {
-      return { ...nothing, lookedIn: ['gates.' + role + '.command in ' + POLICY_FILE_NAME] };
+      // The policy names a file that is not there. An install would change
+      // nothing: the policy would still name the missing file (judge).
+      return { ...nothing, source: 'policy', install: 'policy-command', lookedIn: ['gates.' + role + '.command in ' + POLICY_FILE_NAME] };
     }
     throw error;
   }
@@ -919,17 +972,17 @@ function gateInstalled(name: Exclude<FamilyName, 'conductor'>, policy: Policy | 
   if (binary.versionProbe === null || binary.versionProbe.command !== binary.command) {
     return { ...found, install: 'policy-command', reason: 'no-safe-probe' };
   }
-  // AND ONLY WHEN IT ANSWERS FOR THE GATE: the version of a wrapper is not
-  // the version of the gate it starts.
+  // AND ONLY WHEN IT IS KNOWN TO ANSWER FOR THE GATE: the version of a
+  // wrapper is not the version of the gate it starts.
   if (!probeAsksTheGate(gate, binary)) {
-    return { ...found, install: 'policy-command', reason: 'policy-command-wrapper' };
+    return { ...found, install: 'policy-command', reason: 'policy-command-unrecognised' };
   }
   return { ...found, install: 'policy-command', ...ask(binary, gate, root, { ...process.env, PATH: outsidePath }, options) };
 }
 
 /**
  * Whether the installed version is newer than the published one and the
- * registry lists it with no readable publish time: neither inside the window
+ * registry lists it with no usable publish time: neither inside the window
  * nor past it can then be said, and "not published" would be untrue.
  */
 function installedAgeUnknown(version: InstalledVersion, lookup: Lookup & { ok: true }): boolean {
@@ -991,7 +1044,7 @@ function judge(
   if (lookup.ok && published !== null) {
     if (state === 'behind' && (installed.install === 'project' || installed.install === 'global')) {
       upgrade = installCommand(pkg, lookup.version, installed.install, manager);
-    } else if (state === 'not-installed') {
+    } else if (state === 'not-installed' && installed.install !== 'policy-command') {
       // Nothing was resolved, so nothing says which kind of install this
       // would be. Global is suggested: it is what the Action does, and the
       // one location a pull-request run also reads.
@@ -1020,7 +1073,11 @@ function judge(
 /**
  * 2 when the command could not do its whole job (a lookup failed, an
  * installed version could not be read, or it is newer than the published one
- * and the registry does not list it), since nothing then says "current";
+ * and the registry does not list it), since nothing then says "current", and
+ * when a policy file is there and was not used: which gates it enables and
+ * which command it names are then not known, so the copies reported may not
+ * be the ones a run would use, and a repository must not be able to turn
+ * policy-command-not-run into a clean "current" by breaking its own policy;
  * 1 when something is behind or deprecated or a gate is not installed; 0
  * otherwise. Neither disabled nor policy-command-not-run moves the code: the
  * first is a gate a run here does not use, the second a version doctor chose
@@ -1030,8 +1087,13 @@ function judge(
  * installed leaves nothing to do. When it could not be told whether there is
  * a repository, there may be a policy that was not read, and that is 2.
  */
-export function doctorExitCode(packages: readonly DoctorPackage[], policyNotRead: PolicyNotReadReason | null): number {
+export function doctorExitCode(
+  packages: readonly DoctorPackage[],
+  policyNotRead: PolicyNotReadReason | null,
+  policyUnreadable: PolicyUnreadableReason | null
+): number {
   if (
+    policyUnreadable !== null ||
     policyNotRead === 'working-directory-unresolved' ||
     packages.some((each) => each.lookupFailure !== null || each.state === 'version-unknown' || each.state === 'not-published')
   ) {
@@ -1098,7 +1160,7 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     packageManager: manager,
     packages,
     externalTools,
-    exitCode: doctorExitCode(packages, policyNotRead),
+    exitCode: doctorExitCode(packages, policyNotRead, problem),
   };
 }
 
@@ -1137,7 +1199,7 @@ function failureWords(failure: LookupFailure): string {
     case 'clock-mismatch':
       return 'the clock of this machine and the times from the registry do not agree';
     case 'installed-age-unknown':
-      return 'the registry has no readable publish time for the installed version';
+      return 'the registry has no usable publish time for the installed version';
   }
 }
 
@@ -1179,11 +1241,11 @@ function unknownWords(
         ? 'the copy on PATH is inside the repository, and doctor does not run a program from the repository'
         : 'the copy on PATH is under the working directory, and doctor does not run a program from there';
     case 'working-directory-unresolved':
-      return 'the real path of the working directory could not be read, so what is inside the repository is not known, and doctor runs no program found on PATH';
+      return 'the real path of the working directory could not be read, so what is inside the repository is not known, and doctor then runs no program';
     case 'no-safe-probe':
       return 'the program found cannot itself be asked its version safely, and doctor runs no other in its place';
-    case 'policy-command-wrapper':
-      return 'the policy command is a wrapper, whose own version is not the version of the gate, and doctor does not run it';
+    case 'policy-command-unrecognised':
+      return 'the policy command is not named like the gate, so doctor cannot tell that it answers with the version of the gate, and does not run it';
     default:
       return each.source === 'self' ? 'its own version is not a version' : 'it did not answer --version with a version';
   }
@@ -1201,7 +1263,7 @@ function newerWords(each: DoctorPackage, report: DoctorReport): string {
     return '';
   }
   if (newer.reason === 'age-unknown' || newer.publishedAt === null) {
-    return ' Newer: ' + newer.version + ' has no readable publish time, so it is not recommended.';
+    return ' Newer: ' + newer.version + ' has no usable publish time, so it is not recommended.';
   }
   const age = Math.max(0, Math.floor((Date.parse(report.checkedAt) - Date.parse(newer.publishedAt)) / 86_400_000));
   return (
@@ -1250,7 +1312,12 @@ function packageLine(each: DoctorPackage, report: DoctorReport): string {
     }
     case 'not-installed': {
       const looked = ' Looked in ' + each.lookedIn.join(', then ') + '.';
-      const next = each.upgrade === null ? '' : ' Install: ' + each.upgrade;
+      const next =
+        each.install === 'policy-command'
+          ? ' No install command: the policy names a file that does not exist, so correct the path or remove that command.'
+          : each.upgrade === null
+            ? ''
+            : ' Install: ' + each.upgrade;
       return each.name + published + ': not-installed.' + looked + next + failed + newer;
     }
     case 'disabled':

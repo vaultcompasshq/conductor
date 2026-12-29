@@ -887,8 +887,9 @@ started is not killed with it. In particular:
   from the directory it really is, which differ when it is reached through
   a link. The root is the nearest on the real chain, the one git names; a
   `.git` entry on either chain counts for the next point. When the real
-  path cannot be read at all, no program found on `PATH` is run and each
-  such gate is `version-unknown`.
+  path cannot be read at all, no program is run, neither one found on `PATH`
+  nor, with `--run-policy-commands`, one the policy names, and each such
+  gate is `version-unknown`.
 - "Inside the repository", below, means inside ANY directory from the
   working directory upward, on either chain, that has a `.git` entry or
   could not be asked, not only the nearest.
@@ -901,7 +902,18 @@ started is not killed with it. In particular:
   working directory". This is a limit. In a tree unpacked from an archive,
   with the working directory in a subdirectory of it and a `PATH` entry of
   your own pointing elsewhere into that tree, the program found there IS
-  run. Run doctor from the top of such a tree, or keep the tree off `PATH`.
+  run. A `.git` entry in that subdirectory does not change this: an archive
+  can hold one there and none at its top, and the boundary is then the
+  subdirectory alone. With `evil/sub/.git` and `evil/tools/bin/dep-guard`
+  in the archive, `evil/sub` as the working directory and `evil/tools/bin`
+  on your `PATH`, that dep-guard is run. Run doctor from the top of such a
+  tree, or keep the tree off `PATH`.
+- The same rule refuses the gates of a home directory when doctor is run
+  from the home directory itself, with no `.git` entry there or above, and
+  the gates are installed somewhere under it (a version manager or an npm
+  prefix kept there): each is under the working directory, so it is
+  `version-unknown` and the exit code is 2. Run doctor from a repository, or
+  from another directory that does not hold the gates.
 - A gate in `node_modules/.bin` is not run. Its version is read from the
   installed package's own `package.json`: the `.bin` entry is followed, the
   file it leads to must be inside the repository's `node_modules`, the
@@ -921,15 +933,22 @@ started is not killed with it. In particular:
   `intent-guard-check`) is not run, and neither is the unified binary a run
   would ask in its place, wherever that is found: the gate is
   `version-unknown`.
-- A wrapper is not asked either, since its own version is not the gate's:
-  with `command: pnpm` and `args: [exec, dep-guard]`, `pnpm --version` is
-  the version of pnpm. The policy's program is run only when it is named as
-  the gate, or when it is an interpreter handed a script (`command: node`,
-  `args: [./tools/dep-guard.js]`), where the script is asked. The script
-  must be written as a path or with an extension, and an option before it
-  must carry its value after an `=`. Anything else is `version-unknown`,
-  and the line says the command is a wrapper. A script that is itself a
-  wrapper is not recognised: what it prints is taken as the gate's version.
+- A command that is not named like the gate is not asked either, since
+  doctor cannot tell whose version it would answer with: with
+  `command: /usr/local/bin/pnpm` and `args: [exec, dep-guard, scan]`,
+  `pnpm --version` is the version of pnpm. The policy's program is run only
+  when it is named like the gate (`/opt/build/dep-guard`, or
+  `/opt/build/dep-guard.js`), or when it is an interpreter handed a script
+  (`command: /usr/local/bin/node`, `args: [./tools/dep-guard.js, scan]`),
+  where the script is asked. The script must be written as a path or with an
+  extension, and an option before it must carry its value after an `=`.
+  Anything else is `version-unknown`, a renamed gate binary
+  (`/opt/dep-guard-0.23`) included, and the line says that the command is
+  not named like the gate.
+- That test is the name and nothing more. An executable NAMED like the gate
+  is trusted by its name, even when it is itself a wrapper: it is run, and
+  what it prints is taken as the gate's version. The same goes for a script
+  an interpreter is handed, whatever its name.
 - A gate the policy does not enable is not looked for at all, here or on
   the registry, with or without the flag. It is reported as `disabled`,
   with no version.
@@ -938,8 +957,9 @@ started is not killed with it. In particular:
   is inside the repository is not run: `version-unknown`. Inside is decided
   by which directory a path is, not by how it is spelled, for the path as
   written and for the file a link leads to, so another letter case or a
-  linked directory does not make a path read as outside; a path that cannot
-  be resolved counts as inside. When the repository root is a directory
+  linked directory does not make a path read as outside, and neither does a
+  `..` after a link, which is followed the way the system follows it; a path
+  that cannot be resolved counts as inside. When the repository root is a directory
   that also holds the global installs (a home directory under git, say),
   every gate reads this way.
 - A gate that is run is started by the resolved path that was checked, from
@@ -948,8 +968,9 @@ started is not killed with it. In particular:
   (`argv[0]`), for a launcher that decides what to be from the name it was
   called by; the file started is the resolved one all the same. Its
   environment is yours with these changes and no others: `PATH` is set to
-  your `PATH` without the entries inside the repository and without the
-  empty or relative ones, `PWD` is set to the directory it is started
+  your `PATH` without the entries inside the repository, without the empty
+  or relative ones and without any that cannot be resolved, each remaining
+  one written as the directory it resolves to, `PWD` is set to the directory it is started
   from, and `OLDPWD`, `INIT_CWD` and `NODE_PATH` are removed. Every other
   variable is passed through as it is (`NODE_OPTIONS`, for one). So neither
   the interpreter its first line names nor a file read from the working
@@ -967,7 +988,10 @@ minutes, and a real policy is a few kilobytes. A policy file that is a
 link, is not a regular file, is over the cap, or does not parse or pass its
 schema is not used, the output says so with the reason, and the gates are
 resolved as if there were no policy: no `command:` in it is applied and no
-gate is read as disabled.
+gate is read as disabled. The exit code is then 2, whatever the other lines
+say: which gates the policy enables and which command it names are not
+known, so the copies listed may not be the ones a run would use. A
+repository with no policy file is not affected.
 Nothing read from the repository is printed as text: the policy file
 contributes which gates are enabled and whether a command is named, a
 `package.json` a validated version or one of four fixed package manager
@@ -978,8 +1002,9 @@ that is at least 7 days old, so the command never recommends a release
 younger than that. The 7 days are doctor's own window and are fixed: a
 `minAgeDays` in a dep-guard configuration does not move them, and there is
 no flag for them. The last line of the output says so. A newer release that
-is younger, or whose publish time cannot be read, is named on the line as
-`Newer:` and is not the one compared or recommended. Prerelease versions and
+is younger, or that has no usable publish time (none that can be read, or
+one more than a day in the future), is named on the line as `Newer:` and is
+not the one compared or recommended. Prerelease versions and
 versions the registry marks deprecated are not counted. The ages are
 measured with this machine's clock, so a lookup fails when the registry's
 `Date` header is more than a day away from it; an answer with no readable
@@ -995,11 +1020,11 @@ One state per line, with the exit code it leads to on its own:
 | `not-comparable` | 0 | the installed version is a prerelease newer than the published one |
 | `deprecated` | 1 | the installed version is newer than the published one, and the registry marks it deprecated. No command is suggested, since the published one is older |
 | `not-published` | 2 | the installed version is newer than the published one and the registry does not list it (a local build, or a version that was unpublished), so it could not be checked |
-| `not-installed` | 1 | nothing was found; the line says where it looked. Exit 0 outside a git repository |
+| `not-installed` | 1 | nothing was found; the line says where it looked. With `--run-policy-commands`, also a policy `command:` that names a file that does not exist. Exit 0 outside a git repository |
 | `disabled` | 0 | `.guardrails.yaml` does not enable the gate, so it was not looked for |
 | `policy-command-not-run` | 0 | `.guardrails.yaml` names a `command:` for the gate, and it was not run; pass `--run-policy-commands` to ask it |
-| `version-unknown` | 2 | a copy was found and its version could not be had: it was run and did not answer with a version, or it is inside the repository and what doctor may read there did not give one; the line says which (among them: the `.bin` entry leads outside `node_modules` or nowhere, the package is linked from outside `node_modules`, no readable `package.json`, another package's name, a version that is not one, a copy on `PATH` inside the repository, a policy command that cannot itself be asked, a policy command that is a wrapper) |
-| `lookup-failed` | 2 | the registry could not be asked or its answer could not be used; the line says which (not reached, no answer within 10 seconds, a status that is not 200, a document over 8 MiB, a document that could not be read, no release old enough, a clock that does not agree with the registry's, no readable publish time for an installed version newer than the published one). Never `current` |
+| `version-unknown` | 2 | a copy was found and its version could not be had: it was run and did not answer with a version, or it is inside the repository and what doctor may read there did not give one; the line says which (among them: the `.bin` entry leads outside `node_modules` or nowhere, the package is linked from outside `node_modules`, no readable `package.json`, another package's name, a version that is not one, a copy on `PATH` inside the repository, a policy command that cannot itself be asked, a policy command that is not named like the gate) |
+| `lookup-failed` | 2 | the registry could not be asked or its answer could not be used; the line says which (not reached, no answer within 10 seconds, a status that is not 200, a document over 8 MiB, a document that could not be read, no release old enough, a clock that does not agree with the registry's, no usable publish time for an installed version newer than the published one). Never `current` |
 
 Versions are compared as numbers, component by component: 1.10.0 is newer
 than 1.9.0. An installed prerelease of the published release (1.5.0-rc.1
@@ -1017,7 +1042,10 @@ root of a pnpm workspace it is `pnpm add -D -w`, since pnpm refuses to add
 to a workspace root without `-w`. The global command is always
 `npm install -g`, the form the README gives. No command is printed for a
 build a policy `command:` names, or for a conductor run from a build
-directory: nothing conductor could suggest would update either. A `PATH`
+directory: nothing conductor could suggest would update either. That holds
+for a `command:` that names a file that does not exist too: installing the
+gate would leave the policy naming the missing file, so the line says that
+instead. A `PATH`
 entry that is another project's `node_modules/.bin` reads as a global
 install.
 
@@ -1062,8 +1090,10 @@ Exit codes, with the meanings the other commands give them:
   `not-installed` inside a repository. With no policy file in it every gate
   is looked for.
 - **2** the command could not give a whole answer: one or more lookups
-  failed, an installed version could not be read or is `not-published`, the
-  working directory could not be resolved outside any known repository, or
+  failed, an installed version could not be read or is `not-published`, a
+  `.guardrails.yaml` is there and was not used (a link or not a regular
+  file, over 64 KiB, not examinable, not a valid policy), the working
+  directory could not be resolved outside any known repository, or
   the command line was refused. This outranks a package that is behind, as a
   gate that could not run outranks one that blocked. A failed lookup counts
   whatever the state on its line is.
@@ -1121,7 +1151,7 @@ without being able to say whether that gate is current.
   `package-name-mismatch`, `version-not-a-version`,
   `inside-repository-not-run`, `no-path-outside-repository`,
   `working-directory-unresolved`,
-  `no-safe-probe`, `policy-command-wrapper`. `executed` is whether
+  `no-safe-probe`, `policy-command-unrecognised`. `executed` is whether
   doctor started that package's binary; it is false for every copy inside
   the repository, and true for a policy command only under
   `--run-policy-commands`. `source` is `self` (conductor), `node_modules`, `path`, `policy`
@@ -1133,7 +1163,8 @@ without being able to say whether that gate is current.
   `policyUnreadableReason` then says why: `not-a-regular-file` (a link, a
   directory, anything but a regular file), `too-large` (over 64 KiB),
   `unreadable` (it could not be examined), `not-a-valid-policy` (it does
-  not parse or does not pass the schema). Resolution then ignores the file.
+  not parse or does not pass the schema). Resolution then ignores the file,
+  and `exitCode` is 2.
   The reason is null when the policy was read and when there is none.
 - `policyNotRead` is null inside a repository. Outside one it is
   `not-a-git-repository`, or `working-directory-unresolved` when that could
@@ -1152,7 +1183,9 @@ without being able to say whether that gate is current.
   whenever the lookup failed, also on a package whose state is
   `not-installed`, `policy-command-not-run` or `version-unknown`.
 - `upgrade` is the command as text, or null. `lookedIn` is where a gate
-  that is not installed was looked for, in order.
+  that is not installed was looked for, in order. For a policy `command:`
+  that names a file that does not exist, `source` is `policy`, `install` is
+  `policy-command` and `upgrade` is null.
 - `packageManager.basis` is `packageManager`, `lockfile` or `default`;
   `global` is always `npm`; `workspaceRoot` is whether the root is that of a
   pnpm workspace.

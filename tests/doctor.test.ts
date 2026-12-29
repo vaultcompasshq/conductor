@@ -502,13 +502,23 @@ describe('an installed version newer than the published one', () => {
     expect(above.exitCode).toBe(2);
   });
 
-  it('fails the lookup for an installed version the registry lists with no readable publish time', async () => {
-    const raw = JSON.stringify({ name: FAMILY_PACKAGES.conductor, versions: { '1.0.0': {}, '1.1.0': {} }, time: { '1.0.0': daysAgo(100) } });
-    const report = await doctor(machine({ global: ALL_CURRENT }), registry({ conductor: { raw } }).get, { selfVersion: '1.1.0' });
+  it('fails the lookup for an installed version the registry lists with no usable publish time: none, or one days in the future', async () => {
+    for (const time of [{ '1.0.0': daysAgo(100) }, { '1.0.0': daysAgo(100), '1.1.0': daysAgo(-3) }]) {
+      const raw = JSON.stringify({ name: FAMILY_PACKAGES.conductor, versions: { '1.0.0': {}, '1.1.0': {} }, time });
+      const report = await doctor(machine({ global: ALL_CURRENT }), registry({ conductor: { raw } }).get, { selfVersion: '1.1.0' });
 
-    expect(byName(report, 'conductor')).toMatchObject({ state: 'lookup-failed', published: null, lookupFailure: { kind: 'installed-age-unknown' } });
-    expect(lineOf(report, 'conductor')).toContain('lookup-failed (the registry has no readable publish time for the installed version).');
-    expect(report.exitCode).toBe(2);
+      expect(byName(report, 'conductor')).toMatchObject({ state: 'lookup-failed', published: null, lookupFailure: { kind: 'installed-age-unknown' } });
+      expect(lineOf(report, 'conductor')).toContain('lookup-failed (the registry has no usable publish time for the installed version).');
+      expect(report.exitCode).toBe(2);
+    }
+  });
+
+  it('does not call a release dated days in the future published 0 days ago', async () => {
+    const report = await conductorAt('1.0.0', { '1.0.0': 100, '1.1.0': -3 });
+
+    expect(lineOf(report, 'conductor')).toBe(
+      'conductor 1.0.0 (this command, a global install), published 1.0.0: current. Newer: 1.1.0 has no usable publish time, so it is not recommended.'
+    );
   });
 
   it('asks none of this about an older version: a deprecated or unlisted one is behind, and exits 1', async () => {
@@ -708,7 +718,20 @@ describe('the policy file decides what a run would use', () => {
 
     const report = await doctor(on, registry({}).get, { runPolicyCommands: true });
 
-    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'not-installed', lookedIn: ['gates.dependencies.command in .guardrails.yaml'] });
+    // Installing would change nothing: the policy would still name the missing file.
+    expect(byName(report, 'dep-guard')).toMatchObject({
+      state: 'not-installed',
+      source: 'policy',
+      install: 'policy-command',
+      published: '1.0.0',
+      upgrade: null,
+      executed: false,
+      lookedIn: ['gates.dependencies.command in .guardrails.yaml'],
+    });
+    expect(lineOf(report, 'dep-guard')).toBe(
+      'dep-guard, published 1.0.0: not-installed. Looked in gates.dependencies.command in .guardrails.yaml. No install command: the policy names a file that does not exist, so correct the path or remove that command.'
+    );
+    expect(renderDoctorText(report)).not.toContain('npm install');
     expect(report.exitCode).toBe(1);
   });
 
@@ -746,7 +769,7 @@ describe('the policy file decides what a run would use', () => {
     expect(report.exitCode).toBe(1);
   });
 
-  it('says so when the policy file cannot be read, and resolves without it', async () => {
+  it('says so when the policy file cannot be read, resolves without it, and exits 2', async () => {
     const on = machine({ global: ALL_CURRENT, files: { '.guardrails.yaml': 'version: 1\ngates: [\n' } });
 
     const report = await doctor(on, registry({}).get);
@@ -756,6 +779,10 @@ describe('the policy file decides what a run would use', () => {
     expect(renderDoctorText(report).split('\n')[1]).toBe(
       'conductor doctor: .guardrails.yaml was not used (it does not parse as a policy), so the gates were resolved without it: no command override in it was applied and no gate was read as disabled.'
     );
+    // Every line says current, and that is not a whole answer.
+    expect(report.exitCode).toBe(2);
+    // With no policy file at all, the same machine has nothing to do.
+    expect((await doctor(machine({ global: ALL_CURRENT }), registry({}).get)).exitCode).toBe(0);
   });
 });
 
@@ -1513,8 +1540,26 @@ describe('the boundary is every checkout above, or the working directory when th
     expect(started).toBe(0);
     expect(report.exitCode).toBe(2);
     expect(renderDoctorText(report)).toContain(
-      'dep-guard (PATH), published 1.0.0: version-unknown (the real path of the working directory could not be read, so what is inside the repository is not known, and doctor runs no program found on PATH).'
+      'dep-guard (PATH), published 1.0.0: version-unknown (the real path of the working directory could not be read, so what is inside the repository is not known, and doctor then runs no program).'
     );
+  });
+
+  it('starts no policy command either then, with --run-policy-commands passed', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const command = markerProgram(path.join(tempDir(), 'dep-guard'), on.marker, '1.0.0');
+    writeFileSync(path.join(on.repo, '.guardrails.yaml'), policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command])['.guardrails.yaml'] as string);
+
+    const report = await doctor(on, registry({}).get, { boundaryUnresolved: true, runPolicyCommands: true });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({
+      state: 'version-unknown',
+      versionUnknownReason: 'working-directory-unresolved',
+      source: 'policy',
+      install: 'policy-command',
+      executed: false,
+    });
+    expect(existsSync(on.marker)).toBe(false);
+    expect(report.exitCode).toBe(2);
   });
 
   it('does not run a program the parent tree holds from a nested checkout', async () => {
@@ -1616,6 +1661,54 @@ describe('containment is decided by file identity, not by how a path is spelled'
     expect(insideRepository(path.join(on.globalBin, 'vault-guard'), path.join(outside, 'no-such-root'))).toBe(true);
     expect(existsSync(on.marker)).toBe(false);
   });
+
+  it('follows a link before the .. after it, as the kernel does, so an entry that only reads as outside starts nothing from the tree', async () => {
+    const base = machine({ global: { 'vault-guard': '1.0.0', 'intent-guard': '1.0.0' } });
+    // The checkout one level down, so that the entry read as text names a
+    // directory that is there and is outside it.
+    const parent = tempDir();
+    const on = { ...base, repo: path.join(parent, 'repo') };
+    mkdirSync(path.join(on.repo, 'a', 'b'), { recursive: true });
+    mkdirSync(path.join(parent, 'tools', 'bin'), { recursive: true });
+    symlinkSync(path.join('a', 'b'), path.join(on.repo, 'scripts'));
+    markerProgram(path.join(on.repo, 'tools', 'bin', 'node'), on.marker, '1.0.0');
+    // Written out, never joined: path.join would drop the ".." as text.
+    const entry = on.repo + '/scripts/../../tools/bin';
+    expect(path.resolve(entry)).toBe(path.join(parent, 'tools', 'bin'));
+    expect(realpathSync.native(entry)).toBe(path.join(on.repo, 'tools', 'bin'));
+    // A global gate whose first line finds its interpreter on PATH.
+    writeFileSync(path.join(on.globalBin, 'dep-guard'), '#!/usr/bin/env node\n');
+    chmodSync(path.join(on.globalBin, 'dep-guard'), 0o755);
+    writeFileSync(path.join(on.globalBin, 'node'), '#!/bin/sh\necho 1.0.0\n');
+    chmodSync(path.join(on.globalBin, 'node'), 0o755);
+
+    const report = await doctor(on, registry({}).get, { pathValue: entry + path.delimiter + on.globalBin });
+
+    expect(existsSync(on.marker)).toBe(false);
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'current', installed: '1.0.0', source: 'path', executed: true });
+    expect(insideRepository(entry, on.repo)).toBe(true);
+    expect(pathOutsideRepository(entry + path.delimiter + on.globalBin, on.repo)).toBe(on.globalBin);
+  });
+
+  it('hands on the directory each PATH entry resolves to, not the entry, and drops one that does not resolve', () => {
+    const on = machine();
+    const outside = tempDir();
+    mkdirSync(path.join(outside, 'versions', '1'), { recursive: true });
+    mkdirSync(path.join(outside, 'versions', 'bin'));
+    mkdirSync(path.join(outside, 'bin'));
+    mkdirSync(path.join(outside, 'x' + path.delimiter + 'y'));
+    symlinkSync(path.join('versions', '1'), path.join(outside, 'current'));
+    symlinkSync(path.join(outside, 'x' + path.delimiter + 'y'), path.join(outside, 'two-in-one'));
+    symlinkSync(path.join(outside, 'gone'), path.join(outside, 'broken'));
+    const handed = (entry: string): string => pathOutsideRepository(entry, on.repo);
+
+    expect(handed(path.join(outside, 'current'))).toBe(path.join(outside, 'versions', '1'));
+    expect(handed(outside + '/current/../bin')).toBe(path.join(outside, 'versions', 'bin'));
+    expect(handed(path.join(outside, 'broken'))).toBe('');
+    expect(handed(path.join(outside, 'gone'))).toBe('');
+    // One entry whose real name would be read as two.
+    expect(handed(path.join(outside, 'two-in-one'))).toBe('');
+  });
 });
 
 describe('a gate that is run is run away from the repository', () => {
@@ -1708,6 +1801,27 @@ describe('a gate that is run is run away from the repository', () => {
     expect(byName(report, 'dep-guard')).toMatchObject({ state: 'current', source: 'policy', executed: true });
     expect(readFileSync(record, 'utf8').trim()).toBe(realpathSync.native(on.repo));
   });
+
+  it('gives a policy command a PATH with no entry inside the repository, under --run-policy-commands', async () => {
+    const on = machine({ global: ALL_CURRENT });
+    const record = path.join(on.globalBin, '..', 'path.log');
+    const inTree = path.join(on.repo, 'node_modules', '.bin');
+    markerProgram(path.join(inTree, 'helper-from-the-tree'), on.marker);
+    const command = path.join(on.repo, 'tools', 'dep-guard');
+    mkdirSync(path.dirname(command), { recursive: true });
+    writeFileSync(command, ['#!/bin/sh', 'helper-from-the-tree >/dev/null 2>&1', 'echo "$PATH" > ' + JSON.stringify(record), 'echo 1.0.0', ''].join('\n'));
+    chmodSync(command, 0o755);
+    writeFileSync(path.join(on.repo, '.guardrails.yaml'), policyFile(['  dependencies:', '    product: dep-guard', '    command: ' + command])['.guardrails.yaml'] as string);
+
+    const report = await doctor(on, registry({}).get, {
+      runPolicyCommands: true,
+      pathValue: [inTree, 'relative/bin', on.globalBin].join(path.delimiter),
+    });
+
+    expect(byName(report, 'dep-guard')).toMatchObject({ state: 'current', source: 'policy', executed: true });
+    expect(readFileSync(record, 'utf8').trim()).toBe(on.globalBin);
+    expect(existsSync(on.marker)).toBe(false);
+  });
 });
 
 describe('--run-policy-commands runs the program the policy names and no other', () => {
@@ -1739,8 +1853,9 @@ describe('--run-policy-commands runs the program the policy names and no other',
   });
 });
 
-describe('a policy command that is a wrapper', () => {
-  const WRAPPER = 'the policy command is a wrapper, whose own version is not the version of the gate, and doctor does not run it';
+describe('a policy command that is not named like the gate', () => {
+  const UNRECOGNISED =
+    'the policy command is not named like the gate, so doctor cannot tell that it answers with the version of the gate, and does not run it';
 
   /** A machine whose policy holds these gate entries, asked with --run-policy-commands. */
   async function ask(on: Machine, entries: string[]): Promise<DoctorReport> {
@@ -1751,16 +1866,27 @@ describe('a policy command that is a wrapper', () => {
   function expectRefused(report: DoctorReport, name: Gate): void {
     expect(byName(report, name)).toMatchObject({
       state: 'version-unknown',
-      versionUnknownReason: 'policy-command-wrapper',
+      versionUnknownReason: 'policy-command-unrecognised',
       installed: null,
       source: 'policy',
       published: '1.0.0',
       upgrade: null,
       executed: false,
     });
-    expect(lineOf(report, name)).toBe(name + ' (the policy command), published 1.0.0: version-unknown (' + WRAPPER + ').');
+    expect(lineOf(report, name)).toBe(name + ' (the policy command), published 1.0.0: version-unknown (' + UNRECOGNISED + ').');
     expect(report.exitCode).toBe(2);
   }
+
+  it('does not run a renamed gate binary, and does not call it a wrapper', async () => {
+    const on = machine();
+    const renamed = markerProgram(path.join(tempDir(), 'dep-guard-0.23'), on.marker, '0.23.0');
+
+    const report = await ask(on, ['  dependencies:', '    product: dep-guard', '    command: ' + renamed]);
+
+    expectRefused(report, 'dep-guard');
+    expect(renderDoctorText(report)).not.toContain('wrapper');
+    expect(existsSync(on.marker)).toBe(false);
+  });
 
   it('does not take the version of pnpm for the version of dep-guard, and does not start it', async () => {
     const on = machine();
@@ -1907,6 +2033,7 @@ describe('files of the repository are read guardedly', () => {
     expect(report).toMatchObject({ policyReadable: false, policyUnreadableReason: 'not-a-regular-file' });
     expect(report.packages.map((each) => each.state)).toEqual(['current', 'current', 'current', 'current']);
     expect(renderDoctorText(report)).toContain('.guardrails.yaml was not used (it is a link or not a regular file, and doctor follows nothing)');
+    expect(report.exitCode).toBe(2);
   });
 
   it('hands a policy file to the parser only up to 64 KiB: one byte over is not parsed at all', async () => {
@@ -1919,6 +2046,7 @@ describe('files of the repository are read guardedly', () => {
     const parsed = await doctor(at, registry({}).get);
     expect(parsed).toMatchObject({ policyReadable: true, policyUnreadableReason: null });
     expect(byName(parsed, 'dep-guard').state).toBe('disabled');
+    expect(parsed.exitCode).toBe(0);
 
     // One byte over, the same policy is not parsed: nothing in it applies.
     const over = machine({ global: ALL_CURRENT, files: { '.guardrails.yaml': padded(MAX_POLICY_BYTES + 1) } });
@@ -1926,6 +2054,7 @@ describe('files of the repository are read guardedly', () => {
     expect(refused).toMatchObject({ policyReadable: false, policyUnreadableReason: 'too-large' });
     expect(byName(refused, 'dep-guard')).toMatchObject({ state: 'current', enabled: null });
     expect(renderDoctorText(refused)).toContain('.guardrails.yaml was not used (it is over 64 KiB, the most doctor reads)');
+    expect(refused.exitCode).toBe(2);
 
     // And a file over the cap that no parser would accept is too-large, not
     // a parse failure: the parser never saw it.
@@ -2058,20 +2187,27 @@ describe('the exit code', () => {
 
   it('is 0, 1 or 2 by state, and the largest one wins', () => {
     for (const state of ['current', 'inside-window', 'not-comparable', 'disabled', 'policy-command-not-run'] as const) {
-      expect({ state, code: doctorExitCode([entry('current'), entry(state)], null) }).toEqual({ state, code: 0 });
+      expect({ state, code: doctorExitCode([entry('current'), entry(state)], null, null) }).toEqual({ state, code: 0 });
     }
     for (const state of ['behind', 'deprecated', 'not-installed'] as const) {
-      expect({ state, code: doctorExitCode([entry('current'), entry(state)], null) }).toEqual({ state, code: 1 });
+      expect({ state, code: doctorExitCode([entry('current'), entry(state)], null, null) }).toEqual({ state, code: 1 });
     }
-    expect(doctorExitCode([entry('behind'), entry('lookup-failed', { lookupFailure: { kind: 'network-error' } })], null)).toBe(2);
-    expect(doctorExitCode([entry('behind'), entry('version-unknown')], null)).toBe(2);
-    expect(doctorExitCode([entry('deprecated'), entry('not-published')], null)).toBe(2);
-    expect(doctorExitCode([entry('policy-command-not-run', { lookupFailure: { kind: 'timeout', seconds: 10 } })], null)).toBe(2);
+    expect(doctorExitCode([entry('behind'), entry('lookup-failed', { lookupFailure: { kind: 'network-error' } })], null, null)).toBe(2);
+    expect(doctorExitCode([entry('behind'), entry('version-unknown')], null, null)).toBe(2);
+    expect(doctorExitCode([entry('deprecated'), entry('not-published')], null, null)).toBe(2);
+    expect(doctorExitCode([entry('policy-command-not-run', { lookupFailure: { kind: 'timeout', seconds: 10 } })], null, null)).toBe(2);
+  });
+
+  it('is 2 when a policy file is there and was not used, whatever the reason and whatever the states', () => {
+    for (const reason of ['not-a-regular-file', 'too-large', 'unreadable', 'not-a-valid-policy'] as const) {
+      expect({ reason, code: doctorExitCode([entry('current')], null, reason) }).toEqual({ reason, code: 2 });
+      expect({ reason, code: doctorExitCode([entry('behind')], null, reason) }).toEqual({ reason, code: 2 });
+    }
   });
 
   it('does not count a gate that is not installed outside a repository, and is 2 when it is not known whether there is one', () => {
-    expect(doctorExitCode([entry('current'), entry('not-installed')], 'not-a-git-repository')).toBe(0);
-    expect(doctorExitCode([entry('behind'), entry('not-installed')], 'not-a-git-repository')).toBe(1);
-    expect(doctorExitCode([entry('current')], 'working-directory-unresolved')).toBe(2);
+    expect(doctorExitCode([entry('current'), entry('not-installed')], 'not-a-git-repository', null)).toBe(0);
+    expect(doctorExitCode([entry('behind'), entry('not-installed')], 'not-a-git-repository', null)).toBe(1);
+    expect(doctorExitCode([entry('current')], 'working-directory-unresolved', null)).toBe(2);
   });
 });

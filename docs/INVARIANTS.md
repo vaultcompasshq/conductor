@@ -8829,11 +8829,16 @@ enough, and names a younger one without choosing it"),
 tests/registry-lookup.test.ts ("counts a release published exactly the
 minimum age ago, and not one a millisecond younger") and
 tests/registry-lookup.test.ts ("never chooses a release with no entry in the
-time map, and says its age is unknown"). An age is only as good as the clock
-it is measured with, so a `Date` header more than a day from this machine's
-clock fails the lookup before the body is read; an answer with no readable
-`Date` is not checked: tests/registry-lookup.test.ts ("is clock-mismatch when
-the Date header is more than a day from this clock, either way") and
+time map, and says its age is unknown"). A publish time more than a day in
+the future is no time at all, so such a release is undated:
+tests/registry-lookup.test.ts ("reads a time more than a day in the future as
+no time, and one within the day as a young release"). An age is only as good
+as the clock it is measured with, so a `Date` header more than a day from
+this machine's clock fails the lookup before the body is read; an answer with
+no readable `Date` is not checked: tests/registry-lookup.test.ts ("is
+clock-mismatch when the Date header is more than a day from this clock,
+either way"), tests/registry-lookup.test.ts ("checks the clock before it
+reads any of the body") and
 tests/registry-lookup.test.ts ("goes on when the Date header is within a day
 of this clock, missing, or no date"). Versions are compared as numbers
 (src/registry-lookup.ts#compareReleaseVersions, src/doctor.ts#compareWithPublished).
@@ -8848,7 +8853,7 @@ A VERSION NEWER THAN THE PUBLISHED ONE IS NEVER SIMPLY FINE. It is asked, in
 this order (src/doctor.ts#newerThanPublished): a release inside the window,
 exit 0; a prerelease, exit 0; deprecated, exit 1; and otherwise the registry
 does not list it, `not-published`, exit 2, because nothing about it could be
-checked. One the registry lists with no readable publish time fails the
+checked. One the registry lists with no usable publish time fails the
 lookup instead. An older version is `behind` and is asked none of this:
 tests/doctor.test.ts (describe block "an installed version newer than the
 published one").
@@ -8920,7 +8925,9 @@ file does not exist:
    (src/doctor.ts#insideRepository). INSIDE IS FILE IDENTITY, not a string
    comparison: a path is inside when a directory above it is the root's own
    device and inode, so another letter case or Unicode form on a file system
-   that folds them, and a route through a linked directory, read as inside;
+   that folds them, and a route through a linked directory, read as inside.
+   The path is resolved exactly as given, never after its `..` were dropped
+   as text, since the kernel follows a link before the `..` after it;
    what cannot be resolved or identified counts as inside:
    tests/doctor.test.ts ("does not run a copy on PATH that is inside the
    repository, as written or through a link"), tests/doctor.test.ts ("reads
@@ -8937,8 +8944,10 @@ file does not exist:
    src/doctor.ts#runDoctor as the boundary). The root is the nearest on the
    real chain, the directory git names, and only when that chain has none
    the nearest on the chain as named. When the real path cannot be read the
-   boundary is known to be incomplete, and no program found on `PATH` is
-   started: tests/doctor.test.ts ("walks up from the directory as written
+   boundary is known to be incomplete, and no program is started, neither
+   one found on `PATH` nor a policy command under the flag
+   (tests/doctor.test.ts ("starts no policy command either then, with
+   --run-policy-commands passed")): tests/doctor.test.ts ("walks up from the directory as written
    and from the directory it really is, and refuses a program in either
    tree"), tests/doctor.test.ts ("starts no program found on PATH when the
    real path of the working directory cannot be read") and, skipped when
@@ -8946,9 +8955,11 @@ file does not exist:
    is every checkout above, or the working directory when there is none").
    The root is where the policy file and `node_modules` are looked for; a
    program or `PATH` entry inside any of them is refused, so a nested
-   checkout or a submodule cannot run a program its parent tree holds, and
-   a nearer `.git` in an unpacked tree does not make the rest of that tree
-   read as outside: tests/doctor.test.ts ("names every directory above that
+   checkout or a submodule cannot run a program its parent tree holds. A
+   nearer `.git` does not make the rest of a tree read as outside AS LONG AS
+   a directory further up has a `.git` entry too; where none has, as in an
+   unpacked archive with one in a subdirectory only, the boundary is that
+   subdirectory (see NOT claimed): tests/doctor.test.ts ("names every directory above that
    has a .git entry, nearest first"), tests/doctor.test.ts ("does not run a
    program the parent tree holds from a nested checkout") and, through the
    built CLI, tests/doctor-cli.test.ts ("from a nested checkout, does not
@@ -8968,10 +8979,20 @@ file does not exist:
    PATH with no entry inside the repository, so its script cannot start a
    program from the tree") and tests/doctor.test.ts ("starts a PATH gate
    from the file system root, with PWD to match and no OLDPWD or INIT_CWD,
-   so a relative program in the tree is not reached"). A policy command
-   under the flag keeps the repository as its working directory:
+   so a relative program in the tree is not reached"). WHAT IS CHECKED IS
+   WHAT IS SEARCHED: each entry is resolved, the check reads the resolved
+   directory, and the child is handed that directory and not the entry; one
+   that cannot be resolved is dropped: tests/doctor.test.ts ("follows a link
+   before the .. after it, as the kernel does, so an entry that only reads
+   as outside starts nothing from the tree") and tests/doctor.test.ts
+   ("hands on the directory each PATH entry resolves to, not the entry, and
+   drops one that does not resolve"). A policy command
+   under the flag keeps the repository as its working directory and gets
+   the same filtered `PATH`:
    tests/doctor.test.ts ("keeps the repository as the working directory for
-   a policy command under --run-policy-commands"). `NODE_PATH` is removed
+   a policy command under --run-policy-commands") and tests/doctor.test.ts
+   ("gives a policy command a PATH with no entry inside the repository,
+   under --run-policy-commands"). `NODE_PATH` is removed
    as well, the rest of the user's environment is passed through, and the
    name the gate was found under goes along as `argv[0]` only
    (src/resolve.ts#VersionProbe; a run never sets it), while the file
@@ -8986,12 +9007,19 @@ file does not exist:
    a sibling to ask, found in `node_modules/.bin` or on `PATH`; doctor
    does not run it and reports `version-unknown`: tests/doctor.test.ts
    ("does not run the sibling resolution offers for a command that cannot
-   be asked its version"). Nor does it run a wrapper, whose own version
-   would read as the gate's (`pnpm exec dep-guard`): the program is asked
-   only when it is named as the gate or is an interpreter handed a script
-   (src/doctor.ts#probeAsksTheGate), and is otherwise `version-unknown`:
-   tests/doctor.test.ts (describe block "a policy command that is a
-   wrapper");
+   be asked its version"). Nor does it run a program it cannot tell answers
+   for the gate, since the version of `pnpm` in `pnpm exec dep-guard` would
+   read as the gate's: the program is asked only when it is named like the
+   gate or is an interpreter handed a script
+   (src/doctor.ts#probeAsksTheGate), and is otherwise `version-unknown`, a
+   renamed gate binary included: tests/doctor.test.ts (describe block "a
+   policy command that is not named like the gate"). THE NAME IS TRUSTED: an
+   executable named like the gate is asked, and believed, even when it is
+   itself a wrapper. A command that names a file that does not exist is
+   `not-installed` with no install command, since an install would not change
+   what the policy names: tests/doctor.test.ts ("under
+   --run-policy-commands, reports a command override that is not a file as
+   not-installed, naming where it looked");
  - outside a repository gitleaks and osv-scanner are looked for on `PATH`
    and asked their version through the same vetting, neutral directory and
    filtered environment as a family gate (src/doctor.ts#askPathCopy, the
@@ -9016,7 +9044,14 @@ file does not exist:
    can hold for minutes; over it the file is not parsed and the report says
    why (src/doctor.ts#PolicyUnreadableReason): tests/doctor.test.ts ("hands
    a policy file to the parser only up to 64 KiB: one byte over is not
-   parsed at all").
+   parsed at all"). A POLICY FILE THAT IS THERE AND WAS NOT USED IS EXIT 2,
+   whatever the reason: otherwise a repository could break its own policy to
+   turn `policy-command-not-run` into a clean `current` for a `PATH` copy a
+   run would not use. No policy file at all is not that case:
+   tests/doctor.test.ts ("says so when the policy file cannot be read,
+   resolves without it, and exits 2") and tests/doctor.test.ts ("is 2 when a
+   policy file is there and was not used, whatever the reason and whatever
+   the states").
 
 So what doctor starts by default is a gate binary on `PATH` outside the
 repository, asked its version through the same probe
@@ -9059,7 +9094,14 @@ unpacked from an archive, with the working directory in a subdirectory and
 a `PATH` entry of the user's pointing elsewhere into that tree, that
 program is run (tests/doctor.test.ts ("with no .git above, refuses only a
 program under the working directory, and says working directory") pins
-both halves). That a policy file under 64 KiB cannot be slow to parse: the
+both halves). Nor is the top of such a tree found when only a subdirectory
+has a `.git` entry: an archive that holds `evil/sub/.git` and
+`evil/tools/bin/dep-guard`, with `evil/sub` as the working directory and
+`evil/tools/bin` on the user's `PATH`, has `evil/sub` alone as its boundary,
+and that dep-guard is run. That a gate under the working directory gets a
+version outside a repository: doctor run from a home directory that is not
+under git, with the gates installed under it, is `version-unknown`, exit
+code 2. That a policy file under 64 KiB cannot be slow to parse: the
 cap bounds the input, not the parser. That a launcher is told the name of a
 policy command or sees anything but the resolved path as the file it runs.
 That a workspace-linked gate gets a version: it is
@@ -9067,6 +9109,7 @@ That a workspace-linked gate gets a version: it is
 it is read over TLS from one fixed host and nothing in it is verified
 further. That the suggested command suits a machine whose `PATH` holds
 another project's `node_modules/.bin`. That a policy script which is itself a
-wrapper is recognised: what it prints is taken as the gate's version. That a
+wrapper, or an executable named like the gate which is one, is recognised:
+what it prints is taken as the gate's version. That a
 program a probed program started is killed with it. Nothing here installs
 anything.

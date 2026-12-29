@@ -180,6 +180,21 @@ describe('what counts as published: the age rule', () => {
     }
   });
 
+  it('reads a time more than a day in the future as no time, and one within the day as a young release', () => {
+    expect(select({ '1.0.0': {}, '1.1.0': { time: daysAgo(-1, 1) } })).toMatchObject({
+      version: '1.0.0',
+      newer: { version: '1.1.0', reason: 'age-unknown', publishedAt: null },
+      younger: [],
+      undated: ['1.1.0'],
+    });
+    expect(select({ '1.0.0': {}, '1.1.0': { time: daysAgo(-1) } })).toMatchObject({
+      version: '1.0.0',
+      newer: { version: '1.1.0', reason: 'younger' },
+      younger: ['1.1.0'],
+      undated: [],
+    });
+  });
+
   it('is a failed lookup, never a version, when nothing is old enough or the time map is missing', () => {
     expect(select({ '1.0.0': { time: daysAgo(1) } })).toEqual({ ok: false, failure: { kind: 'no-eligible-version' } });
     const noTimes = document({ '1.0.0': {} });
@@ -366,6 +381,20 @@ describe('one lookup', () => {
       const { get } = answering(document({ '1.0.0': {} }), new Date(NOW + offset).toUTCString());
       expect(await lookup(get)).toEqual({ ok: false, failure: { kind: 'clock-mismatch' } });
     }
+  });
+
+  it('checks the clock before it reads any of the body', async () => {
+    let read = false;
+    const get: HttpGet = async () => ({
+      status: 200,
+      date: new Date(NOW + 2 * DAY).toUTCString(),
+      body: (async function* () {
+        read = true;
+        yield Buffer.from(JSON.stringify(document({ '1.0.0': {} })));
+      })(),
+    });
+    expect(await lookup(get)).toEqual({ ok: false, failure: { kind: 'clock-mismatch' } });
+    expect(read).toBe(false);
   });
 
   it('goes on when the Date header is within a day of this clock, missing, or no date', async () => {
