@@ -390,7 +390,11 @@ In the full report the gate's section starts `DID NOT RUN (<reason>)`, and
 the lines under it give the detail, which states the fix when there is one,
 then `gate said: "..."` when the gate itself gave a reason. The job log
 carries the same on one line per gate, as `could-not-run (<reason>)` or
-`missing (<reason>)`.
+`missing (<reason>)`. The text report ends with `what to do:` lines, the
+gates that could not run first and then any gate that blocked beside them;
+you see them in a terminal and, with `pr-comment: true`, in the folded full
+report of the pull request comment, not in the action's step summary or job
+log.
 
 dep-guard can exit 2 and still have printed findings. Its section then lists
 them after a line that starts `partial results, because this gate could

@@ -580,7 +580,7 @@ describe('a gate that could not run', () => {
     expect(verdictLine).toMatch(/could not run/);
     expect(verdictLine).toMatch(/exit 2/);
     expect(lines.slice(lines.indexOf(verdictLine) + 1)).toEqual([
-      'what to do: first, intent (intent-guard) could not run, and its section above says why. Fix that and run ' +
+      'what to do: first, intent (intent-guard) could not run, and its section above the verdict says why. Fix that and run ' +
         'the same command again: until it runs, nothing here is a clean result.',
     ]);
   });

@@ -715,7 +715,8 @@ blocking` (when none blocks the count line stands alone). When the list is
 cut the count line ends `, the first K:`, and K and N both count findings,
 so K and N add up to B: an osv-scanner line that says `2 lockfiles` is one
 line and two findings, so K can be above the number of lines (ten lines,
-`the first 11`). Each field of a
+`the first 11`). K is never over 999: fewer lines are named instead, and
+when one line alone stands for more, K is 999 and N is the rest of B. Each field of a
 `finding: BLOCKING` line (product, rule, place, message) is one line of
 printable ASCII, capped in length with a `...` marker: a backtick prints
 as a plain apostrophe (since 1.2.2, issue 262; before, as the six
@@ -757,13 +758,18 @@ comment) for the full report, since a workflow cannot add flags to the
 command the Action ran.
 They are words only: a gate that is not
 enforced, and a run that could not run, have none. A run that could not run
-(exit 2, not a refused one) says what to do under its closing verdict
-sentence instead, outside the head block: first one line per enforced gate
-that could not run,
-`what to do: first, <role> (<product>) could not run, and its section above says why. Fix that and run the same command again: until it runs, nothing here is a clean result.`,
+(exit 2, not a refused one) says what to do in its last lines instead,
+outside the head block: after the closing verdict sentence, and after the
+preview under the proposed rules when there is one. First one line per
+enforced gate that could not run,
+`what to do: first, <role> (<product>) could not run, and its section above the verdict says why. Fix that and run the same command again: until it runs, nothing here is a clean result.`
+(a second such gate's line starts `what to do: next, `, and only the last of
+them says to run the command again),
 then one per enforced gate that blocked beside it,
 `what to do: then, <role> (<product>) reported N blocking finding(s), and that stands whatever the gate that could not run says once it runs. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
-No line there says the rest of the run is clean. The "existing findings"
+No line there says the rest of the run is clean. The Action's job summary
+and job log do not carry these lines; the pull request comment has them in
+its folded full report. The "existing findings"
 section is still printed on exit 1 only.
 Last of all, after the pointer line and the next-step lines when there are
 any, come the `nothing-scanned:` lines when a gate ran clean and scanned

@@ -1469,6 +1469,7 @@ export const UNBUILT_REASONS = [
       'a named finding for a gate with nothing blocking',
       'the findings count does not match the gate lines',
       'more findings named than the gate line counts',
+      'the named findings do not add up to the count line',
       'the reported findings do not add up to the count line',
       'the next-step lines do not match the gates that blocked',
       'the verdict sentence and the token disagree on the exit',
@@ -1624,6 +1625,43 @@ function compactRefusal(lines, head, context) {
   ];
 }
 
+/** How many findings these named lines stand for: a line that does not say is at least one. */
+const standFor = (entries) => entries.reduce((sum, entry) => sum + (entry.weight ?? 1), 0);
+
+/** The largest K the renderer prints (src/output-text.ts, FIRST_K_MAX). */
+const FIRST_K_MAX = 999;
+
+/**
+ * Whether K of ", the first K", M of "and M more blocking" and the lines
+ * between them account for the B blocking findings of the count line, in one
+ * of the two ways a conductor has written them:
+ *
+ * - K and M count findings: K is what the lines stand for (or FIRST_K_MAX,
+ *   when one line stands for more) and K + M is B.
+ * - A conductor through 1.4.0: K and M count lines. K is the lines there are,
+ *   and each of the M left stands for one finding or more, so what the lines
+ *   stand for plus M is B at most.
+ *
+ * With no K the list was not cut, in either: no M, and the lines stand for
+ * all of B. "At least" replaces "is" when a line does not say how many
+ * findings it stands for. What this cannot tell: a report of the first kind
+ * whose lines stand for one finding each and whose M is too small reads as
+ * one of the second.
+ */
+function namedAddUp(countLine, entries, omitted, more) {
+  const blocking = Number(countLine[2]);
+  const least = standFor(entries) + omitted;
+  const exact = omitted === 0 && entries.every((entry) => entry.weight !== null);
+  if (countLine[3] === undefined) {
+    return more === 0 && (exact ? least === blocking : least <= blocking);
+  }
+  const first = Number(countLine[3]);
+  const floor = Math.min(least, FIRST_K_MAX);
+  const countsFindings = first + more === blocking && (exact ? first === floor : first >= floor);
+  const countsLines = first === entries.length + omitted && least + more <= blocking;
+  return more > 0 && (countsFindings || countsLines);
+}
+
 function summaryLines(reportText, context) {
   const lines = reportText.split('\n');
   const { head, pointerAt, nextSteps, countAt } = readHead(reportText);
@@ -1648,7 +1686,6 @@ function summaryLines(reportText, context) {
   const entries = new Map(rows.map((row) => [row.role, []]));
   let omitted = 0;
   let more = 0;
-  let named = 0;
   let countLine = null;
   for (const line of head.findings) {
     if (countLine === null) {
@@ -1670,7 +1707,6 @@ function summaryLines(reportText, context) {
     const row = rows.find((candidate) => candidate.product === entry.product);
     need(row !== undefined && row.ran && row.blocking > 0, 'a named finding for a gate with nothing blocking');
     entries.get(row.role).push(entry);
-    named += 1;
   }
   const allBlocking = rows.filter((row) => row.ran).reduce((sum, row) => sum + row.blocking, 0);
   need(
@@ -1678,10 +1714,16 @@ function summaryLines(reportText, context) {
     'the findings count does not match the gate lines'
   );
   for (const row of rows) {
-    // One named entry per finding, except osv-scanner's, which is one per
-    // advisory however many lockfiles carry it: never more entries than that.
-    need(entries.get(row.role).length <= row.blocking, 'more findings named than the gate line counts');
+    // In findings: a named line stands for one, except osv-scanner's, which
+    // stands for one per lockfile it says (at least one when it says none).
+    // Never more than the gate line counts, so the cell's "and M more" is
+    // never below nothing (foundCell).
+    need(standFor(entries.get(row.role)) <= row.blocking, 'more findings named than the gate line counts');
   }
+  need(
+    countLine === null || namedAddUp(countLine, [...entries.values()].flat(), omitted, more),
+    'the named findings do not add up to the count line'
+  );
 
   // What to do: the report's own next-step lines, exactly one per gate that blocked.
   need(nextSteps.length === 0 || countAt >= 0, 'next-step lines with no count line under them');
@@ -1788,9 +1830,8 @@ function summaryLines(reportText, context) {
     ''
   );
   if (more > 0) {
-    // The report's own K when it prints one (it counts findings, so K and
-    // the more count add up to the blocking count); else the lines read.
-    const first = countLine !== null && countLine[3] !== undefined ? Number(countLine[3]) : named + omitted;
+    // The report's own K: namedAddUp takes no "and M more" without one.
+    const first = Number(countLine[3]);
     out.push('The report names the first ' + first + ' blocking findings; ' + more + ' more ' + (more === 1 ? 'is' : 'are') + ' in the full report.', '');
   }
   if (omitted > 0) {

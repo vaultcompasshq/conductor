@@ -535,6 +535,42 @@ describe('the named findings (issue 144)', () => {
     expect(lines.at(-1)).toBe('and 900 more blocking');
   });
 
+  it('prints a first K of 999 and the rest as N when one advisory alone is in 1,000 or more lockfiles', async () => {
+    const advisory = (id: string, lockfiles: number): Finding[] =>
+      Array.from({ length: lockfiles }, (_unused, at) =>
+        finding({
+          product: 'osv-scanner',
+          ruleId: `osv-scanner/${id}`,
+          message: 'advisory',
+          blocking: true,
+          subject: { kind: 'package', name: 'pkg', manifest: `p${at}/package-lock.json` },
+          details: { version: '1.0.0', fixedVersion: '1.0.1' },
+        })
+      );
+    const run = (findings: Finding[]): RunResult =>
+      result([outcome({ role: 'vulnerabilities', product: 'osv-scanner', exitCode: 1, findings })], 1);
+    // The wide one sorts first, and eleven more do not fit the ten lines.
+    const rest = Array.from({ length: 11 }, (_unused, id) => advisory(`GHSA-b${10 + id}`, 1)).flat();
+    const cut = run([...advisory('GHSA-a', 1200), ...rest]);
+    const lines = findingSummaryLines(cut);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe('findings: 1211 (1211 blocking), the first 999:');
+    expect(lines[1]).toContain(' pkg@1.0.0 1200 lockfiles fix 1.0.1: ');
+    expect(lines[2]).toBe('and 212 more blocking');
+    // With nothing left out there is no K to cap, whatever the lines stand for.
+    const whole = findingSummaryLines(run([...advisory('GHSA-a', 1200), ...advisory('GHSA-b', 1)]));
+    expect(whole).toHaveLength(3);
+    expect(whole[0]).toBe('findings: 1201 (1201 blocking):');
+    // The summary's reader takes the capped K.
+    const summaryPath: string = new URL('../scripts/lib/summary.mjs', import.meta.url).href;
+    const { buildSummary } = (await import(summaryPath)) as {
+      buildSummary: (text: string) => { built: boolean; reason?: string; lines: string[] };
+    };
+    const summary = buildSummary(renderText(cut, { version: '9.9.9', verbose: true }));
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines).toContain('The report names the first 999 blocking findings; 212 more are in the full report.');
+  });
+
   it('names nothing on a clean run, and nothing for a gate that could not run', () => {
     expect(findingSummaryLines(result([outcome({})], 0))).toEqual([]);
     const broken = outcome({

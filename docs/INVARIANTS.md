@@ -2086,7 +2086,8 @@ N3)") and tests/output-sarif.test.ts ("escapes head-chosen non-ASCII text in
 a preview note (audit 2026-10-27, N3)"). The PR comment is
 cut to `COMMENT_LIMIT` (60000, scripts/lib/pr-comment.mjs) before fencing,
 cutting the preview block first, at the last preview header, and the primary
-report only if it alone is over the limit. Only the fixed-shape
+report only if it alone is over the limit; the `what to do:` lines that end
+the report of an exit 2 run are kept either way. Only the fixed-shape
 `preview: N gate(s), M finding(s), K could-not-run` line reaches the step
 summary. Pinned by tests/output-text.test.ts ("a preview log line carrying
 ::error:: is neutralised"), tests/output-text.test.ts ("cleans every preview
@@ -7689,10 +7690,13 @@ closes the case the audit ran:
   src/output-text.ts#controlChangesPointer). It is a closed shape, fixed
   words and line numbers. The numbers are computed in `renderText` from the
   finished list of lines, the same list `finishReport` joins, so entry N is
-  line N whatever the text is. The preview block is printed directly under
-  the verdict sentence (a blank line, the header, its count line), which is
+  line N whatever the text is. The preview block comes directly after
+  the verdict sentence (a blank line, the header, its count line) and
+  nothing is ever printed between the two, which is
   why the line names the verdict and not the preview: every line above the
-  preview is then the same with a preview and without one.
+  preview is then the same with a preview and without one. The one thing
+  printed after the preview is the `what to do:` lines of an exit 2 run
+  (below).
 - the gates step reads those lines and no others. It accepts the pointer
   line only as the line after the per-gate lines and the findings block
   (followed by nothing but the next-step lines and the nothing-scanned
@@ -7866,13 +7870,17 @@ and M is B less K. Before this K and M counted lines while B counted
 findings, and a report read `536 blocking, the first 10` and `520 more`
 with six findings unaccounted for. Both lines keep the shapes the Action and
 the comment poster read; K has at most three digits there, so lines that
-would stand for more than 999 findings name fewer entries (never fewer than
-one, and one entry in more than 999 lockfiles is not handled). The summary
-(scripts/lib/summary.mjs) says "the first K" with the report's own K, and
-with the number of lines it read when the report gives none.
+would stand for more than 999 findings name fewer entries, never fewer than
+one. When that one entry alone stands for more (an advisory in 1,000 or more
+lockfiles) K is 999 and M is B less 999, so the shape holds and K and M
+still add up to B; the line itself says how many lockfiles, so there K is
+less than the line stands for. With no entry left out there is no K at all.
+The summary (scripts/lib/summary.mjs) says "the first K" with the report's
+own K.
 Pinned by tests/summary-line.test.ts ("counts the findings the lines shown stand for, so the first K and M more add up to the blocking count",
 "adds up on the shape the dry run met: 536 blocking in 530 lines, one of the ten shown in two lockfiles",
-"never prints a first K of more than three digits, the shape the Action reads: it names fewer lines" and
+"never prints a first K of more than three digits, the shape the Action reads: it names fewer lines",
+"prints a first K of 999 and the rest as N when one advisory alone is in 1,000 or more lockfiles" and
 "is the count line alone, with no colon and no list, when nothing blocks").
 The summary's sentence is pinned by scripts/tests/summary.test.mjs
 ("says the first K with the K of the count line, not the number of lines it read, so K and the rest add up").
@@ -7882,7 +7890,19 @@ count, and when a named line does not show how many it stands for the cell
 says "see the full report" instead of a number. Pinned by
 scripts/tests/summary.test.mjs
 ("the findings named in a cell plus those left are the blocking count: %s" and
-"a named line that does not say how many findings it stands for: no number for what is left"). The two
+"a named line that does not say how many findings it stands for: no number for what is left").
+The summary checks the sum and shows nothing when it is wrong
+(scripts/lib/summary.mjs#namedAddUp): either K is what the named lines stand
+for (or 999, for a line that stands for more) and K and M add up to B, or, in
+the form conductors through 1.4.0 print, K is the number of lines and what
+the lines stand for plus M is B at most; with no K there is no M and the
+lines stand for all of B. Nor may the lines named for one gate stand for more
+than its gate line counts. What it cannot tell: when every named line stands
+for one finding the two forms print the same K, so an M that is too small
+passes as the older form. Pinned by scripts/tests/summary.test.mjs
+("no summary when the named findings do not add up: %s",
+"takes the K of 999 a line in more lockfiles than that is given" and
+"cannot tell a too small M from an older conductor's when every named line is one finding"). The two
 consumers do not take that on trust: each copies a finding line only into a
 code fence, only inside the block the count line opens, at most 25 of them,
 and replaces a line that holds a backtick or anything outside printable
@@ -8030,10 +8050,12 @@ next-step line, and its head block is what it was, which the gates step and
 scripts/lib/summary.mjs both hold it to. But such a run used to give no next
 step at all, though the findings of the gates that did run still stand. On a
 run whose composed exit code is 2, and that was not refused, the text report
-now prints, directly under its closing verdict sentence
+now ends with these lines
 (src/output-text.ts#couldNotRunStepLines, from src/output-text.ts#renderText):
 one line per enforced gate that could not run,
-`what to do: first, <role> (<product>) could not run, and its section above says why. Fix that and run the same command again: until it runs, nothing here is a clean result.`,
+`what to do: first, <role> (<product>) could not run, and its section above the verdict says why. Fix that and run the same command again: until it runs, nothing here is a clean result.`
+(when more than one could not run, each after the first starts `what to do: next, `
+and only the last says to run the command again),
 then one per enforced gate that blocked beside it,
 `what to do: then, <role> (<product>) reported N blocking finding(s), and that stands whatever the gate that could not run says once it runs. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`
 (for a gate that blocked by its exit status alone, `exited non-zero with no
@@ -8042,12 +8064,23 @@ finding marked blocking` in place of the count).
 - THE GATE THAT COULD NOT RUN COMES FIRST, AND NO LINE CALLS THE REST CLEAN.
   The second kind of line says findings were reported and stand; none says
   the run is otherwise anything.
-- UNDER THE VERDICT SENTENCE, NOT IN THE HEAD BLOCK AND NOT ABOVE THE
-  VERDICT. The head block of such a run has no next-step line, and every
-  line between the count line and the verdict sentence is a closed grammar
-  to the summary reader; under the verdict sentence no reader takes a line
-  by shape. The pointer line's verdict number still names the verdict
-  sentence, and the preview, when there is one, still comes last.
+- LAST IN THE REPORT, THE ONE PLACE NO READER TAKES A LINE BY POSITION. The
+  head block of such a run has no next-step line. Every line between the
+  count line and the verdict sentence is a closed grammar to the summary
+  reader, released ones included. And the gates step, this one and the
+  released ones, reads the preview header at exactly two lines under the
+  verdict sentence the pointer names. So the order is: the verdict sentence,
+  then the preview when there is one (a blank line, its header, its count
+  line, its sections), then a blank line and these lines; with no preview
+  they are directly under the verdict sentence. The preview runs whatever
+  the exit code is, so both can be in one report. The line says "its section
+  above the verdict" because the preview can hold a section for the same gate.
+- A COMMENT OVER ITS LIMIT KEEPS THEM. The comment poster cuts from the
+  preview header on, or cuts the report itself, so it sets the lines that end
+  the report aside first and puts them back under what is left, inside the
+  same limit (scripts/lib/pr-comment.mjs#truncateReport). A released poster,
+  1.4.0 and earlier, does not: over its limit it drops them with the preview
+  or with the end of the report.
 - WORDS ONLY, AND A CLOSED SHAPE: a role, a product, a count, two flags
   `run` has and the one address. The exit code, the token, the findings and
   the verdict sentence are what they were.
@@ -8055,14 +8088,25 @@ finding marked blocking` in place of the count).
 Pinned by tests/next-step.test.ts
 ("names the gate that could not run first, then the gate that blocked, under the verdict sentence",
 "never words the rest of the run as clean, passed or otherwise fine",
+"says first once when more than one gate could not run, and to run again only after the last",
 "names only the gate that could not run when nothing else blocked",
-"prints none on a clean run or on a blocked run, whose next-step lines are in the head block" and
-"leaves the exit code, the token and the head block as they were, and the summary still builds")
+"prints none on a clean run or on a blocked run, whose next-step lines are in the head block",
+"leaves the exit code, the token and the head block as they were, and the summary still builds",
+"copies the preview count line of a report conductor rendered on a run that could not run: %s", which
+runs the gates step of this Action, of 1.1.0 and of 1.2.3 on a real report, and
+"shows the what to do lines of such a run in the comment, inside the full report, also when the preview is cut"),
+scripts/tests/pr-comment.test.mjs ("keeps the what to do lines that close the report when it cuts the preview above them",
+"keeps them when the primary report itself is cut, inside the same limit, with a preview or without one" and
+"keeps no line of that shape from anywhere but the end of the report, and none that is not the shape whole")
 and tests/output-text.test.ts ("names only the enforced gate as the reason for exit 2").
-Not changed, and not pinned here: the existing-findings section still
-prints on exit 1 only (above), the SARIF log carries no matching
-notification, and the step summary and the pull request comment show these
-lines only inside the full report.
+WHERE A READER SEES THEM: wherever the text report goes. That is standard
+output (a terminal, a hook, or the log of a job that runs the CLI with the
+text format), a file written with `--output` in that format or with
+`--text-report`, and, with the Action's `pr-comment: true`, the folded full
+report in the pull request comment. NOT the Action's step summary, which has
+no full report, NOT the Action's job log, whose lines are per gate, and NOT
+the SARIF log. Not changed: the existing-findings section still prints on
+exit 1 only (above).
 
 THE SCAN IS BOUNDED: no further than line 100 of the report, never past a
 line over 600 characters, at most 25 finding lines. tests/action.test.ts and
