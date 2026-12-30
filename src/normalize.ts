@@ -1386,10 +1386,14 @@ function osvDependencyGroups(entry: Record<string, unknown>): string[] | undefin
  * is two, as it is two findings.
  *
  * A COUNT ONLY. The findings stay one per id: the rule id and the
- * fingerprint are per id, and code scanning alerts, the comparison with the
- * base and osv-scanner.toml all match on them, so folding two findings into
- * one would close an alert for an advisory that is still there, and could
- * hide a finding the base comparison would have called new.
+ * fingerprint are per id, and code scanning alerts and the comparison with
+ * the base match on them, so folding two findings into one would close an
+ * alert for an advisory that is still there, and could hide a finding the
+ * base comparison would have called new. osv-scanner.toml is the exception:
+ * one IgnoredVulns entry filters the id it names and that id's aliases
+ * (measured on osv-scanner 2.4.0, 2026-12-29: one GHSA entry removed the
+ * GHSA finding and its PYSEC alias), so accepting a backlog takes one entry
+ * per advisory, the number this count gives, not one per finding.
  */
 function osvDistinctAdvisories(findings: readonly Finding[]): number {
   const groups = new Map<string, Array<Set<string>>>();
