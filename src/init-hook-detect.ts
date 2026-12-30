@@ -504,8 +504,10 @@ export function managedHooksGuidance(
     'end with && , for example "npx lint-staged && conductor run --staged --stage commit", so ' +
     'the commit stops when either one fails. Do not join them with a semicolon or a line break: ' +
     "a hook's exit status is its last command's, so what you already run would no longer stop " +
-    'the commit. If the entry uses exec or exit, or ends in a comment, take that out first, or the ' +
-    'umbrella never runs; then make a commit and check that its output shows a conductor line. ' +
+    'the commit. If the entry uses exec, exit or set -e, put it in parentheses and join it this way ' +
+    'instead: "(npx lint-staged); [ $? -eq 0 ] && conductor run --staged --stage commit || exit $?". ' +
+    'If it ends in a comment, take the comment out first, or the ' +
+    'umbrella never runs. Then make a commit and check that its output shows a conductor line. ' +
     'When your own command fails first the umbrella has not run; it runs on the ' +
     `next attempt. conductor does not edit ${home}, so it ` +
     'cannot do that for you; a later release may offer to. ' +
@@ -543,14 +545,24 @@ function isFile(file: string): boolean {
   }
 }
 
+/**
+ * The parentheses are what keep somebody's hook as strict as it was. Inside
+ * them exec, exit, set -e and an EXIT trap mean what they meant, and the
+ * subshell's status is the one the whole hook used to have. Editing their
+ * lines instead weakens some hooks: "|| exit $?" after a block or a function
+ * call switches set -e off inside it, and a removed "exit $status" was the
+ * check. ") || exit $?" switches it off too, so the line reads $? instead.
+ */
 export function foreignGuidance(relPath: string): string {
   return (
     `${relPath} already exists and was not written by conductor init. Merge ` +
-    '"conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, put ' +
-    '"|| exit $?" after each command that must stop the commit, take off a final exec or exit, then add this as the ' +
-    'last line, below any line that sources husky.sh or sets PATH: "conductor run --staged --stage commit || exit $?". ' +
-    'Last, so it sees what the commands above it stage. Then make a commit and check that its output shows a conductor ' +
-    "line. docs/commands.md in conductor's repository has the cases. Init never replaces a hook it does not " +
+    '"conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, leave ' +
+    'your own lines as they are: put "(" on a line of its own above them, below the #! line, and ")" on a line of its ' +
+    'own below them, with any line that sources husky.sh or sets PATH above the "(". Then add this as the last line, ' +
+    'directly below the ")": ' +
+    '"[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?". ' +
+    'Last, so it sees what your lines stage. Then make a commit and check that its output shows a conductor ' +
+    "line. docs/commands.md in conductor's repository has an example. Init never replaces a hook it does not " +
     "recognise, because that hook is somebody's working setup."
   );
 }

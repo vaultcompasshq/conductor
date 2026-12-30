@@ -1385,30 +1385,55 @@ describe('hook collisions', () => {
   };
 
   /**
+   * The commands a hook under test runs, told by commitUnder's environment
+   * what to do. One directory serves a whole case: macOS checks each new
+   * executable on its first run, which is most of what a commit here costs.
+   */
+  const commitBin = (conductorDir?: string): string => {
+    const bin = shimDirWithGit();
+    shim(
+      conductorDir ?? bin,
+      'conductor',
+      '#!/bin/sh\necho conductor >> "$RAN_LOG"\ngit grep --cached -q MARKER-TEXT && exit 1\nexit "$CONDUCTOR_EXIT"\n'
+    );
+    shim(
+      bin,
+      'own-check',
+      '#!/bin/sh\necho own-check >> "$RAN_LOG"\n' +
+        'if [ -n "$OWN_CHECK_STAGES" ]; then echo MARKER-TEXT > generated.txt; git add generated.txt; fi\n' +
+        'exit "$OWN_CHECK_EXIT"\n'
+    );
+    shim(bin, 'own-check2', '#!/bin/sh\necho own-check2 >> "$RAN_LOG"\nexit "$OWN_CHECK2_EXIT"\n');
+    return bin;
+  };
+
+  /**
    * What one real commit does under the hook at `hook`: the files it
    * committed, or null when it was refused, and what ran. `conductor` exits as
    * given, or 1 when the index holds the marker text a staging `own-check`
-   * writes and stages.
+   * writes and stages. `own-check2` is a second check of the hook's own.
    */
   const commitUnder = (
     repo: string,
     hook: string,
-    given: { conductor?: number; ownCheck?: number; stages?: boolean }
+    given: { conductor?: number; ownCheck?: number; ownCheck2?: number; stages?: boolean },
+    bin = commitBin()
   ): { committed: string[] | null; ran: string[] } => {
-    const bin = shimDirWithGit();
     const log = path.join(tempDir(), 'log');
     writeFileSync(log, '');
-    shim(
-      bin,
-      'conductor',
-      `#!/bin/sh\necho conductor >> '${log}'\ngit grep --cached -q MARKER-TEXT && exit 1\nexit ${given.conductor ?? 0}\n`
-    );
-    const step = given.stages === true ? 'echo MARKER-TEXT > generated.txt\ngit add generated.txt\n' : '';
-    shim(bin, 'own-check', `#!/bin/sh\necho own-check >> '${log}'\n${step}exit ${given.ownCheck ?? 0}\n`);
+    const env = {
+      ...childEnv(pathLedBy(bin)),
+      RAN_LOG: log,
+      CONDUCTOR_EXIT: String(given.conductor ?? 0),
+      OWN_CHECK_EXIT: String(given.ownCheck ?? 0),
+      OWN_CHECK2_EXIT: String(given.ownCheck2 ?? 0),
+      OWN_CHECK_STAGES: given.stages === true ? 'yes' : '',
+    };
     chmodSync(hook, 0o755);
-    writeFileSync(path.join(repo, 'change.txt'), 'staged\n');
+    // The log's own path, so a second commit in one repository has a change.
+    writeFileSync(path.join(repo, 'change.txt'), `${log}\n`);
     execFileSync('git', ['add', 'change.txt'], { cwd: repo });
-    const commit = spawnSync(GIT, ['commit', '--quiet', '-m', 'change'], { cwd: repo, env: childEnv(pathLedBy(bin)) });
+    const commit = spawnSync(GIT, ['commit', '--quiet', '-m', 'change'], { cwd: repo, env });
     const files = execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: repo, encoding: 'utf8' });
     return {
       committed: commit.status === 0 ? files.trim().split('\n') : null,
@@ -1416,53 +1441,142 @@ describe('hook collisions', () => {
     };
   };
 
-  // Two ways this advice has been wrong. After a bare line, the hook's status
-  // was the umbrella's alone, and a commit the project's own check failed on
-  // went through. Above the first command, the umbrella judged the index before
-  // a code generator staged a secret into it, and ran twice in a husky 8 hook.
-  // So the advice init prints is applied to each kind of sh hook, and real
-  // commits are made under the result.
+  /** A repository with `content` as its pre-commit hook, wired as husky 8, husky 9 or plain git runs one. */
+  const wireHook = (name: string, content: string): { repo: string; hook: string } => {
+    const repo = name.includes('husky 8') ? husky8Repo() : name.includes('husky 9') ? huskyRepo() : gitRepo();
+    const hook = path.join(repo, name.includes('husky') ? '.husky' : path.join('.git', 'hooks'), 'pre-commit');
+    mkdirSync(path.dirname(hook), { recursive: true });
+    writeFileSync(hook, content);
+    return { repo, hook };
+  };
+
+  /** The hook `before` with what init's refusal of it says to do done to it, and nothing else. */
+  const followAdvice = (name: string, before: string): string => {
+    const guidance = init(wireHook(name, before).repo).conflicts[0].guidance;
+    const parens = /leave your own lines as they are: put "([^"]+)" on a line of its own above them.* and "([^"]+)" on a line of its own below them/.exec(guidance);
+    const last = /add this as the last line, directly below the "\)": "([^"]+)"/.exec(guidance);
+    expect([parens?.[1], parens?.[2], last?.[1]]).toEqual([
+      '(',
+      ')',
+      '[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?',
+    ]);
+    // The lines kept above the "(" are the ones the message names, no others.
+    expect(guidance).toContain('put "(" on a line of its own above them, below the #! line, and');
+    expect(guidance).toContain('with any line that sources husky.sh or sets PATH above the "("');
+    const lines = before.trimEnd().split('\n');
+    const stays = (line: string): boolean =>
+      line.startsWith('#!') || line.includes('husky.sh') || /^(export )?PATH=/.test(line);
+    return [
+      ...lines.filter(stays),
+      parens?.[1],
+      ...lines.filter((line) => !stays(line)),
+      parens?.[2],
+      last?.[1],
+      '',
+    ].join('\n');
+  };
+
+  // Ways this advice has been wrong. After a bare line, the hook's status was
+  // the umbrella's alone, and a commit the project's own check failed on went
+  // through. Above the first command, the umbrella judged the index before a
+  // code generator staged a secret into it, and ran twice in a husky 8 hook.
+  // "|| exit $?" after a block or a function call switched set -e off inside
+  // it, and taking off a final "exit $status" took off the check. So the
+  // advice init prints is applied to each kind of sh hook, and real commits
+  // are made under the hook before and after.
   it.each([
     ['a plain sh hook', '#!/bin/sh\nown-check\n'],
-    ['a sh hook under set -e', '#!/bin/sh\nset -e\nown-check\n'],
-    ['a sh hook whose check is a list, under set -e', '#!/bin/sh\nset -e\nown-check && true\n'],
-    ['a husky 8 hook with its preamble', HUSKY_8_TRACKED_HOOK.replace('vault-guard scan --staged', 'own-check')],
+    ['a sh hook of two commands', '#!/bin/sh\nown-check\nown-check2 # quick\n'],
+    ['a sh hook under set -e', '#!/bin/sh\nset -e\nown-check\nown-check2\n'],
+    ['a sh hook whose check is a list, under set -e', '#!/bin/sh\nset -e\nown-check && own-check2\n'],
+    ['a sh hook that ends in an if block, under set -e', '#!/bin/sh\nset -e\nif true; then\n  own-check\n  own-check2\nfi\n'],
+    ['a sh hook that ends in a case, under set -e', '#!/bin/sh\nset -e\ncase x in\n  x) own-check; own-check2 ;;\nesac\n'],
+    ['a sh hook that calls a function, under set -e', '#!/bin/sh\nset -e\nchecks() { own-check; own-check2; }\nchecks\n'],
+    ['a sh hook that calls a function', '#!/bin/sh\nchecks() { own-check || return 1; own-check2; }\nchecks\n'],
+    ['a sh hook that sources a file, under set -e', '#!/bin/sh\nset -e\n. ./checks.sh\n'],
+    ['a sh hook that ends in exec', '#!/bin/sh\nown-check || exit 1\nexec own-check2\n'],
+    ['a sh hook that ends in exit 0', '#!/bin/sh\nown-check || exit 1\nown-check2 || exit 1\nexit 0\n'],
+    ['a sh hook that ends in exit $?', '#!/bin/sh\nown-check || exit 1\nown-check2\nexit $?\n'],
+    ['a sh hook that ends in exit $status', '#!/bin/sh\nstatus=0\nown-check || status=1\nown-check2 || status=1\nexit $status\n'],
+    ['a sh hook whose EXIT trap sets the status', "#!/bin/sh\nstatus=0\ntrap 'exit $status' EXIT\nown-check || status=1\nown-check2 || status=1\n"],
+    ['a husky 8 hook with its preamble', HUSKY_8_TRACKED_HOOK.replace('vault-guard scan --staged', 'own-check\nown-check2')],
+    ['a husky 9 hook that ends in a loop', 'for check in own-check own-check2; do\n  $check\ndone\n'],
   ])('gives %s lines that stop the commit on either failure and see what the hook stages', (name, before) => {
-    const wire = (): { repo: string; hook: string } => {
-      const husky = name.includes('husky');
-      const repo = husky ? husky8Repo() : gitRepo();
-      const hook = path.join(repo, husky ? '.husky' : path.join('.git', 'hooks'), 'pre-commit');
-      mkdirSync(path.dirname(hook), { recursive: true });
-      writeFileSync(hook, before);
-      return { repo, hook };
+    const after = followAdvice(name, before);
+    const { repo, hook } = wireHook(name, before);
+    writeFileSync(path.join(repo, 'checks.sh'), 'own-check\nown-check2\n');
+    const bin = commitBin();
+    const commit = (content: string, given: Parameters<typeof commitUnder>[2]): ReturnType<typeof commitUnder> => {
+      writeFileSync(hook, content);
+      return commitUnder(repo, hook, given, bin);
     };
-    const guidance = init(wire().repo).conflicts[0].guidance;
-    const suffix = /put "([^"]+)" after each command that must stop the commit/.exec(guidance)?.[1] as string;
-    const last = /add this as the last line, below any line that sources husky\.sh or sets PATH: "([^"]+)"/.exec(guidance)?.[1] as string;
-    expect([suffix, last]).toEqual(['|| exit $?', 'conductor run --staged --stage commit || exit $?']);
 
-    const after = `${before.trimEnd()} ${suffix}\n${last}\n`;
-    const commit = (given: Parameters<typeof commitUnder>[2]): ReturnType<typeof commitUnder> => {
-      const { repo, hook } = wire();
-      writeFileSync(hook, after);
-      return commitUnder(repo, hook, given);
-    };
+    const clean = commit(before, {});
+    expect(clean.committed).toEqual(['change.txt']);
     // Each once: above husky's preamble a line runs twice.
-    const both = ['own-check', 'conductor'];
-    expect(commit({})).toEqual({ committed: ['change.txt'], ran: both });
-    expect(commit({ ownCheck: 1 })).toEqual({ committed: null, ran: ['own-check'] });
-    expect(commit({ conductor: 1 })).toEqual({ committed: null, ran: both });
-    expect(commit({ conductor: 2 })).toEqual({ committed: null, ran: both });
-    expect(commit({ stages: true })).toEqual({ committed: null, ran: both });
+    expect(clean.ran.filter((ran) => ran === 'own-check')).toHaveLength(1);
+    const all = [...clean.ran, 'conductor'];
+    expect(commit(after, {})).toEqual({ committed: ['change.txt'], ran: all });
+
+    // With one of the hook's own checks failing: refused before is refused
+    // after, and committed before is committed after, once conductor has run.
+    let refused = 0;
+    for (const given of [{ ownCheck: 1 }, { ownCheck2: 1 }]) {
+      const was = commit(before, given);
+      refused += was.committed === null ? 1 : 0;
+      const expected = was.committed === null ? was : { ...was, ran: [...was.ran, 'conductor'] };
+      expect([given, commit(after, given)]).toEqual([given, expected]);
+    }
+    expect(refused).toBeGreaterThan(0);
+
+    // And conductor's own refusal, last: this one leaves the marker staged.
+    expect(commit(after, { conductor: 1 })).toEqual({ committed: null, ran: all });
+    expect(commit(after, { conductor: 2 })).toEqual({ committed: null, ran: all });
+    expect(commit(after, { stages: true })).toEqual({ committed: null, ran: all });
   });
 
-  it('tells the owner of a sh hook to take off a final exec or exit, and to check that conductor ran', () => {
-    const repo = gitRepo();
-    mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
-    writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexec own-check\n');
+  it('runs conductor when an early exit 0 in the hook skips the lines of its own', () => {
+    const before = '#!/bin/sh\nSKIP=1\n[ -n "$SKIP" ] && exit 0\nown-check\n';
+    const after = followAdvice('a sh hook', before);
+    for (const [conductor, committed] of [[0, ['change.txt']], [1, null]] as const) {
+      const { repo, hook } = wireHook('a sh hook', after);
+      expect(commitUnder(repo, hook, { conductor, ownCheck: 1 })).toEqual({ committed, ran: ['conductor'] });
+    }
+  });
+
+  it('finds conductor through a PATH the hook sets, when that line is above the parentheses', () => {
+    const conductorDir = tempDir();
+    const setsPath = `export PATH="${conductorDir}:$PATH"\n`;
+    const after = followAdvice('a sh hook', `#!/bin/sh\n${setsPath}own-check\n`);
+    const { repo, hook } = wireHook('a sh hook', after);
+    const bin = commitBin(conductorDir);
+    const both = ['own-check', 'conductor'];
+    expect(commitUnder(repo, hook, {}, bin)).toEqual({ committed: ['change.txt'], ran: both });
+    expect(commitUnder(repo, hook, { ownCheck: 1 }, bin)).toEqual({ committed: null, ran: ['own-check'] });
+    expect(commitUnder(repo, hook, { conductor: 1 }, bin)).toEqual({ committed: null, ran: both });
+
+    // Between the parentheses it does not reach conductor: with no other
+    // install the commit is refused, and with one on the outer PATH that runs.
+    const inside = after.replace(setsPath, '').replace('(\n', () => `(\n${setsPath}`);
+    expect(inside).toContain(`#!/bin/sh\n(\n${setsPath}own-check\n)\n`);
+    writeFileSync(hook, inside);
+    expect(commitUnder(repo, hook, {}, bin)).toEqual({ committed: null, ran: ['own-check'] });
+    shim(bin, 'conductor', '#!/bin/sh\necho another conductor >> "$RAN_LOG"\n');
+    expect(commitUnder(repo, hook, {}, bin)).toEqual({ committed: ['change.txt'], ran: ['own-check', 'another conductor'] });
+  });
+
+  it('tells the owner of a sh hook to leave its lines alone, and to check that conductor ran', () => {
+    const { repo } = wireHook('a sh hook', '#!/bin/sh\nexec own-check\n');
     const guidance = init(repo).conflicts[0].guidance;
-    expect(guidance).toContain('take off a final exec or exit');
+    expect(guidance).toContain('leave your own lines as they are');
+    expect(guidance).not.toContain('take off');
     expect(guidance).toContain('make a commit and check that its output shows a conductor line');
+  });
+
+  it('is quoted in the adopter runbook as init prints it', () => {
+    const { repo } = wireHook('a sh hook', '#!/bin/sh\nown-check\n');
+    const runbook = readFileSync(path.join(HOOK_FIXTURES, '..', '..', '..', 'docs', 'adopter-runbook.md'), 'utf8');
+    expect(runbook).toContain(`    ${init(repo).conflicts[0].guidance}\n`);
   });
 
   it('joins the umbrella to an existing entry so that either failure stops the commit', () => {
@@ -1481,9 +1595,24 @@ describe('hook collisions', () => {
     expect(shStatus(merged, 0, 1)).toBe(1);
     expect(shStatus(merged, 2, 0)).toBe(2);
     // What the guidance says to take out first: the umbrella does not run.
-    expect(guidance).toContain('If the entry uses exec or exit, or ends in a comment, take that out first');
-    for (const entry of ['exec own-check', 'own-check; exit $?', 'own-check # quick']) {
-      expect([entry, shStatus(example.replace('npx lint-staged', entry), 2, 0)]).toEqual([entry, 0]);
+    expect(guidance).toContain('If it ends in a comment, take the comment out first');
+    expect(shStatus(example.replace('npx lint-staged', 'own-check # quick'), 2, 0)).toBe(0);
+    // And what it says to put in parentheses: joined with && alone, either the
+    // umbrella does not run or a failing check no longer stops the commit.
+    const inParentheses =
+      /If the entry uses exec, exit or set -e, put it in parentheses and join it this way instead: "([^"]+)"/.exec(guidance)?.[1] as string;
+    for (const entry of [
+      'exec own-check',
+      'own-check; exit $?',
+      's=0; own-check || s=1; exit $s',
+      'set -e; if true; then own-check; true; fi',
+    ]) {
+      const statuses = (line: string): (number | null)[] => {
+        const joined = line.replace('npx lint-staged', () => entry);
+        return [shStatus(joined, 0, 0), shStatus(joined, 0, 1), shStatus(joined, 2, 0)];
+      };
+      expect([entry, statuses(inParentheses)]).toEqual([entry, [0, 1, 2]]);
+      expect([entry, statuses(example)]).not.toEqual([entry, [0, 1, 2]]);
     }
   });
 

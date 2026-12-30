@@ -126,7 +126,7 @@ the hook, and exits 2 for that reason alone:
 conductor init: wrote everything except the pre-commit hook, which was refused.
   wrote .guardrails.yaml (create)
   refused .git/hooks/pre-commit (foreign-hook)
-    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, put "|| exit $?" after each command that must stop the commit, take off a final exec or exit, then add this as the last line, below any line that sources husky.sh or sets PATH: "conductor run --staged --stage commit || exit $?". Last, so it sees what the commands above it stage. Then make a commit and check that its output shows a conductor line. docs/commands.md in conductor's repository has the cases. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
+    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, leave your own lines as they are: put "(" on a line of its own above them, below the #! line, and ")" on a line of its own below them, with any line that sources husky.sh or sets PATH above the "(". Then add this as the last line, directly below the ")": "[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?". Last, so it sees what your lines stage. Then make a commit and check that its output shows a conductor line. docs/commands.md in conductor's repository has an example. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
 ```
 
 Those are three of its lines; the last one says `.guardrails.yaml is in

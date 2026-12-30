@@ -3868,32 +3868,47 @@ later release
 may offer to, and says to keep what is in the entry and join the umbrella on
 the end with `&&`, so that the commit stops when either fails.
 
-NO HOOK ADVICE MAY WEAKEN THE HOOK IT IS ADDED TO, OR PUT THE UMBRELLA WHERE
-IT MISSES WHAT THE HOOK STAGES. A hook's exit status is its last command's,
+NO ADVICE FOR A SH HOOK OR A ONE-LINE MANAGER ENTRY MAY WEAKEN THE HOOK IT IS
+ADDED TO, OR PUT THE UMBRELLA WHERE IT MISSES WHAT THE HOOK STAGES. This
+covers those two forms only, not the stanzas for lefthook and the pre-commit
+framework. A hook's exit status is its last command's,
 so an umbrella added after a semicolon or on a last line of its own makes a
 failing check above it pass; the guidance once said that, and a commit with a
 type error went through. An umbrella above the hook's first command judges
 the index before a formatter or a code generator stages into it, so what that
 step stages is committed unchecked; and above the line that sources
 `husky.sh` it runs twice, first without the PATH husky's startup file sets.
-So the umbrella is last in both forms, and each form has a cost:
+So the umbrella is last in both forms:
 
 - A one-line entry (src/init-hook-detect.ts#managedHooksGuidance) is joined
   with `&&`. When the project's own check fails first, the umbrella has not
-  run. An entry that uses `exec` or `exit`, or ends in a comment, never gets
-  to it, so the guidance says to take that out and to look for a conductor
-  line in a commit's output.
-- A sh hook of somebody's own (src/init-hook-detect.ts#foreignGuidance) gets
-  `conductor run --staged --stage commit || exit $?` as its last line, and
-  every earlier line has to stop the commit itself, which `|| exit $?` after
-  it does. A line the reader leaves bare stops nothing any more, unless the
-  hook runs under `set -e` or `sh -e`, and there `a && b` still does not
-  when `a` fails. Conductor above a final `exec` is not advised: a command
-  that stages would do so after it, so the advice is to take the `exec` off.
+  run. An entry that uses `exec` or `exit` never gets to it, and `&&` after a
+  block switches off a `set -e` in the entry, so one with any of those goes
+  in parentheses with `; [ $? -eq 0 ] &&` before the umbrella. One that ends
+  in a comment never gets to it either, so the guidance says to take the
+  comment out, and to look for a conductor line in a commit's output.
+- A sh hook of somebody's own (src/init-hook-detect.ts#foreignGuidance) keeps
+  its lines unchanged between a `(` and a `)`, and gets
+  `[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?` below
+  them. The advice never says to edit those lines. It once said to put
+  `|| exit $?` after each command and to take off a final `exec` or `exit`:
+  after a `fi`, a `done` or a function call that switches `set -e` off
+  inside, and a hook that ended in `exit $status` lost its check, so commits
+  the hook had refused went through. `) || exit $?` has the first fault too.
+  The `(` goes below the `#!` line: above it, git runs the hook with `sh`
+  whatever that line names, and a bash check can stop checking.
+  A `PATH` set between the parentheses does not reach the umbrella, so the
+  guidance keeps such a line above them. Missed, the umbrella may not be
+  found, which refuses the commit; where another install of it is on the
+  outer `PATH`, that one runs. Pinned by tests/init.test.ts ("finds conductor through a PATH the hook sets, when that line is above the parentheses").
 
-The sh form is applied to a plain hook, a `set -e` hook and a husky 8 hook,
-and real commits made under it, by tests/init.test.ts ("gives %s lines that stop the commit on either failure and see what the hook stages")
-and tests/init.test.ts ("tells the owner of a sh hook to take off a final exec or exit, and to check that conductor ran").
+The sh form is applied to a plain hook, a list, a block, a loop, a function
+call, a sourced file, a case, an EXIT trap, and hooks that end in `exec`,
+`exit 0`, `exit $?` and `exit $status`, with and without `set -e`, and to
+husky 8 and husky 9 hooks. Real commits are made under each hook before and
+after, by tests/init.test.ts ("gives %s lines that stop the commit on either failure and see what the hook stages").
+An early `exit 0` guard skips the hook's own lines and not the umbrella: tests/init.test.ts ("runs conductor when an early exit 0 in the hook skips the lines of its own").
+That the guidance says to check that conductor ran is tests/init.test.ts ("tells the owner of a sh hook to leave its lines alone, and to check that conductor ran").
 The entry form is run under sh by tests/init.test.ts ("joins the umbrella to an existing entry so that either failure stops the commit").
 
 Pinned by tests/init.test.ts ("refuses on a bare clone that only DECLARES %s, with no hook file yet") (the bare clone: the key alone, with no

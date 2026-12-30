@@ -262,31 +262,50 @@ And every check already in the hook still stops the commit: a hook's exit
 status is its last command's, so a check with conductor after it no longer
 does so by itself.
 
-- In a `sh` hook, a tracked `.husky/pre-commit` included, put `|| exit $?`
-  after each command that must stop the commit, and conductor on the last
-  line:
+- In a `sh` hook, a tracked `.husky/pre-commit` included, leave your own
+  lines as they are and put them in parentheses, with the `(` below the `#!`
+  line and conductor on the last line, directly below the `)`:
 
   ```sh
   #!/bin/sh
-  npx lint-staged || exit $?
-  npm run lint && npm test || exit $?
-  conductor run --staged --stage commit || exit $?
+  export PATH="$HOME/.local/bin:$PATH"
+  (
+  npx lint-staged || exit 1
+  exec npm test
+  )
+  [ $? -eq 0 ] && conductor run --staged --stage commit || exit $?
   ```
 
-  - Keep conductor below any line that sources `husky.sh` or sets `PATH`.
-    husky 8 runs the hook a second time from that line, so a command above it
-    runs twice, the first time without the `PATH` husky's own startup file
-    sets.
-  - Take `exec` off a last command (`exec npm test` becomes
-    `npm test || exit $?`), and delete a last `exit $?` or `exit 0`. Nothing
-    below either one runs, and `exit $?` below conductor would report
-    conductor's status and not your check's.
-  - Put `|| exit $?` before a comment on the same line, and after the `fi` or
-    `done` of a block.
-  - Under `set -e`, or in a hook husky runs (`sh -e`), a plain command
-    already stops the commit. `npm run lint && npm test` on a line above
-    conductor does not when the first half fails, so add `|| exit $?` there
-    too.
+  The hook refuses every commit it refused before, whatever is between the
+  parentheses: `set -e`, `exec`, `exit`, `if` blocks, loops, functions and
+  traps do there what they did without them.
+
+  - Keep the `#!` line first. With the `(` above it, git runs the hook with
+    `sh` whatever the line names, and a check written for bash can stop
+    checking without a word.
+  - Keep any line that sources `husky.sh` or sets `PATH` above the `(`, and
+    that includes a line that loads a version manager (nvm, fnm, volta,
+    asdf), which sets `PATH` without naming it. A `PATH` set between the
+    parentheses is gone again below them, so conductor may not be found,
+    which refuses the commit, or a different install of it may run. husky 8
+    runs the hook a second time from its `husky.sh` line, so a command above
+    that line runs twice.
+  - Do not write `) || exit $?`. That switches `set -e` off for every line
+    between the parentheses, and a check that stopped the commit no longer
+    does.
+  - Put nothing but a blank line or a comment between the `)` and the last
+    line. Any command there, an `echo` included, replaces the status the last
+    line reads, and a commit your own check refused goes through.
+  - A hook with no command in it, only comments below the `#!` line, has
+    nothing to wrap, and empty parentheses are a syntax error that refuses
+    every commit. Add `conductor run --staged --stage commit` alone, without
+    the parentheses. init's message is the same for such a hook.
+  - An early guard such as `[ -n "$CI" ] && exit 0` between the parentheses
+    skips your own lines only, and conductor still runs. Above the `(` it
+    skips conductor too.
+  - A check that did not stop the commit before still does not. Without
+    `set -e` that is any command but the last one, unless the hook handles
+    the failure itself, as the example does with `|| exit 1`.
 
 - In a one-line entry (simple-git-hooks, yorkie), join it on the end with
   `&&`:
@@ -295,8 +314,17 @@ does so by itself.
   { "simple-git-hooks": { "pre-commit": "npx lint-staged && conductor run --staged --stage commit" } }
   ```
 
-  If the entry uses `exec` or `exit`, or ends in a comment, take that out
-  first: conductor would never run, and nothing would say so.
+  If the entry uses `exec`, `exit` or `set -e`, put it in parentheses and
+  join it this way instead. With `&&`, conductor never runs after an `exec`
+  or `exit`, and `set -e` is off inside a block or function that ends the
+  entry:
+
+  ```json
+  { "simple-git-hooks": { "pre-commit": "(npx lint-staged); [ $? -eq 0 ] && conductor run --staged --stage commit || exit $?" } }
+  ```
+
+  If the entry ends in a comment, take the comment out first: conductor
+  would never run, and nothing would say so.
 
 Then make a commit and check that its output shows a line that starts
 `conductor`. On a commit that your own check stops first there is none:
