@@ -199,9 +199,9 @@ describe('a run with no base comparison', () => {
 /**
  * First-hour dry run, 2026-12-25: osv-scanner lists one advisory under ids
  * that name each other as aliases (GHSA and GO, GHSA and RUSTSEC), and each
- * id is a finding: 52 findings were 40 advisories on a Go project. The
- * findings stay one per id, with the rule id and fingerprint each had; the
- * run says how many distinct advisories they are.
+ * id is a finding: 52 findings came to 40 on a Go project. The findings
+ * stay one per id, with the rule id and fingerprint each had; the run says
+ * how many are left with aliases merged, per package, version and lockfile.
  */
 describe('one advisory under two ids that name each other as aliases', () => {
   const vuln = (id: string, aliases: string[], severity: string): Record<string, unknown> => ({
@@ -240,9 +240,23 @@ describe('one advisory under two ids that name each other as aliases', () => {
     ]);
   });
 
-  it('says how many distinct advisories the findings are, counted per package, version and lockfile', () => {
-    // Five findings: the pair is one advisory in each lockfile, and one stands alone.
-    expect(normalized.run.details['distinct-advisories']).toBe(3);
+  it('says how many findings are left with aliases merged, counted per package, version and lockfile', () => {
+    // Five findings: the pair counts one in each lockfile, and one stands alone.
+    expect(normalized.run.details['findings-alias-merged']).toBe(3);
+  });
+
+  it('counts one id at two versions as two, and two aliased ids at one version as one', () => {
+    const run = (packages: Record<string, unknown>[]) =>
+      normalizeOsvScanner({ results: [source('go.mod', packages)] }, '2.4.0', true, ['/repo'], ['go.mod']);
+    // Two findings that count two: nothing was merged, so the fact is absent.
+    const twoVersions = run([pkg([ALONE]), pkg([ALONE], '0.138.0')]);
+    expect(twoVersions.findings).toHaveLength(2);
+    expect(Object.keys(twoVersions.run.details)).not.toContain('findings-alias-merged');
+    expect(run([pkg(PAIR)]).run.details['findings-alias-merged']).toBe(1);
+    // Both at once: six findings, three ids, two advisories, and the count is four.
+    const both = run([pkg([...PAIR, ALONE]), pkg([...PAIR, ALONE], '0.138.0')]);
+    expect(both.findings).toHaveLength(6);
+    expect(both.run.details['findings-alias-merged']).toBe(4);
   });
 
   it('merges ids that only share an alias, and never across versions or packages', () => {
@@ -261,13 +275,13 @@ describe('one advisory under two ids that name each other as aliases', () => {
       ['go.mod']
     );
     expect(shared.findings).toHaveLength(3);
-    expect(shared.run.details['distinct-advisories']).toBe(2);
+    expect(shared.run.details['findings-alias-merged']).toBe(2);
   });
 
   it('prints no such fact when no two findings are one advisory', () => {
     const plain = normalizeOsvScanner({ results: [source('go.mod', [pkg([PAIR[0] as Record<string, unknown>, ALONE])])] }, '2.4.0', true, ['/repo'], ['go.mod']);
     expect(plain.findings).toHaveLength(2);
-    expect(Object.keys(plain.run.details)).not.toContain('distinct-advisories');
+    expect(Object.keys(plain.run.details)).not.toContain('findings-alias-merged');
   });
 
   it('prints the fact in the gate section, carries it in SARIF, and the summary still builds', async () => {
@@ -277,9 +291,9 @@ describe('one advisory under two ids that name each other as aliases', () => {
     } as GateOutcome;
     const run = result([outcome], false);
     const text = renderText(run, { version: '9.9.9' });
-    expect(text).toMatch(/^ {2}lockfiles 2 \(go\.mod, tools\/go\.mod\) {3}distinct-advisories 3 {3}sources-with-findings 2$/m);
+    expect(text).toMatch(/^ {2}lockfiles 2 \(go\.mod, tools\/go\.mod\) {3}findings-alias-merged 3 {3}sources-with-findings 2$/m);
     expect(text).toContain('gate vulnerabilities (osv-scanner 2.4.0): ran, exit 1, 5 blocking');
-    expect(osvRun(renderSarif(run, '0.0.0')).properties?.details?.['distinct-advisories']).toBe(3);
+    expect(osvRun(renderSarif(run, '0.0.0')).properties?.details?.['findings-alias-merged']).toBe(3);
     expect(osvRun(renderSarif(run, '0.0.0')).results).toHaveLength(5);
     const summaryPath: string = new URL('../scripts/lib/summary.mjs', import.meta.url).href;
     const { buildSummary } = (await import(summaryPath)) as {

@@ -6657,24 +6657,27 @@ all, and a reader tells "scanned one lockfile, clean" from "scanned
 nothing" by whether the fact is there.
 
 ONE ADVISORY UNDER TWO IDS STAYS TWO FINDINGS, AND THE RUN SAYS HOW MANY
-ADVISORIES THEY ARE. Unreleased (first-hour dry run, 2026-12-25).
-osv-scanner lists one advisory under each database's id (GHSA and GO, GHSA
-and RUSTSEC), ids that name each other as aliases, and each id is a finding:
-52 findings were 40 advisories on one Go project. The findings are NOT
+FINDINGS ARE LEFT WITH ALIASES MERGED. Unreleased (first-hour dry run,
+2026-12-25). osv-scanner lists one advisory under each database's id (GHSA
+and GO, GHSA and RUSTSEC), ids that name each other as aliases, and each id
+is a finding: 52 findings came to 40 on one Go project. The findings are NOT
 folded. A finding's rule id and fingerprint are per id
 (src/normalize.ts#normalizeOsvScanner), and code scanning alerts and the
 comparison with the base match on them, so one finding for two ids would
 close the alert of an advisory that is still present and could hide a
 finding the comparison would have called new. Instead the gate's facts line
-carries `distinct-advisories N`, between `lockfiles` and
+carries `findings-alias-merged N`, between `lockfiles` and
 `sources-with-findings`, only on a run where N is below the number of
 findings: ids that name each other as aliases, or share one, counted once
-per package, version and lockfile. A count only: no finding, severity,
-blocking mark, fingerprint, exit code or other count changes. The summary
-reader knows the fact (scripts/lib/summary.mjs#FACT_ORDER). Pinned by
+per package, version and lockfile. N is not the number of distinct
+advisories, nor of osv-scanner.toml entries a backlog needs: one advisory at
+two versions, or in two lockfiles, counts two. A count only: no finding,
+severity, blocking mark, fingerprint, exit code or other count changes. The
+summary reader knows the fact (scripts/lib/summary.mjs#FACT_ORDER). Pinned by
 tests/osv-output.test.ts ("keeps one finding per id, each with the rule id, fingerprint, severity and blocking mark it had",
-"says how many distinct advisories the findings are, counted per package, version and lockfile",
+"says how many findings are left with aliases merged, counted per package, version and lockfile",
 "merges ids that only share an alias, and never across versions or packages",
+"counts one id at two versions as two, and two aliased ids at one version as one",
 "prints no such fact when no two findings are one advisory" and
 "prints the fact in the gate section, carries it in SARIF, and the summary still builds").
 Not pinned: no test runs the real osv-scanner for this, and the count is

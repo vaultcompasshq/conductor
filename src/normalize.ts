@@ -1376,14 +1376,16 @@ function osvDependencyGroups(entry: Record<string, unknown>): string[] | undefin
 }
 
 /**
- * How many distinct advisories a list of osv-scanner findings is, once ids
- * that name each other as aliases, or share one, are counted together.
+ * How many osv-scanner findings are left once, within one package, version
+ * and lockfile, ids that name each other as aliases, or share one, are
+ * counted as one.
  *
  * osv-scanner lists one advisory under each database's id (GHSA and GO,
- * GHSA and RUSTSEC), and each id is a finding here: 52 findings were 40
- * advisories on one Go project (first-hour dry run, 2026-12-25). Counted
- * per package, version and lockfile, so the same advisory in two lockfiles
- * is two, as it is two findings.
+ * GHSA and RUSTSEC), and each id is a finding here: 52 findings came to 40
+ * on one Go project (first-hour dry run, 2026-12-25). Nothing is merged
+ * across packages, versions or lockfiles, so this is NOT the number of
+ * distinct advisories: one advisory at two versions of a package, or in two
+ * lockfiles, counts two, as it is two findings.
  *
  * A COUNT ONLY. The findings stay one per id: the rule id and the
  * fingerprint are per id, and code scanning alerts and the comparison with
@@ -1392,10 +1394,12 @@ function osvDependencyGroups(entry: Record<string, unknown>): string[] | undefin
  * base comparison would have called new. osv-scanner.toml is the exception:
  * one IgnoredVulns entry filters the id it names and that id's aliases
  * (measured on osv-scanner 2.4.0, 2026-12-29: one GHSA entry removed the
- * GHSA finding and its PYSEC alias), so accepting a backlog takes one entry
- * per advisory, the number this count gives, not one per finding.
+ * GHSA finding and its PYSEC alias). An entry names an advisory id, not a
+ * package version, so this count is not the number of entries a backlog
+ * needs: that can be smaller. How far one entry reaches across lockfiles
+ * was not measured.
  */
-function osvDistinctAdvisories(findings: readonly Finding[]): number {
+function osvAliasMergedFindings(findings: readonly Finding[]): number {
   const groups = new Map<string, Array<Set<string>>>();
   for (const finding of findings) {
     const subject = finding.subject;
@@ -1499,7 +1503,7 @@ export function normalizeOsvScanner(
   // null when osv-scanner printed no count: it prints none at zero, and a
   // lowered verbosity hides the line, and the two cannot be told apart here.
   const suppressions = { 'osv-scanner.toml': filtered?.count ?? null };
-  const distinct = osvDistinctAdvisories(findings);
+  const aliasMerged = osvAliasMergedFindings(findings);
   return {
     findings,
     run: {
@@ -1515,9 +1519,10 @@ export function normalizeOsvScanner(
       details: {
         lockfiles: describeLockfiles(lockfiles),
         // Only when some findings are one advisory under two ids: how many
-        // distinct advisories the findings are (osvDistinctAdvisories). The
-        // findings and every count of them are left as they were.
-        ...(distinct < findings.length ? { 'distinct-advisories': distinct } : {}),
+        // findings are left with such ids merged, per package, version and
+        // lockfile (osvAliasMergedFindings). The findings and every other
+        // count of them are left as they were.
+        ...(aliasMerged < findings.length ? { 'findings-alias-merged': aliasMerged } : {}),
         // Distinct from the old "sources" name on purpose: this counts only
         // the sources osv-scanner reported findings for, never how many were
         // scanned. Counted as the distinct lockfiles the FINDINGS name rather

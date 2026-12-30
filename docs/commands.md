@@ -413,12 +413,14 @@ without it. `conductor init --json` carries it in `notes`.
   fix 4.17.21"). osv-scanner lists one advisory under each database's id
   (a GHSA id and a GO or RUSTSEC id that name each other as aliases), and
   each id is a finding of its own, with its own rule id; when that happens
-  the gate's facts line carries `distinct-advisories N`, how many advisories
-  the findings are once such ids are counted together, per package, version
-  and lockfile. It is a count only: every finding and every other count is
-  left as it is. A gitleaks finding shows its short commit, the
-  fingerprint `.gitleaksignore` takes, and the full id of every other commit
-  it is "also in". With or without `--verbose`, one
+  the gate's facts line carries `findings-alias-merged N`, how many findings
+  are left once such ids are counted together, per package, version and
+  lockfile. It is not the number of distinct advisories, or of
+  `osv-scanner.toml` entries a backlog needs: one advisory at two versions
+  of a package, or in two lockfiles, counts two. It is a count only: every
+  finding and every other count is left as it is. A gitleaks finding shows
+  its short commit, the fingerprint `.gitleaksignore` takes, and the full id
+  of every other commit it is "also in". With or without `--verbose`, one
   field in a gate's section (a message, a path, a package name, a rule id, a
   line of its stderr) that is over 4,000 characters is cut there and ends
   with `[truncated by conductor, N characters in total; ...]`. The notice

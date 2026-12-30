@@ -757,7 +757,7 @@ const FACT_VALUES = {
   'entries-distinct': INTEGER,
   lockfiles: LISTED,
   // Only on a run where two findings are one advisory under two ids (src/normalize.ts).
-  'distinct-advisories': INTEGER,
+  'findings-alias-merged': INTEGER,
   'sources-with-findings': INTEGER,
   // A plain check, not a pattern built from the words.
   [OSV_TOML_FACT]: {
@@ -771,7 +771,7 @@ export const FACT_ORDER = {
   'vault-guard': ['filesScanned', 'patternsActive', 'placeholderSkips'],
   'intent-guard': ['contractFound', 'contractFrozen', 'driftOverall', 'driftAction', 'budgetAction'],
   gitleaks: ['entries-raw', 'entries-distinct'],
-  'osv-scanner': ['lockfiles', 'distinct-advisories', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
+  'osv-scanner': ['lockfiles', 'findings-alias-merged', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
 };
 
 /** A facts line's `[part, key, value]` parts for this gate, or null for a line of another shape. */
