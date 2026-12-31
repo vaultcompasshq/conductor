@@ -1487,30 +1487,34 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: vaultcompasshq/conductor/.github/workflows/gates.yml@<40-character SHA> # vX.Y.Z
+    uses: vaultcompasshq/conductor/.github/workflows/gates.yml@ac2da86b850d03ea8def165434009ee71f3f16e9 # v1.6.0
     with:
       advisory: true
 ```
 
-**`<40-character SHA>` is a placeholder, and this README prints no commit id
-for it yet.** v1.6.0 is the first release whose tag contains the workflow
-file, and a commit id that does not contain it, such as an earlier tag's,
-fails to resolve. Use the full id of a commit on this repository's `main`
-branch that contains `.github/workflows/gates.yml`, and write the release
-its Action step names in the trailing comment. Which release that is: the
-workflow names the
+**The commit id above is not the v1.6.0 tag.** It is the commit on this
+repository's `main` branch where the workflow first names the Action of
+v1.6.0. The workflow names the
 Action by the commit id of the last released tag, with the version in a
 comment, so the workflow at a release's own tag commit still runs the
 Action of the release before it. The commit to call is one where that line
-already names the release you want. Moving to a newer conductor is then one
+already names the release you want, and the trailing comment says which
+release that is. A commit id that does not contain the workflow file, such
+as the tag of a release before v1.6.0, fails to resolve. Moving to a newer conductor is then one
 line, the id after the `@`. The workflow has no `conductor-version`,
 `dep-guard-version`, `vault-guard-version` or `intent-guard-version` input,
 on purpose: the workflow ref is the single pin, and the four programs
 follow the Action it names (see [Upgrading](docs/upgrading.md)).
 
-This workflow has not yet been run on a hosted runner from a calling
-repository. Check the first run against what the recipe above does before
-you rely on it.
+This workflow has been run on a GitHub-hosted runner from a calling
+repository, on a pull request from a branch of that repository, at the
+commit named above: once with no findings (verdict `pass`) and once with
+four blocking findings (verdict `advisory-blocked (4)`, the job green, the
+same comment updated in place, and a later job of the caller reading the
+`verdict` output). It has not been run on a pull request from a fork, with
+a gate that could not run, on a runner other than Linux X64, or with
+`install-external-gates: false`. Check your first run against what the
+recipe above does before you rely on it.
 
 **The permissions are the caller's to grant.** A called workflow cannot be
 granted more than its caller grants. The job in the workflow asks for

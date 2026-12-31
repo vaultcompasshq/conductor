@@ -48,8 +48,9 @@ against the previous version is a major release:
   which is the second half of the check name a caller's branch protection
   matches. This promise starts with the first release after the workflow
   has been verified on a hosted runner from a calling repository, and the
-  CHANGELOG entry of that release will say so. It has not run yet; until
-  then, see below.
+  CHANGELOG entry of that release will say so. It has now run there, on a
+  pull request from a branch of the calling repository, with and without
+  findings; no release has been made since, so until then, see below.
 - **Rule ids.** Every id in `src/rule-ids.ts` is a SARIF rule or notification
   id, or a diagnostic code, and consumers match on it. A value there never
   changes; a new id is added, never renamed in place.
