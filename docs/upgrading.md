@@ -16,9 +16,13 @@ An adopter pins two numbers, and they control different things.
 **The recommended shape is to leave all four version inputs unset** and move
 only the action ref. On a pull request, the validate step refuses an input
 naming a version below the one the tag ships, so an explicit old pin breaks
-the day you upgrade the ref (see [The Action](../README.md#the-action)). Outside a pull request
-an explicit pin is unaffected, which is how a stale pin can sit unnoticed
-until the first pull request after the upgrade.
+the day you upgrade the ref (see [The Action](../README.md#the-action)). Before v1.5.0
+an explicit pin outside a pull request was unaffected, which is how a stale
+pin could sit unnoticed until the first pull request after the upgrade.
+Since v1.5.0 any of the four version inputs below the tag's floor (conductor
+1.5.0, dep-guard 0.24.0, vault-guard 1.16.0, intent-guard 1.14.0 at that
+tag) is refused on every event, so a pin below it fails the first run of
+any kind.
 
 **Pin the action ref to a full commit SHA** with the tag as a comment, for
 example `uses: vaultcompasshq/conductor@<40-character SHA> # v1.0.0`. To
@@ -47,6 +51,7 @@ tag with no row here has an entry that does not state its defaults; read
 
 | Action tag | Kind | `conductor-version` default | Gate defaults the entry says moved |
 | --- | --- | --- | --- |
+| v1.5.0 | package | 1.5.0 | dep-guard 0.24.0 (from 0.23.1), vault-guard 1.16.0 (from 1.15.4), intent-guard 1.14.0 (from 1.13.1). What to do: [Upgrading to v1.5.0](#upgrading-to-v150) |
 | v1.4.0 | package | 1.4.0 | none (gate defaults unchanged: dep-guard 0.23.1, vault-guard 1.15.4, intent-guard 1.13.1). What to do: [Upgrading to v1.4.0](#upgrading-to-v140) |
 | v1.3.1 | package | 1.3.1 | dep-guard 0.23.1 (from 0.23.0), vault-guard 1.15.4 (from 1.15.3), intent-guard 1.13.1 (from 1.13.0). What to do: [Upgrading to v1.3.1](#upgrading-to-v131) |
 | v1.3.0 | package | 1.3.0 | none (gate defaults unchanged: dep-guard 0.23.0, vault-guard 1.15.3, intent-guard 1.13.0). What to do: [Upgrading to v1.3.0](#upgrading-to-v130) |
@@ -80,6 +85,66 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.5.1 | action-only | 0.5.0 | dep-guard 0.8.0 (from 0.7.0), intent-guard 1.6.0 (from 1.5.2) |
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
+
+## Upgrading to v1.5.0
+
+Five things can need action. CHANGELOG.md, section 1.5.0, has the detail.
+
+- **The gate pins, on every event.** All three defaults move: dep-guard
+  0.24.0, vault-guard 1.16.0 and intent-guard 1.14.0. A `dep-guard-version`
+  below 0.24.0, a `vault-guard-version` below 1.16.0 or an
+  `intent-guard-version` below 1.14.0 is now refused by the validate step
+  on push, schedule and merge-queue runs as well as on pull requests: an
+  older gate would run without the checks this tag relies on. Remove the
+  input, or raise it to at least the default, in the same change that moves
+  the action ref. This is new: before v1.5.0 an older gate pin was refused
+  on a pull request only.
+- **The conductor pin, on every event.** `conductor-version` has a floor of
+  1.5.0. A `conductor-version` below 1.5.0 is now refused by the validate
+  step on push, schedule and merge-queue runs as well as on pull requests:
+  an older umbrella would run without the checks this tag relies on. Remove
+  the input, or raise it to at least the default. A plain `conductor run`
+  outside the Action is not affected, and neither is a workflow that stays
+  on an older action tag.
+- **What the newer gates change.** Each gate's own CHANGELOG has the full
+  list; these are the parts a conductor run can show.
+  - All three accept fewer names for a base: a full ref name, a full
+    commit id, a short name that is one branch and that no tag has, and
+    `HEAD`. On a pull request the Action hands conductor a full commit id,
+    so a workflow with no `trust-base` input needs no change. A
+    `trust-base` input on a push run, or a `--trust-base` given to
+    `conductor run` by hand, that is a bare tag name, a shortened commit id
+    or `FETCH_HEAD` is refused by the gates, which are then could-not-run
+    (exit 2): pass `refs/remotes/origin/<base branch>` or a full commit
+    id.
+  - dep-guard 0.24.0 reports a git or url source written in a manifest
+    under a new rule id, `non-registry-source`, instead of
+    `lockfile-tamper`. Baseline entries already accepted carry over; a
+    filter or dashboard keyed on the rule id has to add the new one, and in
+    code scanning the old alerts for these sources close and new ones open
+    once.
+  - vault-guard 1.16.0 is a security release. A baseline entry applies
+    only while the whole source line of its finding is unchanged, so the
+    secrets gate can report again a finding a baseline accepted. Rewrite
+    the baseline with `vault-guard baseline --write` and, for pull-request
+    runs, merge it to the base branch.
+  - intent-guard 1.14.0 no longer judges a project that is a submodule
+    from the outer repository's pull requests; run it in the submodule's
+    own repository. The contract schema is unchanged.
+- **The checkout and the working directory.** The Action's fetch step fails
+  when the checked-out commit does not contain the pull request's head
+  commit, as with the default checkout on `pull_request_target` or with
+  `ref: main`: check out the pull request's merge or head commit. And
+  `conductor run`, `conductor init` and the fetch step exit 2, with the
+  path, when a directory of ordinary files that git could read as a
+  repository sits at or above the directory they run in and below the
+  nearest `.git`. A run from the root of a checkout, on `pull_request`
+  with the default checkout, is not affected.
+- **The pre-commit hook.** Re-run `conductor init --hook` from the main
+  checkout of each repository that has one, to get the hook of this
+  release: its git call that finds the repository root now carries
+  `-c safe.bareRepository=explicit`. A hook somebody edited is refused, as
+  before. Until you re-run it, an existing hook keeps working as it did.
 
 ## Upgrading to v1.4.0
 

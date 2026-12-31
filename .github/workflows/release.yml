@@ -152,7 +152,7 @@ jobs:
         if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
           git fetch --unshallow origin
         fi
-        git fetch origin main:refs/remotes/origin/main
+        git fetch origin +refs/heads/main:refs/remotes/origin/main
 
         # "git tag v0.2.0 SOME_COMMIT && git push --tags" fires this
         # workflow from any commit, on or off main. Branch protection on
@@ -161,7 +161,7 @@ jobs:
         # defence in depth: without it such a tag walks straight into an
         # OIDC trusted publish, with a real tag and a matching GitHub
         # Release to show for it.
-        if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+        if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main; then
           echo "::error::Tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not an ancestor of origin/main. Publishing it would put code that never merged on the registry under a real tag. Refusing to publish."
           exit 1
         fi

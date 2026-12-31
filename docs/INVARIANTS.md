@@ -972,9 +972,12 @@ Five properties, each load-bearing:
   build below it is could-not-run there. The TAG constants are the tested
   versions this TAG ships. One constant serving both is how raising one
   silently raises the other. On `main` the two differ for dep-guard (TAG
-  constant 0.23.1, floor 0.10.1), vault-guard (TAG constant 1.15.5, floor
-  1.9.1) and intent-guard (TAG constant 1.13.1, floor 1.8.1); a tag that ships
-  a newer gate raises the TAG constants and need not raise the floor.
+  constant 0.24.0, floor 0.10.1), vault-guard (TAG constant 1.16.0, floor
+  1.9.1) and intent-guard (TAG constant 1.14.0, floor 1.8.1); a tag that ships
+  a newer gate raises the TAG constants and need not raise the floor. The
+  `FLOOR_<GATE>` and `FLOOR_CONDUCTOR` constants of the every-event floor,
+  in the section after this one, are a third set and are not merged with
+  either.
 - The comparison is against those hardcoded constants, never against anything
   derived from an input. An input looks identical whether a consumer pinned the
   current version or the default supplied it, so the step cannot tell a pin from
@@ -1030,8 +1033,9 @@ else.
   `.github/workflows`. Nothing in `action.yml` can substitute for it, and this
   entry claims no more than the rest of this file does about that boundary.
 - Not push events. The rule fires exactly where `GITHUB_BASE_REF` is set, which
-  is `pull_request` and `pull_request_target`; push runs are out of scope and
-  the shape check remains their only version gate. Read that as SCOPE, not as
+  is `pull_request` and `pull_request_target`; push runs are out of scope of
+  THIS rule. All four inputs also meet the every-event floor in the next
+  section, which is a fixed number and not what the tag ships. Read that as SCOPE, not as
   safety: a push to an UNPROTECTED branch runs that branch's own workflow file,
   written by the same author, with `GITHUB_BASE_REF` empty, so it is as
   author-controlled as a pull request and the rule does not cover it.
@@ -1049,14 +1053,17 @@ else.
 below its constant, so the UNMODIFIED step refuses real pins today and the cases
 say so with real numbers: `conductor-version: 0.3.0`, `dep-guard-version: 0.5.0`,
 `vault-guard-version: 1.6.0` and `intent-guard-version: 1.4.0` are each driven
-through the shipped step text and refused on a pull-request run, and accepted
-with `GITHUB_BASE_REF` unset. There are 68 such pins: the registry count of
+through the shipped step text and refused on a pull-request run. With
+`GITHUB_BASE_REF` unset, since 1.5.0 all four pins are refused there by the
+floor in the next section, in its words and not this rule's. There were 68 such pins at v0.8.1: the registry count of
 2026-10-04 (13 conductor versions below 0.8.0, 12 dep-guard below 0.10.0, 27
 vault-guard below 1.9.0 and 10 intent-guard below 1.8.0) plus the versions each
 constant has since passed (0.8.0; 0.10.0, 0.10.1 and the withdrawn 0.11.0;
-1.9.0; 1.8.0), giving 14, 15, 28 and 11. Because every constant ends in patch 1,
-the same-minor lower-patch arm of the comparison is driven on the unmodified
-step by each gate's patch-0 release.
+1.9.0; 1.8.0), giving 14, 15, 28 and 11. Counted again on 2026-12-27 against
+the 1.5.0 constants, every published version of each is below its constant: 39
+conductor, 35 dep-guard, 47 vault-guard and 24 intent-guard, 145 pins. Since
+1.5.0 every constant ends in patch 0, so the same-minor lower-patch arm of the
+comparison is driven on a copy of the step with one patch advanced.
 
 A second set of cases drives a COPY of the step with one constant advanced a
 minor version, which is the action as it will be the day a newer gate ships.
@@ -1069,6 +1076,46 @@ input's default, a `1.10.0` case on the accepted side that a lexicographic
 comparison would refuse, a case asserting the step declares
 `GITHUB_BASE_REF: ${{ github.base_ref }}` in its `env:` mapping, and a text case
 pinning the accept-only-if shape and the event gate in order.
+
+## On every event, no version input may name a version below its floor
+
+New in 1.5.0. The backward-pin rule above holds on a pull request only, so on
+a push, a schedule or a merge queue a version input could still install any
+published version. The validate step now also refuses a `conductor-version`
+below 1.5.0, a `dep-guard-version` below 0.24.0, a `vault-guard-version`
+below 1.16.0 and an `intent-guard-version` below 1.14.0 on EVERY event,
+before anything is installed. Each of the three gate versions is the first
+release of its gate with the checks this tag relies on; an older gate chosen
+through an input would run without them. The umbrella has a floor for the
+same reason: an older umbrella chosen through the input would run without
+them too. Its message calls it the umbrella, since it is not a gate.
+
+Four properties:
+
+- `FLOOR_<GATE>_MAJOR/MINOR/PATCH` and `FLOOR_CONDUCTOR_MAJOR/MINOR/PATCH`
+  in `action.yml` are their own constants. They are not the TAG constants,
+  though at 1.5.0 each pair holds the same number, and they are not
+  `TRUST_BASE_MIN_VERSION`. A tag that ships a newer gate or umbrella raises
+  its TAG constant and leaves the floor, unless that release too is one an
+  older version must not stand in for.
+- Each floor is at or below its TAG constant, so the default clears it and
+  nothing the pull-request rule accepts is below it. A test holds that.
+- The check runs after the pull-request rule, so a backward pin on a pull
+  request gets that rule's message, and it reports every input below its floor
+  before exiting 1.
+- It calls the same comparison function as the pull-request rule, written
+  accept-only-if: a comparison that errors leaves the input refused.
+
+**What this does NOT cover.** A gate the repository installs itself, or a
+`conductor run` outside the Action: the floor is in `action.yml`, and `conductor run` runs the gate it finds (on a run with a
+trust base, down to `TRUST_BASE_MIN_VERSION`). A workflow on an older action
+tag, whose `action.yml` has no floor. And, as for every check in this file, a
+change that edits the workflow or the action reference itself.
+
+**Enforced by:** tests/action.test.ts ("action.yml refuses a version input below its floor on every event"),
+which drives the unmodified step with real published versions below each
+floor, with and without `GITHUB_BASE_REF`, and a copy of the step with one
+floor raised.
 
 ## The pull-request trust boundary: the rules come from the base ref
 
@@ -7417,7 +7464,9 @@ the installed binary (`run --help` contains `--text-report`) rather than
 comparing version numbers: the backward-pin rule in the validate step only
 guards `pull_request` events and compares against `TAG_CONDUCTOR_*`
 constants that move with a release, so it does not by itself guarantee the
-flag. An older binary gets no token and the comment step's old render run,
+flag. The every-event floor (`FLOOR_CONDUCTOR_*`) is set for another reason
+and is not tied to the release that added the flag, so it does not
+guarantee it either. An older binary gets no token and the comment step's old render run,
 marked by the `report-fallback` step output. That path reads no token (its
 one verdict is the could-not-run for a conductor that failed its help
 request and then exited neither 0 nor 1), so the
@@ -7765,7 +7814,9 @@ comment still carry them). On a pull request the validate step refuses a
 As of v1.0.0 those constants and the input's default were 1.0.0, the first
 conductor that writes the pointer (they have only risen since), so a pull-request run can no longer
 pair the Action with a conductor older than the pointer, and only an
-explicit trust-base input off a pull request can. Between the fix and
+explicit trust-base input off a pull request could. Since v1.5.0 that is
+refused too: the every-event floor in the same step (`FLOOR_CONDUCTOR_*`)
+refuses a `conductor-version` below 1.5.0 on any event. Between the fix and
 v1.0.0 those constants were still 0.19.2, which writes no pointer, so a
 trust-base run of the Action at a commit in that range shows the
 could-not-be-read line rather than the control changes.
@@ -8307,7 +8358,13 @@ repository pins: scripts/tests/summary-codes.test.mjs reads the installed
 dep-guard (every code literal in its compiled sources) and vault-guard
 (its DiagnosticCode type), at the versions action.yml installs, and
 conductor's own diagnostics (src/rule-ids.ts#RULE_IDS), and fails when a
-code is in neither list or a list entry is no code the gate has.
+code is in neither list or a list entry is no code the gate has. Two
+exceptions are named in that test file, each with its reason: dep-guard's
+`manifest-parse` is the code of its could-not-run reason and never of a
+note, so it is not counted as a code and may not be listed; and a code
+listed for a gate version newer than the installed one
+(`base-same-as-head`, `baseline.entry_not_applied`) is excused only while
+the installed gate is older than the version that adds it.
 Pinned by scripts/tests/summary-codes.test.mjs ("every dep-guard code is in a list, under dependencies, and every dependencies entry is a dep-guard code",
 "every vault-guard code is in a list, under secrets, and every secrets entry is a vault-guard code" and
 "every diagnostic conductor writes is in a list, and every conductor entry is a rule id conductor has"),
@@ -8493,10 +8550,11 @@ configuration file, so of two entries for one key git takes the later, and
 this one wins over a caller's earlier core.useReplaceRefs=true in that
 channel and over the same key in a configuration file. It also sets
 GIT_CONFIG_PARAMETERS to the caller's value, one space, then
-core.useReplaceRefs=false and core.commitGraph=false. git reads that
-channel after the numbered entries, so those two pins win over a caller's
-true for either key in either channel, and over a file. When the caller's
-value is unset or the empty string, the two pins are the whole value and
+core.useReplaceRefs=false, core.commitGraph=false and
+safe.bareRepository=explicit. git reads that
+channel after the numbered entries, so those pins win over a caller's
+other value for the same key in either channel, and over a file. When the caller's
+value is unset or the empty string, the pins are the whole value and
 there is no leading space. The caller's value is not trimmed, parsed or
 repaired. Unset or empty counts as zero. A count git refuses is left
 exactly as it is and nothing is appended to the numbered entries; the
@@ -8526,8 +8584,8 @@ useReplaceRefs=true", "keeps an ordinary run blocked when
 GIT_CONFIG_PARAMETERS quotes the useReplaceRefs key and the value
 separately", "keeps an ordinary run blocked when a commit-graph record
 names the base tree for the middle commit", "with GIT_CONFIG_PARAMETERS
-unset, the value is the two pins and git reads both keys false", "with
-GIT_CONFIG_PARAMETERS empty, the value is the two pins and git reads both
+unset, the value is the pins and git reads both keys false", "with
+GIT_CONFIG_PARAMETERS empty, the value is the pins and git reads both
 keys false", "keeps a caller entry for user.name readable beside the
 pins", "reads %s as false when the caller set it true via %s", "appends
 the pins to %s GIT_CONFIG_PARAMETERS and git still refuses it", "is exit
@@ -8572,7 +8630,7 @@ GIT_CONFIG_COUNT, which the allowlist lets through", "reads the real base
 with the key in the repository own configuration", "reads the real base
 with the key in a global configuration found through HOME", "reads the real
 base policy on an ordinary run, when a replace ref swaps it for a weaker
-one") and in tests/action.test.ts ("gives every git call in the step both
+one") and in tests/action.test.ts ("gives every git call in the step the
 pins on its command line"). Mutation-checked: without the replace pin the
 first three go from exit 1 `blocked (1)` to exit 0 `proposal (1)` and the
 fourth from `blocked (1)` to `pass`; without it in the fetch step the step
@@ -8831,7 +8889,8 @@ else is. What was looked at, and where each stands:
    match that would not otherwise, which is the refusing direction.
    NOT tested.
  - `conductor init` and the repository's own lint script start git without
-   src/git.ts. Neither is a run and neither reads a trust base.
+   src/git.ts. Neither is a run and neither reads a trust base. init's own
+   calls carry one of the pins, safe.bareRepository=explicit.
 
 The common precondition of everything not closed above is write access to
 the git directory, to `HOME`, or to the job's environment before conductor
@@ -8844,3 +8903,45 @@ empty default name fails the equality too. That a proposal's findings are
 complete: a gate's own control files in the pull request are not applied,
 so a gate may report more or fewer findings once those land. That anything
 here reaches a caller who does not pass the flag.
+
+## The repository is the one a `.git` entry names
+
+**The rule.** git also accepts a directory that holds `HEAD`, `objects` and
+`refs`, or `HEAD` and a `commondir` file, as a repository, and reads the
+`config` beside them. Those can be ordinary committed files. `conductor run`
+and `conductor init` do not use one. Before the first git call that finds the
+root, every directory from the working directory or `--project` up to the
+nearest `.git` is checked, and one that holds `HEAD` with `refs` or
+`commondir` is exit 2 with its path (src/git.ts#repositoryInFiles). The
+Action's fetch step makes the same check on `working-directory` before its
+first git call (action.yml#runs.steps.fetch-base). A run from the root of a
+checkout, a linked worktree or a submodule meets a `.git` first and is not
+affected.
+
+**The pull request is what is checked out.** On a pull request the same step
+then requires the event's head commit to be HEAD, a parent HEAD records, or an
+ancestor of HEAD, and fails before it fetches anything otherwise. The value from
+the event can only stop the step, never choose a commit. Pinned by
+tests/action.test.ts ("publishes nothing when the checkout does not contain the
+pull request", "takes a checkout of the head, of a commit on top of it, and a
+shallow one of the merge").
+
+**The second layer.** Every git call conductor makes, and the environment of
+every gate it starts, carries `safe.bareRepository=explicit`
+(src/git.ts#PINNED_GIT_CONFIG, src/git.ts#gateChildEnv). git reads it from
+2.38; the check above does not depend on the version.
+
+**Accepted cost.** A bare repository, and a directory that has a `HEAD` and a
+`refs` entry for another reason, cannot be the place conductor is run from.
+
+Pinned by tests/repository-in-files.test.ts ("stops every command (%s), names
+the directory, and runs nothing it configures", "is not read by a git call
+conductor or a gate makes, by the setting git has for it",
+"finds none in an ordinary subdirectory, a linked worktree or a submodule", "counts dangling links, and
+HEAD alone when GIT_COMMON_DIR is set") and tests/action.test.ts ("makes no git
+call in a directory that holds HEAD and %s").
+
+NOT claimed: a gate started without conductor, which has its own check or none
+depending on its version; an environment that sets `GIT_DIR`, which names the
+repository outright; the Action's gates step on a git older than 2.38 when the
+installed conductor is older than this check.
