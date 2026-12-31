@@ -972,8 +972,8 @@ Five properties, each load-bearing:
   build below it is could-not-run there. The TAG constants are the tested
   versions this TAG ships. One constant serving both is how raising one
   silently raises the other. On `main` the two differ for dep-guard (TAG
-  constant 0.24.0, floor 0.10.1), vault-guard (TAG constant 1.16.0, floor
-  1.9.1) and intent-guard (TAG constant 1.14.0, floor 1.8.1); a tag that ships
+  constant 0.24.0, floor 0.10.1), vault-guard (TAG constant 1.17.0, floor
+  1.9.1) and intent-guard (TAG constant 1.15.0, floor 1.8.1); a tag that ships
   a newer gate raises the TAG constants and need not raise the floor. The
   `FLOOR_<GATE>` and `FLOOR_CONDUCTOR` constants of the every-event floor,
   in the section after this one, are a third set and are not merged with
@@ -1061,7 +1061,12 @@ vault-guard below 1.9.0 and 10 intent-guard below 1.8.0) plus the versions each
 constant has since passed (0.8.0; 0.10.0, 0.10.1 and the withdrawn 0.11.0;
 1.9.0; 1.8.0), giving 14, 15, 28 and 11. Counted again on 2026-12-27 against
 the 1.5.0 constants, every published version of each is below its constant: 39
-conductor, 35 dep-guard, 47 vault-guard and 24 intent-guard, 145 pins. Since
+conductor, 35 dep-guard, 47 vault-guard and 24 intent-guard, 145 pins. Counted
+again on 2026-12-30 against the 1.6.0 constants: 40 conductor (every one
+published), 35 dep-guard, 48 vault-guard and 25 intent-guard, 148 pins. Three
+of those, conductor 1.5.0, vault-guard 1.16.0 and intent-guard 1.14.0, are at
+their every-event floor, so they are refused on a pull request and accepted
+off one, which the unmodified step is driven to show. Since
 1.5.0 every constant ends in patch 0, so the same-minor lower-patch arm of the
 comparison is driven on a copy of the step with one patch advanced.
 
@@ -1094,10 +1099,11 @@ Four properties:
 
 - `FLOOR_<GATE>_MAJOR/MINOR/PATCH` and `FLOOR_CONDUCTOR_MAJOR/MINOR/PATCH`
   in `action.yml` are their own constants. They are not the TAG constants,
-  though at 1.5.0 each pair holds the same number, and they are not
-  `TRUST_BASE_MIN_VERSION`. A tag that ships a newer gate or umbrella raises
-  its TAG constant and leaves the floor, unless that release too is one an
-  older version must not stand in for.
+  though at 1.5.0 each pair held the same number, and they are not
+  `TRUST_BASE_MIN_VERSION`. At 1.6.0 the TAG constants of the umbrella,
+  vault-guard and intent-guard moved on and no floor did. A tag that ships a
+  newer gate or umbrella raises its TAG constant and leaves the floor, unless
+  that release too is one an older version must not stand in for.
 - Each floor is at or below its TAG constant, so the default clears it and
   nothing the pull-request rule accepts is below it. A test holds that.
 - The check runs after the pull-request rule, so a backward pin on a pull
@@ -3687,7 +3693,7 @@ tests/init.test.ts (describe block "re-init over the hook body 1.5.0 actually sh
 tests/init.test.ts (describe block "init --hook from a linked worktree")
 and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
 
-THE EXIT 2 LINE NEVER SAYS NOTHING WAS CHECKED. Unreleased (first-hour dry
+THE EXIT 2 LINE NEVER SAYS NOTHING WAS CHECKED. New in 1.6.0 (first-hour dry
 run, 2026-12-25). On exit 2, and on any other non-zero status that is not 1,
 126 or 127, the hook's last line used to read "a gate could not run, so
 NOTHING was checked and this commit was not verified by any gate", also
@@ -6855,7 +6861,7 @@ all, and a reader tells "scanned one lockfile, clean" from "scanned
 nothing" by whether the fact is there.
 
 ONE ADVISORY UNDER TWO IDS STAYS TWO FINDINGS, AND THE RUN SAYS HOW MANY
-FINDINGS ARE LEFT WITH ALIASES MERGED. Unreleased (first-hour dry run,
+FINDINGS ARE LEFT WITH ALIASES MERGED. New in 1.6.0 (first-hour dry run,
 2026-12-25). osv-scanner lists one advisory under each database's id (GHSA
 and GO, GHSA and RUSTSEC), ids that name each other as aliases, and each id
 is a finding: 52 findings came to 40 on one Go project. The findings are NOT
@@ -8124,7 +8130,7 @@ first ten entries that carry the gate's own blocking mark, whatever
 --advisory or `enforce: false` then does with the exit code, and `and M more
 blocking` counts the rest of those. When none blocks the count line stands
 alone, without its colon, and ends the block. T, B, THE K OF `the first K`
-AND M ALL COUNT FINDINGS, SO K AND M ADD UP TO B (Unreleased; first-hour dry
+AND M ALL COUNT FINDINGS, SO K AND M ADD UP TO B (new in 1.6.0; first-hour dry
 run, 2026-12-25). A line is an entry, and one osv advisory on one package is
 one entry however many lockfiles carry it, saying `N lockfiles`: K is the
 blocking findings the lines shown stand for, not how many lines there are,
@@ -8311,7 +8317,7 @@ released copies keep printing; a comment above it says so.
   as the last line of the head block, and only one" above predates these
   lines and still holds for what it checks.
 
-WHAT A RUN THAT COULD NOT RUN SAYS TO DO. Unreleased (first-hour dry run,
+WHAT A RUN THAT COULD NOT RUN SAYS TO DO. New in 1.6.0 (first-hour dry run,
 2026-12-25). The rule above stands: a run that could not run has no
 next-step line, and its head block is what it was, which the gates step and
 scripts/lib/summary.mjs both hold it to. But such a run used to give no next
@@ -9219,7 +9225,7 @@ here reaches a caller who does not pass the flag.
 
 ## The registry lookup belongs to doctor alone, and its answer is untrusted
 
-Unreleased, issue 185. `conductor doctor` compares the installed conductor
+New in 1.6.0, issue 185. `conductor doctor` compares the installed conductor
 and family gates with what the public npm registry has published. It is the
 one place conductor itself makes a network request (the gates a run starts
 make their own: osv-scanner asks its advisory service, for one), and three

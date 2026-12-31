@@ -213,7 +213,7 @@ jobs:
         # The last released tag, by full commit id. Moved with the README's
         # pins after each release (CONTRIBUTING.md, "Everywhere a version is
         # pinned").
-        uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+        uses: vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0
         with:
           stage: ${{ inputs.stage }}
           working-directory: ${{ inputs.working-directory }}
