@@ -748,9 +748,14 @@ const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
   // Compared with its four recorded lines emptied, as 1.2.1's is.
   '6f97dc3795538ef34afde3404506dce5a9ababcd3813e8479edd2fee9257d598',
   // 1.2.3 through 1.4.0, with nothing recorded: tests/fixtures/hooks/conductor-1.4.0-pre-commit.sh,
-  // the last body before the exit 2 line stopped saying nothing was checked
-  // when another gate ran. Compared with its five recorded lines emptied.
+  // the last body before the hook's git call carried safe.bareRepository.
+  // Compared with its five recorded lines emptied.
   '6723cb0d9ec5fdcf9ddd8474359bc4af27057fed36b75a8b7cd9e9ac6ec8352c',
+  // 1.5.0, with nothing recorded: tests/fixtures/hooks/conductor-1.5.0-pre-commit.sh,
+  // the last body before the exit 2 line stopped saying nothing was checked
+  // when another gate ran. Compared with its five recorded lines emptied, as
+  // 1.4.0's is.
+  '0996bd0acb96f55f8e7ee7755163d76bd490e68500837673e1c68fdf509a7193',
 ]);
 
 type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir' | 'private_gid';

@@ -86,8 +86,16 @@ the commit this file was taken from): written out by `conductor init
 checked against the digest of `renderHook(null)` from the same build. A hook
 of those versions records into five lines, the four above and
 `conductor_private_gid=`, and is compared with all five emptied. It is the
-last body whose exit 2 line said nothing was checked, also when another
-gate had run.
+last body whose git call did not carry `safe.bareRepository=explicit`.
+
+`conductor-1.5.0-pre-commit.sh` is 1.5.0's hook body with nothing recorded,
+`renderHook(null)` as the v1.5.0 tag's source has it, byte for byte: the
+1.4.0 file above with the one line 1.5.0 changed, compared for equality
+with the output of the function taken out of `src/init.ts` at that tag,
+compiled, and called with no runtime. The same check reproduces the 1.4.0
+file from its tag. It is compared the same way as 1.4.0's, its five
+recorded lines emptied. It is the last body whose exit 2 line said nothing
+was checked, also when another gate had run.
 
 ## lefthook 2.1.12 and 1.7.18
 
