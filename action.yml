@@ -104,7 +104,10 @@ inputs:
       same pull request in one workflow, for example once per package in a
       monorepo: without a distinct marker per run, those runs would fight
       over one shared comment. Leave it empty (the default) and the built-in
-      marker is used, which keeps existing behaviour unchanged.
+      marker is used, which keeps existing behaviour unchanged. The marker is
+      written as the comment's first line and matched as a substring, so use
+      an HTML comment that no other comment contains, for example
+      "<!-- conductor-report: api -->".
     default: ''
   advisory:
     description: >-

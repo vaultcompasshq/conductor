@@ -66,8 +66,9 @@ on:
         description: >-
           true posts conductor's text report as one sticky pull request
           comment. On by default here, unlike the Action: this job already
-          asks for pull-requests write, and on an advisory run the comment is
-          the only place a finding shows.
+          asks for pull-requests write, and an advisory run stays green, so
+          the comment shows a finding on the pull request itself. The job log
+          lists the blocking ones too, the first ten by name.
         type: boolean
         required: false
         default: true
@@ -75,7 +76,10 @@ on:
         description: >-
           A distinct marker for the sticky comment, for a caller that calls
           this workflow more than once on one pull request. Empty uses the
-          Action's own marker.
+          Action's own marker. The marker is written as the comment's first
+          line and matched as a substring, so use an HTML comment that no
+          other comment contains, for example
+          "<!-- conductor-report: api -->".
         type: string
         required: false
         default: ''
