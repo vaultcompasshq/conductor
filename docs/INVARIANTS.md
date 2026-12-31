@@ -6263,6 +6263,66 @@ no-op and keeping the original after a `#` on the same line: with the
 whole-line-only filter that left the entire suite green, and with the
 current filter it goes red.
 
+**A step that stops the run before the gates says could-not-run.** The
+validate, install and fetch steps (action.yml#runs.steps.validate,
+action.yml#runs.steps.install, action.yml#runs.steps.fetch-base) each set an
+EXIT trap right after their `set` line. A script that did not reach its last
+line, which is the only place `conductor_finished` becomes 1, writes
+`verdict=could-not-run` to the step's outputs once and one line to the job
+summary, `conductor verdict: could-not-run (the "<step>" step failed:
+<reason>)`, and exits non-zero: with the status it had, or 1 when the trap
+saw 0, which bash 3.2 can hand it after an unbound variable. A script that
+finished writes neither. The `verdict` output (action.yml#outputs.verdict)
+reads the gates step first and then these three, and since the gates step
+does not run after one of them fails, nothing later replaces the
+could-not-run. The reason is fixed words, at most with input names from the
+closed set of four: never an input's value, a branch name or npm's output,
+except on a failed signature audit, whose line keeps npm's flattened reason,
+with no length bound, as it was. Unset or unwritable runner files lose their
+own line only; the step still fails and its reason is still in the log. With
+the install verified, a fetch step outcome of `failure`, and no other
+outcome, makes the pull request comment say "Conductor could not run." too,
+and run nothing. The gates step (action.yml#runs.steps.gates) has no such
+trap. It writes the same verdict and the same shape of line for one more
+stop: the help request it sends the installed conductor failed, and the run
+that followed exited with a status other than 0 or 1 (126 or 127 for a
+program that cannot be started). It is a label only: the step's exit status
+is still conductor's own. Not covered: a step the runner could not start
+(a `working-directory` that does not exist) or that was killed outright
+writes nothing, and the output is then empty on a job that is not green. A
+conductor whose help request failed and whose run exited 0 or 1 leaves the
+output empty too, so a program that fails to start with status 1 is not told
+apart from an old one that blocked; its job is red. With `pr-comment: true`
+the comment for a conductor that cannot start does not say could-not-run:
+the failed help request marks the render step for its fallback run, that
+run fails too and leaves the report file empty, and scripts/pr-comment.mjs
+posts "the gate could not produce a report for this pull request, so
+nothing here is a verdict. The reason is in the job log." The gates step's own
+`exit 2` for a missing base commit writes no verdict, and is not reached
+after the fetch step succeeds, which publishes a checked commit id.
+Pinned by tests/action-could-not-run.test.ts ("an input that is not an exact version: names every such input and never its value",
+"a backward pin on a pull request: names every such input",
+"an input below its floor off a pull request: names every such input and never its value",
+"a trust-base input on a pull request: names the input and never its value",
+"a stop no message covers (an unbound variable): still could-not-run, and still a failure",
+"a failed npm install: its exit status is kept and its output never reaches the summary or the outputs",
+"a failed signature audit: the line it always wrote, once, and one verdict",
+"a step that finishes writes no verdict and no summary line",
+"is one text in all three but for the step name, which is the name the step has",
+"is set before the first command that can fail, and disarmed only by the last line" and
+"feeds the verdict output, after the gates step"), under the bash on PATH and
+the system bash; by tests/action.test.ts
+("a base branch that cannot be fetched: the branch name never reaches the summary",
+"makes no git call in a directory that holds HEAD and %s",
+"publishes nothing when the checkout does not contain the pull request",
+"gives fail a message and a summary reason of fixed words at every call",
+"a repoint that %s says could-not-run",
+"a help that fails and a run that exits %i: could-not-run, one summary line, and the status kept",
+"a conductor that cannot be started (%s) says could-not-run, and the step exits %i" and
+"a help that fails and a run that exits %i: an empty verdict, no summary line, and the status kept"); and by tests/action-pr-comment.test.ts
+("a trust-base fetch failure says could not run, runs nothing, and does not blame the registry" and
+"only a failed fetch says so: with the fetch outcome %s the comment is the report").
+
 **Conductor invokes itself by absolute path.** `CONDUCTOR_BIN` is declared
 in the gates step and in the pull-request comment step, and both invoke
 `"$CONDUCTOR_BIN"` rather than a bare name. PATH still carries the prefix,
@@ -6296,12 +6356,14 @@ written carries the reason, and a control run with `verification-ok`
 asserts the marker appears. The case with no verification reason and an
 install-step failure is tests/action-pr-comment.test.ts ("an install-step failure before the audit (npm floor, npm install) makes no outage claim either").
 
-The redundant backstop is deliberate. scripts/pr-comment.mjs replaces an
+The backstop is deliberate. scripts/pr-comment.mjs replaces an
 empty or whitespace-only report with a note saying the gate could not
-produce one. The action now branches before that point, so it should be
-unreachable -- and the incident this section exists for was three
-individually correct mechanisms composing into silence, which is why
-"unreachable by design" is not treated as load-bearing here.
+produce one. The action branches before that point for every failure but
+one, and there the backstop is what the reader gets: a fallback render run
+whose conductor cannot start, or dies before writing, leaves the file
+empty. The incident this section exists for was three individually correct
+mechanisms composing into silence, which is why "unreachable by design" is
+not treated as load-bearing here.
 
 Not covered by any of the above, and named so a later reader does not
 mistake it for solved: the run-level conclusion stays green while the
@@ -7187,7 +7249,10 @@ establish, not that it re-proves `repoRootOf` itself.
 
 New with the verdict token (issue #85). The pull request comment, the
 verdict token printed under it, the job summary line, the `verdict` output
-and the job's exit code are all ONE run's answer. Until this change the
+and the job's exit code are all ONE run's answer. (When a step before the
+gates failed there was no run, and that step writes the could-not-run
+itself: "A step that stops the run before the gates says could-not-run",
+above.) Until this change the
 comment step re-ran conductor purely to render text, because a run has one
 format, so the job's exit code came from the first run and the comment's
 verdict from the second, and the two could disagree whenever a gate's answer
@@ -7406,7 +7471,9 @@ constants that move with a release, so it does not by itself guarantee the
 flag. The every-event floor (`FLOOR_CONDUCTOR_*`) is set for another reason
 and is not tied to the release that added the flag, so it does not
 guarantee it either. An older binary gets no token and the comment step's old render run,
-marked by the `report-fallback` step output. That path has no token, so the
+marked by the `report-fallback` step output. That path reads no token (its
+one verdict is the could-not-run for a conductor that failed its help
+request and then exited neither 0 nor 1), so the
 comment/verdict agreement claimed above holds for every installed conductor
 that has the flag and, by construction, says nothing for one that does not.
 
@@ -8277,7 +8344,20 @@ not consulted are shown above the table. Notes are read only between the
 count line and the verdict sentence, never from the preview block. Over
 LIMITS_MAX lines, every source (the run as a whole, then each gate) keeps
 one line before any keeps a second, and the line about the rest says how
-many are left and whose they are. The lists are held to the gates this
+many are left and whose they are. A note id that one gate gives more than
+once is one of those lines, where the first of them was
+(scripts/lib/summary.mjs#foldNotes): the gate, the id, how many notes, and
+the first one's message, escaped and cut as on a line of its own. When the
+messages, compared whole before they are escaped or cut, are not all the
+same, the line reads "N times, the first:". Notes of two gates never share a
+line. Ids are compared exactly, case included; a note that came once prints
+as it always did; and the line about the rest counts notes, not lines. Only
+the summary folds: the report under it, the SARIF log and every count are
+what they were, since nothing under src/ reads this module. The notes behind
+a folded line are shown one by one only where that report is, in the pull
+request comment: the job summary does not carry the report and the job log
+does not print it. The SARIF log has conductor's own notes and
+intent-guard's warning, not the other gate notes. The lists are held to the gates this
 repository pins: scripts/tests/summary-codes.test.mjs reads the installed
 dep-guard (every code literal in its compiled sources) and vault-guard
 (its DiagnosticCode type), at the versions action.yml installs, and
@@ -8293,6 +8373,18 @@ Pinned by scripts/tests/summary-codes.test.mjs ("every dep-guard code is in a li
 "every vault-guard code is in a list, under secrets, and every secrets entry is a vault-guard code" and
 "every diagnostic conductor writes is in a list, and every conductor entry is a rule id conductor has"),
 by scripts/tests/summary.test.mjs ("every gate with a lifted note keeps one line before any gate gets a second, and the rest are named by gate",
+"a singular note is what it always was, byte for byte",
+"two ids interleaved: one line each, in the order each first appears, with its count and its first message",
+"the same id with the same message is counted too, never dropped",
+"two notes about two packages say that the message shown is the first",
+"one later message that differs is enough to say the first, wherever it comes",
+"messages that differ only past the length bound are still different messages",
+"one id under two gates is two lines, each with its own gate, count and first message",
+"more than ten groups: ten lines, and the last line counts the notes left out, not the groups",
+"an id two gates give takes a line under each, and the notes left out are counted under their own gate",
+"a first message over the length bound is cut as a singular one is, and hostile text stays inert",
+"ids that differ only by case are different ids",
+"the comment and the step summary show the same lines, and the comment keeps every note in its full report",
 "suppression.inline under secrets is lifted",
 "a weak spec match is lifted",
 "a base comparison that was unavailable is lifted",

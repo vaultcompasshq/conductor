@@ -845,7 +845,13 @@ design is in docs/superpowers/specs/2026-10-13-action-path-after-signature-audit
 
 **A check that can fail must say why.** The audit is captured rather than
 allowed to die bare, and its reason is recorded and reported. Fail-closed is
-unchanged; the exit is still non-zero and the gates still do not run.
+unchanged; the exit is still non-zero and the gates still do not run. The
+audit was the only failure that did this at first. Every other way the
+validate, install and fetch steps can stop a run now does too, from one exit
+handler per step: `verdict=could-not-run`, and one summary line naming the
+step and the reason in fixed words. The handler goes by whether the script
+reached its last line, not by the exit status it sees, because bash 3.2 can
+report 0 there for a script that died.
 
 **Conductor invokes itself by absolute path.** `PATH` remains only so the
 umbrella can resolve the three *gates* by name, which is the one thing that
