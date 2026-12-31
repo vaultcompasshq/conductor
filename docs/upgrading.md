@@ -27,11 +27,13 @@ first run of any kind.
 **Pin the action ref to a full commit SHA** with the tag as a comment, for
 example `uses: vaultcompasshq/conductor@<40-character SHA> # v1.0.0`. To
 find the SHA for a tag, run
-`git ls-remote https://github.com/vaultcompasshq/conductor 'v1.0.0^{}'` or
-read it off the Releases page. The tags are annotated, so ask for the
-commit the tag points at (the `^{}` form) and not the tag object: a ref
-lookup such as `gh api .../git/ref/tags/v1.0.0` returns the tag object's
-SHA, which is not the commit to pin.
+`git ls-remote https://github.com/vaultcompasshq/conductor refs/tags/v1.0.0 'refs/tags/v1.0.0^{}'`
+or read it off the Releases page. Some tags are annotated (v1.0.0) and some
+are lightweight (v1.4.0, v1.5.0, v1.6.0). For an annotated tag the command
+prints two lines, and the commit to pin is the `^{}` one; the other is the
+tag object. For a lightweight tag it prints one line, which is the commit.
+A ref lookup such as `gh api .../git/ref/tags/v1.0.0` returns the tag
+object's SHA for an annotated tag, which is not the commit to pin.
 
 **Dependabot or Renovate bumping that SHA changes the action ref only.** It
 does not touch a `dep-guard-version`, `vault-guard-version`,

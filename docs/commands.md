@@ -954,7 +954,7 @@ in "What doctor runs" below.
 ```
 $ conductor doctor
 conductor doctor: "published" is the newest release at least 7 days old on registry.npmjs.org; prereleases and deprecated versions are not counted.
-conductor 1.4.0 (this command, a global install), published 1.4.0: current. Newer: 1.5.0, published 2 days ago, is younger than 7 days and is not recommended yet.
+conductor 1.4.0 (this command, not installed in this project), published 1.4.0: current. Newer: 1.5.0, published 2 days ago, is younger than 7 days and is not recommended yet.
 dep-guard 0.11.1 (PATH), published 0.23.1: behind. Upgrade: npm install -g @vaultcompass/dep-guard@0.23.1
 vault-guard 1.15.5 (node_modules/.bin), published 1.15.5: current.
 intent-guard, published 1.13.1: not-installed. Looked in node_modules/.bin, then PATH. Install: npm install -g @vaultcompass/intent-guard@1.13.1

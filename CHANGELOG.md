@@ -16,6 +16,9 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Changed
 
+- `conductor doctor` says `this command, not installed in this project` where it said `a global install`, which was not true of an `npx` run.
+- The `pr-comment-marker` examples are HTML comments, and the input descriptions of the Action and the reusable workflow say the marker is the comment's first line, matched as a substring.
+- Documentation only: docs/upgrading.md covers lightweight as well as annotated release tags, the README and the reusable workflow no longer call the comment the only place an advisory finding shows, and three entries in docs/INVARIANTS.md name the release that shipped them instead of "Unreleased".
 - The README recipes, docs/adopter-runbook.md and the reusable workflow `.github/workflows/gates.yml` now name the Action of v1.6.0 by commit id (from v1.5.0).
 - Documentation only: the README's caller example for the reusable workflow now names a commit, the one on `main` where the workflow first names the Action of v1.6.0, where it showed a placeholder. The workflow has been run on a GitHub-hosted runner from a calling repository, on a same-repository pull request: with no findings the verdict was `pass`; with four blocking findings and `advisory: true` it was `advisory-blocked (4)`, the job stayed green, the comment was updated in place, and a later job of the caller read the `verdict` output. Not yet run: a pull request from a fork, a gate that could not run, a runner other than Linux X64, and `install-external-gates: false`. The README says so in place of "has not yet been run".
 

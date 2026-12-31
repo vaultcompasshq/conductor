@@ -7174,7 +7174,7 @@ Known open, each a limit rather than a bypass on a pull request:
 
 ## The existing-findings section is words only
 
-Unreleased. On a run with NO trust base (a local run, a push, a scheduled
+Since 0.19.0. On a run with NO trust base (a local run, a push, a scheduled
 run) that exits 1 because the history gate or the vulnerabilities gate
 blocks, the text report adds one section before the verdict sentence saying
 how many of the findings predate the policy, how many are in files gone at
@@ -7259,7 +7259,7 @@ pull-request wording").
 
 ## How to clear a blocking advisory: both routes, from what osv-scanner printed
 
-Unreleased (issue 205). When an osv-scanner advisory blocks and lists a fix,
+Since 1.0.0 (issue 205). When an osv-scanner advisory blocks and lists a fix,
 the vulnerabilities gate's section of the text report adds, once and under
 its findings, how to clear it (src/output-text.ts#clearingLines): raise the
 package in your own manifest; or, when another package brings it in, upgrade
@@ -7294,7 +7294,7 @@ Pinned by tests/output-text.test.ts (describe block "how to clear a blocking adv
 
 ## The repository root comes from --project or the cwd, and is passed explicitly everywhere
 
-Unreleased, issue #55. dep-guard, vault-guard and intent-guard each take a
+Since 0.6.0, issue #55. dep-guard, vault-guard and intent-guard each take a
 path or `--project`, so a script can point any of them at a repository
 without changing into it first; conductor took nothing, which forced a `cd`
 compound onto every scripted call. `--project <dir>` closes that on `init`

@@ -343,7 +343,7 @@ describe('the text report', () => {
     expect(renderDoctorText(report)).toBe(
       [
         HEADER,
-        'conductor 1.4.0 (this command, a global install), published 1.4.0: current. Newer: 1.5.0, published 2 days ago, is younger than 7 days and is not recommended yet.',
+        'conductor 1.4.0 (this command, not installed in this project), published 1.4.0: current. Newer: 1.5.0, published 2 days ago, is younger than 7 days and is not recommended yet.',
         'dep-guard 0.11.1 (PATH), published 0.23.1: behind. Upgrade: npm install -g @vaultcompass/dep-guard@0.23.1',
         'vault-guard 1.15.5 (node_modules/.bin), published 1.15.5: current.',
         'intent-guard, published 1.13.1: not-installed. Looked in node_modules/.bin, then PATH. Install: npm install -g @vaultcompass/intent-guard@1.13.1',
@@ -370,7 +370,7 @@ describe('the text report', () => {
     expect(renderDoctorText(report)).toBe(
       [
         HEADER,
-        'conductor 1.0.0 (this command, a global install): lookup-failed (the registry could not be reached). What is published is not known, so this does not say it is current.',
+        'conductor 1.0.0 (this command, not installed in this project): lookup-failed (the registry could not be reached). What is published is not known, so this does not say it is current.',
         'dep-guard 1.0.0 (PATH): lookup-failed (the registry answered 404). What is published is not known, so this does not say it is current.',
         'vault-guard 1.0.0 (PATH): lookup-failed (the package document could not be read). What is published is not known, so this does not say it is current.',
         'intent-guard 1.0.0 (PATH): lookup-failed (no answer within 0.05 seconds). What is published is not known, so this does not say it is current.',
@@ -445,7 +445,7 @@ describe('an installed version newer than the published one', () => {
     expect(byName(report, 'conductor')).toMatchObject({ state: 'inside-window', installed: '1.1.0', published: '1.0.0', upgrade: null, lookupFailure: null });
     // The release held back is the installed one: it is not named again as newer.
     expect(lineOf(report, 'conductor')).toBe(
-      "conductor 1.1.0 (this command, a global install), published 1.0.0: inside-window. The installed version is a release inside doctor's own 7 day window; 1.0.0 is the newest release past it."
+      "conductor 1.1.0 (this command, not installed in this project), published 1.0.0: inside-window. The installed version is a release inside doctor's own 7 day window; 1.0.0 is the newest release past it."
     );
     expect(report.exitCode).toBe(0);
   });
@@ -455,7 +455,7 @@ describe('an installed version newer than the published one', () => {
 
     expect(byName(report, 'conductor').state).toBe('inside-window');
     expect(lineOf(report, 'conductor')).toBe(
-      "conductor 1.1.0 (this command, a global install), published 1.0.0: inside-window. The installed version is a release inside doctor's own 7 day window; 1.0.0 is the newest release past it." +
+      "conductor 1.1.0 (this command, not installed in this project), published 1.0.0: inside-window. The installed version is a release inside doctor's own 7 day window; 1.0.0 is the newest release past it." +
         HELD
     );
   });
@@ -465,7 +465,7 @@ describe('an installed version newer than the published one', () => {
 
     expect(byName(report, 'conductor')).toMatchObject({ state: 'not-comparable', installed: '1.2.0-rc.1', published: '1.0.0', upgrade: null });
     expect(lineOf(report, 'conductor')).toBe(
-      'conductor 1.2.0-rc.1 (this command, a global install), published 1.0.0: not-comparable. The installed version is a prerelease newer than the published one.' +
+      'conductor 1.2.0-rc.1 (this command, not installed in this project), published 1.0.0: not-comparable. The installed version is a prerelease newer than the published one.' +
         HELD
     );
     expect(report.exitCode).toBe(0);
@@ -478,7 +478,7 @@ describe('an installed version newer than the published one', () => {
 
       expect(byName(report, 'conductor')).toMatchObject({ state: 'deprecated', installed: '1.1.0', published: '1.0.0', upgrade: null, lookupFailure: null });
       expect(lineOf(report, 'conductor')).toBe(
-        "conductor 1.1.0 (this command, a global install), published 1.0.0: deprecated. The installed version is deprecated on npm. 1.0.0 is older, and is the newest release past doctor's own 7 day window that is not deprecated." +
+        "conductor 1.1.0 (this command, not installed in this project), published 1.0.0: deprecated. The installed version is deprecated on npm. 1.0.0 is older, and is the newest release past doctor's own 7 day window that is not deprecated." +
           HELD
       );
       expect(renderDoctorText(report) + JSON.stringify(report)).not.toContain('HOSTILE');
@@ -490,7 +490,7 @@ describe('an installed version newer than the published one', () => {
     const between = await conductorAt('1.1.5', AGES, { '1.1.0': 'broken' });
     expect(byName(between, 'conductor')).toMatchObject({ state: 'not-published', installed: '1.1.5', published: '1.0.0', upgrade: null, lookupFailure: null });
     expect(lineOf(between, 'conductor')).toBe(
-      'conductor 1.1.5 (this command, a global install), published 1.0.0: not-published. The installed version is newer than the published one and the registry does not list it, so it could not be checked.' +
+      'conductor 1.1.5 (this command, not installed in this project), published 1.0.0: not-published. The installed version is newer than the published one and the registry does not list it, so it could not be checked.' +
         HELD
     );
     expect(between.exitCode).toBe(2);
@@ -517,7 +517,7 @@ describe('an installed version newer than the published one', () => {
     const report = await conductorAt('1.0.0', { '1.0.0': 100, '1.1.0': -3 });
 
     expect(lineOf(report, 'conductor')).toBe(
-      'conductor 1.0.0 (this command, a global install), published 1.0.0: current. Newer: 1.1.0 has no usable publish time, so it is not recommended.'
+      'conductor 1.0.0 (this command, not installed in this project), published 1.0.0: current. Newer: 1.1.0 has no usable publish time, so it is not recommended.'
     );
   });
 
@@ -810,7 +810,7 @@ describe('outside a git repository', () => {
       [
         NO_POLICY,
         HEADER,
-        'conductor 1.0.0 (this command, a global install), published 1.0.0: current.',
+        'conductor 1.0.0 (this command, not installed in this project), published 1.0.0: current.',
         'dep-guard 1.0.0 (PATH), published 1.0.0: current.',
         'vault-guard 1.0.0 (PATH), published 1.0.0: current.',
         'intent-guard 1.0.0 (PATH), published 1.0.0: current.',
@@ -994,7 +994,7 @@ describe('what the lookup sends', () => {
 
 describe('hostile registry content cannot forge a line', () => {
   const ESC = String.fromCharCode(27);
-  const FORGED = 'conductor 9.9.9 (this command, a global install), published 9.9.9: current.';
+  const FORGED = 'conductor 9.9.9 (this command, not installed in this project), published 9.9.9: current.';
 
   function hostileDocument(name: FamilyName): string {
     const versions: Record<string, unknown> = { '1.0.0': { deprecated: false } };

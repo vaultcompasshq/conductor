@@ -1532,7 +1532,7 @@ Inputs, all optional:
 | Input | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `advisory` | boolean | `false` | The Action's `advisory` input. Off by default, as in the Action, so a caller that leaves it out gets a check that can block; advisory is chosen by writing it down. |
-| `pr-comment` | boolean | `true` | The Action's `pr-comment` input. On by default here, unlike the Action: the job already holds `pull-requests: write`, and on an advisory run the comment is the only place a finding shows. |
+| `pr-comment` | boolean | `true` | The Action's `pr-comment` input. On by default here, unlike the Action: the job already holds `pull-requests: write`, and an advisory run stays green, so the comment shows a finding on the pull request itself. The job log lists the blocking ones too, the first ten by name. |
 | `pr-comment-marker` | string | empty | The Action's `pr-comment-marker` input, for a caller that calls the workflow more than once on one pull request. |
 | `stage` | string | `ci` | The Action's `stage` input. |
 | `preview` | boolean | `true` | The Action's `preview` input. |
@@ -1984,7 +1984,7 @@ comment is skipped with a warning and the verdict is unaffected.
 **Running this Action more than once against the same pull request** (for
 example, once per package in a monorepo) needs its own marker per run, or
 those runs fight over one shared comment. Set `pr-comment-marker` to a
-distinct string per invocation and each run stays sticky to its own
+distinct HTML comment per invocation and each run stays sticky to its own
 comment; left unset (the default), every invocation uses the same built-in
 marker, which is the existing, unchanged behaviour for a single invocation
 per pull request.
@@ -1994,12 +1994,12 @@ per pull request.
         uses: vaultcompasshq/conductor@58bbde40d99284cf8dbadef73a69a4cb885d4bd6 # v1.6.0
         with:
           pr-comment: true
-          pr-comment-marker: 'package-a'
+          pr-comment-marker: '<!-- conductor-report: package-a -->'
       - id: conductor-package-b
         uses: vaultcompasshq/conductor@58bbde40d99284cf8dbadef73a69a4cb885d4bd6 # v1.6.0
         with:
           pr-comment: true
-          pr-comment-marker: 'package-b'
+          pr-comment-marker: '<!-- conductor-report: package-b -->'
 ```
 
 **A note for anyone changing this surface, not for a consumer of the

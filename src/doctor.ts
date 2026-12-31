@@ -1212,7 +1212,7 @@ function placeWords(each: DoctorPackage): string {
   if (each.source === 'self') {
     return (
       'this command, ' +
-      (each.install === 'project' ? 'a project install' : each.install === 'global' ? 'a global install' : 'a build directory')
+      (each.install === 'project' ? 'a project install' : each.install === 'global' ? 'not installed in this project' : 'a build directory')
     );
   }
   return each.source === null ? '' : resolutionPlace(each.source);
