@@ -454,16 +454,33 @@ already there:
   naming the package.json entry to add; `--force` does not override this.
 - **husky with no hook yet**: init writes the tracked `.husky/pre-commit`,
   not the dispatcher git runs. On a fresh clone it says husky's install
-  still has to run.
+  still has to run. husky before version 5 never runs that file.
+  Where `core.hooksPath` is not set and package.json declares one, init still
+  writes the file, and says that nothing runs it and what to do; when it
+  cannot tell the version from package.json it says that.
 - **A `core.hooksPath` outside the repository** (a global hooks
   directory): refused as `hooks-path-outside-repository`.
 
-To chain conductor into a hook you keep, add one line to it yourself, where
-a failing command stops the commit:
+To chain conductor into a `sh` hook you keep, leave your own lines as they
+are and put them in parentheses, with the `(` below the `#!` line and below
+any line that sources `husky.sh` or sets `PATH`. Then add conductor as the
+last line, directly below the `)`:
 
 ```sh
-conductor run --staged --stage commit || exit $?
+#!/bin/sh
+(
+npm test   # your own lines, unchanged
+)
+[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?
 ```
+
+Last, so it sees what your lines stage. An early `exit 0` guard between the
+parentheses, such as one that skips the hook in CI, now skips your own lines
+only, and conductor still runs. In a one-line entry
+(simple-git-hooks, yorkie), join `conductor run --staged --stage commit` on
+the end with `&&` instead, unless the entry uses `exec`, `exit` or `set -e`.
+[Commands](commands.md) has an example of each, that one included, under
+"Adding conductor to a hook you already have".
 
 conductor exits 0 when nothing blocked, 1 when an enforced gate blocked,
 and 2 when an enforced gate could not run or conductor itself could not

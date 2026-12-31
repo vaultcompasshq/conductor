@@ -211,6 +211,18 @@ describe('gitleaks findings readability (3.2)', () => {
     );
   });
 
+  // .gitleaksignore matches a full commit id only, and these ids are nowhere
+  // else in the text: seven characters of one left the finding blocking.
+  it('prints every also-in commit id whole', () => {
+    const [first, ...rest] = doubled.findings;
+    const alsoIn = ['b'.repeat(40), 'c'.repeat(40)];
+    const findings = [{ ...first!, details: { ...first!.details, alsoIn } }, ...rest];
+    const report = renderText(
+      result([outcome({ role: 'secrets-history', product: 'gitleaks', exitCode: 3, findings, run: doubled.run })], 1)
+    );
+    expect(report).toContain(`  also in ${alsoIn.join(', ')}\n`);
+  });
+
   it('labels the raw record count and the distinct count apart', () => {
     expect(doubled.run.details).toEqual({ 'entries-raw': 2, 'entries-distinct': 2, suppressions: null });
     const collapsed = normalizeGitleaks(

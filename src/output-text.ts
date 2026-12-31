@@ -308,8 +308,11 @@ function gitleaksLines(finding: Finding, whole: Whole): string[] {
     ...(commit === null ? [] : [`commit ${commit}`]),
     ...(finding.fingerprint === null ? [] : [`fingerprint ${capField(finding.fingerprint.value, whole)}`]),
   ];
+  // Whole, unlike the kept commit, whose full id is in the fingerprint beside
+  // it: these ids are printed nowhere else in the text, and .gitleaksignore
+  // matches a full one only.
   const alsoIn = Array.isArray(finding.details.alsoIn)
-    ? finding.details.alsoIn.map(shortCommit).filter((value): value is string => value !== null)
+    ? finding.details.alsoIn.filter((value): value is string => typeof value === 'string' && value.length > 0)
     : [];
   if (alsoIn.length > 0) {
     parts.push(`also in ${capList(alsoIn, whole).join(', ')}`);

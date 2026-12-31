@@ -234,6 +234,35 @@ describe('husky on a fresh clone (3.4d)', () => {
     );
   });
 
+  it.each(['^1.2.0', '4.3.8', '~0.14.3', '4.x'])(
+    'says nothing runs the file when husky %s, older than 5, is declared',
+    (range) => {
+      const repo = gitRepo({ 'package.json': JSON.stringify({ devDependencies: { husky: range } }) });
+      const text = renderInitHuman(init(repo, { hook: true }));
+      expect(text).toContain(`husky is declared in package.json (devDependencies) as ${range}, and husky before version 5 never runs this file`);
+      expect(text).toContain('So commits are NOT checked by it.');
+      expect(text).toContain('joined with && after anything already there');
+      expect(text).not.toContain('husky will run this tracked file');
+    }
+  );
+
+  it.each(['latest', '>=4', '^4.0.0 || ^9.0.0', 'catalog:', '*'])(
+    'says it could not tell the husky version from %s',
+    (range) => {
+      const repo = gitRepo({ 'package.json': JSON.stringify({ devDependencies: { husky: range } }) });
+      const text = renderInitHuman(init(repo, { hook: true }));
+      expect(text).toContain('init could not tell the husky version from package.json, and a husky before version 5 never runs it');
+      expect(text).not.toContain('husky will run this tracked file');
+    }
+  );
+
+  it.each(['^5.0.0', '9', '~8.0.3'])('promises that husky %s will run the tracked file', (range) => {
+    const repo = gitRepo({ 'package.json': JSON.stringify({ devDependencies: { husky: range } }) });
+    const text = renderInitHuman(init(repo, { hook: true }));
+    expect(text).toContain('husky will run this tracked file; .git/hooks would be bypassed then');
+    expect(text).not.toContain('before version 5');
+  });
+
   it('recognises a prepare script that runs husky, and a tracked .husky/ directory on its own', () => {
     const viaPrepare = gitRepo({ 'package.json': JSON.stringify({ scripts: { prepare: 'husky' } }) });
     expect(init(viaPrepare, { hook: true }).hookManager).toBe('husky');
@@ -273,6 +302,24 @@ describe('husky on a fresh clone (3.4d)', () => {
     expect(result.conflicts[0]?.guidance).toContain(
       'husky is not installed in this clone (core.hooksPath is not set), so that hook does not run at all until'
     );
+  });
+
+  it('does not tell the owner of a foreign .husky/pre-commit that the install runs it when husky is older than 5', () => {
+    const guidanceFor = (range: string): string | undefined => {
+      const repo = gitRepo({
+        '.husky/pre-commit': 'pnpm lint\n',
+        'package.json': JSON.stringify({ devDependencies: { husky: range } }),
+      });
+      return init(repo, { hook: true }).conflicts[0]?.guidance;
+    };
+    const old = guidanceFor('^4.3.8');
+    expect(old).toContain('Note that package.json declares husky ^4.3.8, and husky before version 5 never runs that hook');
+    expect(old).toContain('joined with && after anything already there.');
+    expect(old).not.toContain('until the install');
+    expect(guidanceFor('latest')).toContain(
+      "until the install (husky's prepare script) has run, and then only under husky 5 or later; the husky version could not be told"
+    );
+    expect(guidanceFor('^9.1.7')).toMatch(/until the install \(husky's prepare script\) has run\.$/);
   });
 
   it('leaves a repository with no husky declaration on .git/hooks', () => {

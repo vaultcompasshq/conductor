@@ -250,8 +250,8 @@ export function existingFindingsLines(info: ExistingFindings): string[] {
   );
   if (info.history > 0) {
     lines.push(
-      '         accept a reviewed old history finding in .gitleaksignore, one line per commit the finding lists (its',
-      '         commit and each "also in"), in the form commit:file:rule:line. gitleaks then drops those records and',
+      '         accept a reviewed old history finding in .gitleaksignore: its fingerprint (commit:file:rule:line), and per',
+      '         "also in" commit the same line with that full commit id in front. gitleaks then drops those records and',
       '         this report does not count them. One line silences every secret on that line in that commit that the',
       '         same rule matches, not only the one you reviewed.'
     );
