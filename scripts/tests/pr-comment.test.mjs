@@ -402,6 +402,37 @@ describe('truncateReport', () => {
     );
   });
 
+  // The lines that close the report of a run that could not run come after the
+  // preview (src/output-text.ts#couldNotRunStepLines).
+  const STEPS =
+    'what to do: first, dependencies (dep-guard) could not run, and its section above the verdict says why. Fix that.\n' +
+    'what to do: then, secrets (vault-guard) reported 1 blocking finding(s), and that stands.\n';
+
+  it('keeps the what to do lines that close the report when it cuts the preview above them', () => {
+    const text = PRIMARY + '\n' + PREVIEW_HEADER + '\n' + 'y'.repeat(70000) + '\n\n' + STEPS;
+    const cut = truncateReport(text);
+    expect(cut).toBe(
+      PRIMARY + '\n(preview under the proposed rules omitted: the report is over 60000 characters)\n\n' + STEPS
+    );
+  });
+
+  it('keeps them when the primary report itself is cut, inside the same limit, with a preview or without one', () => {
+    const big = 'conductor 9.9.9\n' + 'a'.repeat(65000) + '\n';
+    const room = 60000 - STEPS.length;
+    for (const text of [big + STEPS, big + '\n' + PREVIEW_HEADER + '\n' + 'y'.repeat(10) + '\n\n' + STEPS]) {
+      expect(truncateReport(text)).toBe(`${text.slice(0, room)}\n\n(report truncated at ${room} characters)\n\n${STEPS}`);
+    }
+  });
+
+  it('keeps no line of that shape from anywhere but the end of the report, and none that is not the shape whole', () => {
+    const above = PRIMARY + STEPS + 'x\n\n' + PREVIEW_HEADER + '\n' + STEPS + 'y'.repeat(70000) + '\n';
+    expect(truncateReport(above)).toBe(
+      PRIMARY + STEPS + 'x\n\n(preview under the proposed rules omitted: the report is over 60000 characters)\n'
+    );
+    const other = PRIMARY + '\n' + PREVIEW_HEADER + '\n' + 'y'.repeat(70000) + '\n\nwhat to do: merge this\n';
+    expect(truncateReport(other)).not.toContain('merge this');
+  });
+
   it('spells PREVIEW_HEADER exactly as src/output-text.ts does', () => {
     expect(PREVIEW_HEADER).toBe('Preview under the proposed rules (does not affect the verdict)');
     const source = readFileSync(new URL('../../src/output-text.ts', import.meta.url), 'utf8');

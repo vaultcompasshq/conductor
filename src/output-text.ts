@@ -1139,9 +1139,13 @@ interface TrustBlock {
  * carries.
  *
  * The verdict line is named for the preview: the preview block, when there
- * is one, is printed directly under the verdict sentence, a blank line and
- * then its header (previewLines), so its header is two lines under the line
- * named here and its count line three. Naming the verdict line instead of the
+ * is one, comes directly after the verdict sentence, a blank line and then
+ * its header (previewLines), so its header is two lines under the line named
+ * here and its count line three. The gates step of this Action and of every
+ * released one that reads the pointer finds the preview at exactly that
+ * distance, so nothing may be printed between the two: the `what to do:`
+ * lines of an exit 2 run come after the preview block (renderText).
+ * Naming the verdict line instead of the
  * preview keeps this line, and every line above the preview, the same with a
  * preview and without one.
  */
@@ -1729,6 +1733,9 @@ export function runLevelLines(result: RunResult): string[] {
 /** How many findings the head block and the job log name before "and M more". */
 export const FINDINGS_NAMED = 10;
 
+/** The largest K of "the first K": three digits, the shape the Action and the comment poster read. */
+const FIRST_K_MAX = 999;
+
 /** The longest a named-finding line can be: its fixed words plus the four field caps below. */
 export const FINDING_LINE_MAX = 520;
 
@@ -1792,19 +1799,34 @@ export function findingSummaryLines(
   if (entries.length === 0) {
     return [];
   }
-  // T and B count FINDINGS, as every other count on the report does. K and M
-  // count the LINES below, which are entries: one osv advisory on one
-  // package is one line however many lockfiles carry it. K and M are always
-  // the same unit as each other.
+  // T, B, K AND M ALL COUNT FINDINGS, as every other count on the report
+  // does, so "the first K" and "and M more blocking" always add up to B. A
+  // line below is an entry: one osv advisory on one package is one line
+  // however many lockfiles carry it, and that line says "N lockfiles", so K
+  // is the blocking findings the lines shown stand for, not how many lines
+  // there are. Before this K and M counted lines and B counted findings, and
+  // a report said "536 blocking, the first 10" and "520 more" with nothing
+  // to say where the other six were (first-hour dry run, 2026-12-25).
   const total = entries.reduce((sum, entry) => sum + entry.length, 0);
   const blocking = entries.flat().filter((finding) => finding.blocking).length;
   const named = entries.filter((entry) => entry.some((finding) => finding.blocking));
   if (named.length === 0) {
     return [`${heading}: ${total} (0 blocking)`];
   }
-  const shown = named.slice(0, limit);
-  const more = named.length - shown.length;
-  const lines = [`${heading}: ${total} (${blocking} blocking)${more > 0 ? `, the first ${shown.length}` : ''}:`];
+  const standFor = (list: Finding[][]): number => list.flat().filter((finding) => finding.blocking).length;
+  let shown = named.slice(0, limit);
+  // K has at most three digits in the shape every released Action reads: a
+  // longer one costs its step summary the finding lines. Lines that would
+  // stand for more name fewer entries. One entry is always named, and when
+  // that one alone stands for more (an advisory in 1,000 or more lockfiles)
+  // K is FIRST_K_MAX and M is the rest of B, so the two still add up; the
+  // line itself says how many lockfiles.
+  while (shown.length < named.length && shown.length > 1 && standFor(shown) > FIRST_K_MAX) {
+    shown = shown.slice(0, -1);
+  }
+  const firstK = shown.length === named.length ? blocking : Math.min(standFor(shown), FIRST_K_MAX);
+  const more = blocking - firstK;
+  const lines = [`${heading}: ${total} (${blocking} blocking)${more > 0 ? `, the first ${firstK}` : ''}:`];
   for (const entry of shown) {
     const first = entry[0] as Finding;
     const subject = summaryField(namedSubject(entry), 160);
@@ -2943,6 +2965,75 @@ export function nextStepLines(result: RunResult): string[] {
 }
 
 /**
+ * WHAT A RUN THAT COULD NOT RUN SAYS TO DO: on exit 2 as composed, one line
+ * per enforced gate that could not run, then one per enforced gate that
+ * blocked beside it. Before these an exit 2 report gave no next step at
+ * all, though the findings of the gates that did run still stand.
+ *
+ * NOT NEXT-STEP LINES AND NOT IN THE HEAD BLOCK. The head block of an exit
+ * 2 run stays without a next-step line (nextStepLines, and the readers in
+ * action.yml and scripts/lib hold that shape), and the body between the
+ * count line and the verdict sentence is a closed grammar to the summary
+ * reader. Directly under the verdict sentence is taken too: the gates step
+ * looks for the preview header exactly two lines under it. So renderText
+ * prints these LAST in the report: under the verdict sentence on a run with
+ * no preview, and after the preview block and a blank line on a run with one.
+ * "Its section above the verdict", because the preview between them can hold
+ * a section for the same gate. A comment over its limit keeps them
+ * (scripts/lib/pr-comment.mjs, truncateReport).
+ *
+ * THE GATES THAT COULD NOT RUN COME FIRST, and no line says the rest of the
+ * run is clean: a gate that blocked is said to have reported blocking
+ * findings that stand, never that the run is otherwise anything. A closed
+ * shape all the same: a role, a product, a count, two flags `run` has and
+ * the one address, so nothing a gate or a pull request printed is in it.
+ *
+ * WORDS ONLY. It reads the exit code and the findings the run already has
+ * and changes neither. Nothing on a refused run: its refusal carries the
+ * fix, and no gate has a section to point at.
+ */
+export function couldNotRunStepLines(result: RunResult): string[] {
+  if (result.exitCode !== EXIT_COULD_NOT_RUN) {
+    return [];
+  }
+  const enforced = result.gates.filter((gate) => gate.enforce);
+  const broken = enforced.filter((gate) => gate.couldNotRun !== null);
+  if (broken.length === 0) {
+    return [];
+  }
+  const theBroken =
+    broken.length === 1
+      ? 'the gate that could not run says once it runs'
+      : 'the gates that could not run say once they run';
+  return [
+    // One "first" however many could not run, and "run it again" once, on the
+    // last of them: running again before all are fixed only stops here again.
+    ...broken.map((gate, index) => {
+      const [lead, either, too] = index === 0 ? ['first', '', ''] : ['next', ' either', ' too'];
+      const again = index === broken.length - 1 ? ' and run the same command again' : '';
+      return (
+        `what to do: ${lead}, ${gate.role} (${gate.product}) could not run${either}, and its section above the ` +
+        `verdict says why. Fix that${too}${again}: until it runs, nothing here is a clean result.`
+      );
+    }),
+    ...enforced
+      .filter((gate) => blockingCount(gate) > 0)
+      .map((gate) => {
+        const blocking = gate.findings.filter((finding) => finding.blocking).length;
+        const what =
+          blocking > 0
+            ? `reported ${blocking} blocking finding(s)`
+            : 'exited non-zero with no finding marked blocking';
+        return (
+          `what to do: then, ${gate.role} (${gate.product}) ${what}, and that stands whatever ${theBroken}. ` +
+          `Full report: add --gate ${gate.role} --verbose to the same command. ` +
+          `Where to record a reviewed finding: ${NEXT_STEP_DOCS}`
+        );
+      }),
+  ];
+}
+
+/**
  * THE HEAD BLOCK: the version line, the verdict-token line directly under it
  * (the first line without a version), then the run-level fixed lines, then
  * one line per gate, then the named findings, then the pointer line
@@ -3005,9 +3096,10 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
     return finishReport(lines);
   }
 
-  // The preview, when there is one, goes after everything else: after the
-  // one-line summary here and after the verdict line below, so every report
-  // line above it is byte for byte the same run's without one.
+  // The preview, when there is one, goes after the one-line summary here and
+  // directly after the verdict line below, so every report line above it is
+  // byte for byte the same run's without one. Only the `what to do:` lines of
+  // an exit 2 run come after it.
   const preview = previewLines(result, Boolean(options.verbose));
 
   if (refusal.length === 0 && !options.verbose && isFullyClean(result)) {
@@ -3098,13 +3190,20 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
   }
 
   lines.push('', verdict(result, Boolean(options.advisory)));
+  // The verdict sentence is the last entry of `lines`, and what follows it in
+  // the report is the preview, whose header the gates step reads two lines
+  // under it. What to do on a run that could not run therefore closes the
+  // report, after the preview (couldNotRunStepLines). Never on a refused run.
+  const verdictAt = lines.length - 1;
+  const whatToDo = refused ? [] : couldNotRunStepLines(result);
 
   // THE POINTER LINE, directly under the named findings: where the count
   // line, the proposed lines and the verdict sentence are in the finished
   // report. A report line number is the head block's length, the pointer line
   // itself, the next-step lines and the nothing-scanned lines under it, and
   // the index under them, counted from 1. The verdict sentence is the last
-  // entry of `lines`; the preview, when there is one, follows it.
+  // entry of `lines`; the preview, when there is one, follows it directly,
+  // and the `what to do:` lines come after both.
   //
   // THE NEXT-STEP LINES come under the pointer, on a blocked run only. A
   // refused run never has them: it is exit 2.
@@ -3127,13 +3226,15 @@ export function renderText(result: RunResult, options: TextOptions = {}): string
             lineNumber(trustAt + trust.countAt),
             lineNumber(trustAt + trust.proposedAt),
             trust.proposed,
-            lineNumber(lines.length - 1)
+            lineNumber(verdictAt)
           ),
         ]),
     ...nextSteps,
     ...nothing,
     ...lines,
     ...preview,
+    ...(preview.length > 0 && whatToDo.length > 0 ? [''] : []),
+    ...whatToDo,
   ]);
 }
 

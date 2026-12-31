@@ -61,25 +61,53 @@ export const PREVIEW_HEADER = 'Preview under the proposed rules (does not affect
  * the preview header is replaced by one line saying it was omitted. Only when
  * that is still over the limit, or there is no preview block, is the report
  * itself cut at the limit, with a note.
+ *
+ * The `what to do:` lines that close the report of a run that could not run
+ * come after the preview, so they are set aside first and put back under
+ * whatever is left, and their length comes out of the limit.
  */
 export function truncateReport(reportText, limit = COMMENT_LIMIT) {
-  const text = String(reportText);
-  if (text.length <= limit) {
-    return text;
+  const whole = String(reportText);
+  if (whole.length <= limit) {
+    return whole;
   }
-  // The LAST one: the preview is the report's last block and its lines are
-  // cleaned to one line each, so a header-shaped line that text from the
-  // scanned repository put higher up cannot cut the primary report short.
+  const closing = closingSteps(whole);
+  // Never most of a small limit: the report's own lines come before them.
+  const kept = closing.length <= limit / 2 ? closing : '';
+  const text = kept === '' ? whole : whole.slice(0, whole.length - kept.length);
+  const room = limit - kept.length;
+  // The LAST one: the preview is the report's last block but for the lines
+  // set aside above, and its lines are cleaned to one line each, so a
+  // header-shaped line that text from the scanned repository put higher up
+  // cannot cut the primary report short.
   const at = text.lastIndexOf(`\n\n${PREVIEW_HEADER}\n`);
   if (at !== -1) {
     const cut =
       text.slice(0, at + 1) +
-      `\n(preview under the proposed rules omitted: the report is over ${limit} characters)\n`;
-    if (cut.length <= limit) {
-      return cut;
+      `\n(preview under the proposed rules omitted: the report is over ${limit} characters)\n` +
+      (kept === '' ? '' : '\n');
+    if (cut.length <= room) {
+      return cut + kept;
     }
   }
-  return `${text.slice(0, limit)}\n\n(report truncated at ${limit} characters)`;
+  const cut = `${text.slice(0, room)}\n\n(report truncated at ${room} characters)`;
+  return kept === '' ? cut : `${cut}\n\n${kept}`;
+}
+
+/**
+ * The `what to do:` lines at the very end of a report
+ * (src/output-text.ts#couldNotRunStepLines), as text, or ''. By position and
+ * shape: only the run of them that ends the report, at most one per role. A
+ * line of that shape anywhere above is report text like any other.
+ */
+function closingSteps(text) {
+  const lines = text.split('\n');
+  const end = lines[lines.length - 1] === '' ? lines.length - 1 : lines.length;
+  let first = end;
+  while (first > 0 && end - first < WHAT_TO_DO_MAX && WHAT_TO_DO_LINE.test(lines[first - 1])) {
+    first -= 1;
+  }
+  return first === end ? '' : lines.slice(first).join('\n');
 }
 
 // THE HEAD BLOCK of a text report, as src/output-text.ts writes it
@@ -144,6 +172,12 @@ const NEXT_STEP_LINE = new RegExp(
     'https://github\\.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook\\.md#record-reviewed-findings$'
 );
 const NEXT_STEP_MAX = 5;
+// The lines that close the report of a run that could not run: one per role
+// at most. Read only by truncateReport, only at the end of the report.
+const WHAT_TO_DO_LINE = new RegExp(
+  `^what to do: (?:first|next|then), ${NEXT_STEP_ROLE} \\((?:dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner)\\) [ -~]{1,500}$`
+);
+const WHAT_TO_DO_MAX = 5;
 // The line conductor prints directly under the head block on every report
 // that has gate lines. The nothing-scanned lines are believed only above it.
 const REPORT_COUNT_LINE = /^conductor run: [0-9]+ gate\(s\), [0-9]+ finding\(s\)$/;
