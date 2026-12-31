@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Changed
+
+- The README recipes, docs/adopter-runbook.md and the reusable workflow `.github/workflows/gates.yml` now name the Action of v1.6.0 by commit id (from v1.5.0).
+
 ## [1.6.0] - 2026-12-30
 
 **A minor release: the Action's `verdict` output says `could-not-run` on
