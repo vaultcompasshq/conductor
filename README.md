@@ -735,6 +735,7 @@ it.
 - From advisory to required, one page to follow in order: see [docs/adopter-runbook.md](docs/adopter-runbook.md).
 - The policy file: see [docs/policy-file.md](docs/policy-file.md).
 - Commands, exit codes and the verdict token: see [docs/commands.md](docs/commands.md).
+- Which versions of conductor and the three family gates are installed here, and whether each is behind what is published: `conductor doctor`, see [docs/commands.md](docs/commands.md#conductor-doctor). It is the only command in which conductor itself makes a network request; the gates a run starts make their own.
 - Every rule id conductor writes, what it means and what to do: see [docs/rule-ids.md](docs/rule-ids.md).
 - The pull-request trust boundary: see [docs/pull-request-trust-boundary.md](docs/pull-request-trust-boundary.md).
 - Intent at a pull request: see [docs/intent-at-a-pull-request.md](docs/intent-at-a-pull-request.md).

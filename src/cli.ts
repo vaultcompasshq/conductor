@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// The umbrella's command-line entry point: two commands, "init" and "run".
+// The umbrella's command-line entry point: "init" and "run", and "doctor",
+// which reports installed and published versions and is the only command in
+// which conductor itself makes a network request (src/doctor.ts, loaded
+// inside its own action). The gates a run starts make their own.
 //
 // Nothing here decides anything. init.ts decides what to write, run.ts
 // decides what to run, exit-codes.ts decides the exit code, and this file
@@ -73,7 +76,7 @@ import {
 } from './policy.js';
 import type { CliOverrides, GateRole, GateStage, Policy } from './policy.js';
 import { refuseAdoptionProposal } from './adoption-proposal.js';
-import { summaryField } from './escape.js';
+import { escapeNonAscii, oneLine, summaryField } from './escape.js';
 import { diffPolicies, previewPolicy, previewRoles } from './policy-diff.js';
 import { asProposal, refusedTrustBase, runAll } from './run.js';
 import type { RunOptions, RunTrustBase } from './run.js';
@@ -345,6 +348,62 @@ const RUN_HELP_EXAMPLES = [
   '  # Report blocking findings without failing the run: exit 1 becomes exit 0.',
   '  # A gate that could not run still exits 2.',
   '  conductor run --advisory',
+].join('\n');
+
+/**
+ * What `conductor doctor --help` says after its options: what is sent, what
+ * "published" means and the exit codes. Help text only; docs/commands.md
+ * says the same under the command.
+ */
+const DOCTOR_HELP_NOTES = [
+  '',
+  'The only command in which conductor itself makes a network request (the',
+  'gates a run starts make their own). It sends one GET request to',
+  'registry.npmjs.org for conductor and one for each gate the policy does not',
+  'disable, by package name, and nothing else: no version, no path, nothing',
+  'from the repository. A registry setting (.npmrc) is not read, so a private',
+  'mirror is not asked.',
+  '',
+  'Published means on npm for at least 7 days. That is a window of its own,',
+  "fixed, and not dep-guard's minAgeDays setting. A newer, younger release is",
+  'named and not recommended.',
+  '',
+  'What it runs: a gate binary found on PATH outside the repository, with',
+  '--version, and nothing else: no git, and nothing from the repository. That',
+  'gate is started from a directory outside the repository, with a PATH that',
+  'has no entry inside it and without OLDPWD, INIT_CWD and NODE_PATH; the rest',
+  'of the environment is passed through. A gate in node_modules/.bin is not',
+  'run: its version is read from its package.json. A program a policy',
+  'command: names is not run unless --run-policy-commands is passed, and then',
+  'only that program, and only when it is named like the gate or is an',
+  'interpreter handed a script: the version of a wrapper such as pnpm exec is',
+  "not the gate's. A gate the policy does not enable is not looked for.",
+  'A copy on PATH that is inside the repository is not run, where the',
+  'repository is every directory above that has a .git entry. With no .git',
+  'entry above, only a copy under the working directory is not run. Each',
+  'program is killed if it has not answered within 10 seconds.',
+  '',
+  'Outside a git repository no policy is read, the gates are looked for on',
+  'PATH only, one that is not installed does not change the exit code, and',
+  'gitleaks and osv-scanner are listed as found or not, asked their version on',
+  'the same terms.',
+  '',
+  'States: current, behind, not-installed, disabled, policy-command-not-run,',
+  'version-unknown, lookup-failed, and for an installed version newer than the',
+  'published one: inside-window (a release younger than 7 days),',
+  'not-comparable (a prerelease), deprecated, not-published.',
+  'Exit codes: 0 nothing to do; 1 one or more is behind, deprecated or not',
+  'installed; 2 a lookup failed, an installed version could not be read or is',
+  'not-published, so nothing here says "current", or .guardrails.yaml is there',
+  'and could not be used. inside-window, not-comparable, disabled and',
+  'policy-command-not-run do not change the exit code.',
+  '',
+  'Examples:',
+  '  # One line per package, and the upgrade command for each one behind.',
+  '  conductor doctor',
+  '',
+  '  # The same as one line of JSON, for a script.',
+  '  conductor doctor --json',
 ].join('\n');
 
 /**
@@ -1327,6 +1386,76 @@ export function buildProgram(): Command {
         if (gitShim !== null) {
           removeGitShim(gitShim);
         }
+      }
+    });
+
+  program
+    .command('doctor')
+    .description(
+      'Report the installed version of conductor and of dep-guard, vault-guard and intent-guard, and whether each is behind what is published. Reads the public npm registry; installs and changes nothing.'
+    )
+    .option('--json', 'print the result as one line of JSON')
+    .option(
+      '--run-policy-commands',
+      'also run, with --version, a program that a gate\'s command: in .guardrails.yaml names. Off by default: that program is chosen by the repository, and without this flag such a gate is reported as policy-command-not-run.'
+    )
+    .option(
+      '--project <dir>',
+      'report on the repository this directory is in, instead of the current one. The root is found by walking up the file system for a .git entry; git is not started. A path that is not in a repository is refused.'
+    )
+    .addHelpText('after', DOCTOR_HELP_NOTES)
+    .exitOverride()
+    .action(async (options: { json?: boolean; project?: string; runPolicyCommands?: boolean }) => {
+      try {
+        // THE ONLY IMPORT OF src/doctor.ts, and through it of the registry
+        // lookup: inside this action, so no other command loads either
+        // (tests/doctor-import-graph.test.ts).
+        const { fetchGet, renderDoctorText, repositoryBoundary, runDoctor } = await import('./doctor.js');
+        // THE ROOT IS FOUND WITH THE FILE SYSTEM ALONE, never with
+        // repoRoot(): that starts git, found on PATH and run in the
+        // checkout, and doctor starts nothing a checkout could have placed.
+        // run and init keep repoRoot(). An explicit --project that is not a
+        // directory under a .git entry is a usage error.
+        // With none, a directory outside any repository is not an error
+        // here: "what is installed on this machine" has an answer without
+        // one, from PATH alone.
+        let start = process.cwd();
+        if (options.project !== undefined) {
+          start = path.resolve(process.cwd(), options.project);
+          let isDirectory = false;
+          try {
+            isDirectory = statSync(start).isDirectory();
+          } catch {
+            // Not there at all: the same refusal.
+          }
+          if (!isDirectory) {
+            throw new Error(`--project ${options.project}: not a directory (resolved to ${start}).`);
+          }
+        }
+        // The root, and every directory with a .git entry above the
+        // directory as written and above the directory it really is: all of
+        // them are what a program must be outside of to be run.
+        const found = repositoryBoundary(start);
+        if (options.project !== undefined && found.boundary.length === 0) {
+          throw new Error(`--project ${options.project}: not inside a git repository (resolved to ${start}).`);
+        }
+        const report = await runDoctor({
+          repoRoot: found.root,
+          boundary: found.boundary,
+          boundaryUnresolved: !found.resolved,
+          cwd: start,
+          pathValue: process.env.PATH ?? '',
+          self: { version: pkg.version, entry: fileURLToPath(import.meta.url) },
+          nowMs: Date.now(),
+          httpGet: fetchGet,
+          runPolicyCommands: options.runPolicyCommands === true,
+        });
+        process.stdout.write(options.json === true ? `${JSON.stringify(report)}\n` : renderDoctorText(report));
+        process.exitCode = report.exitCode;
+      } catch (err) {
+        // One line of printable ASCII: the message can carry the --project
+        // value and the path it resolved to, which are text like any other.
+        process.exitCode = fail(escapeNonAscii(oneLine(`conductor: ${err instanceof Error ? err.message : String(err)}`)));
       }
     });
 
