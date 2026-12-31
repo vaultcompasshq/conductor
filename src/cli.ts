@@ -27,10 +27,13 @@ import { EXIT_BLOCKED, EXIT_COULD_NOT_RUN, EXIT_OK } from './exit-codes.js';
 import {
   absolutePathEntries,
   createGitShim,
+  insideDotGit,
   pinGitOutside,
   pinnedGitInside,
   realPathInside,
   removeGitShim,
+  repositoryInFiles,
+  repositoryInFilesMessage,
   runGit,
   tempInsideTreeMessage,
   workTreeAbove,
@@ -172,6 +175,17 @@ function isGitDirectory(cwd: string): boolean {
 }
 
 function repoRoot(cwd: string): string {
+  // Before any git call here: git would take the configuration, and the
+  // root, from such a directory.
+  const planted = repositoryInFiles(cwd);
+  if (planted !== null) {
+    throw new Error(
+      insideDotGit(planted)
+        ? `${cwd} is a git directory, not a working tree. Point conductor at the repository's ` +
+          'working tree instead of at its .git directory.'
+        : repositoryInFilesMessage(planted)
+    );
+  }
   const result = runGit(cwd, ['rev-parse', '--show-toplevel']);
   if (result.error === undefined && result.status === 0) {
     return result.stdout.trim();

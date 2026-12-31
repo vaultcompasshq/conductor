@@ -1,6 +1,6 @@
 {
   "name": "@vaultcompass/conductor",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "module",
   "description": "Umbrella installer and combined report over the independently installable guardrail gates.",
   "keywords": [
@@ -50,8 +50,8 @@
     "@jest/globals": "^30.4.1",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.19.0",
-    "@vaultcompass/dep-guard": "0.23.1",
-    "@vaultcompass/vault-guard-core": "1.15.5",
+    "@vaultcompass/dep-guard": "0.24.0",
+    "@vaultcompass/vault-guard-core": "1.16.0",
     "jest": "^30.4.2",
     "ts-jest": "^29.4.12",
     "typescript": "^6.0.3"

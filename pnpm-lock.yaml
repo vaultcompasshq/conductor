@@ -33,11 +33,11 @@ importers:
         specifier: ^22.19.0
         version: 22.20.8
       '@vaultcompass/dep-guard':
-        specifier: 0.23.1
-        version: 0.23.1
+        specifier: 0.24.0
+        version: 0.24.0
       '@vaultcompass/vault-guard-core':
-        specifier: 1.15.5
-        version: 1.15.5
+        specifier: 1.16.0
+        version: 1.16.0
       jest:
         specifier: ^30.4.2
         version: 30.5.2(@types/node@22.20.8)
@@ -585,17 +585,17 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@vaultcompass/dep-guard-core@0.23.1':
-    resolution: {integrity: sha512-GYkixThissaUdff4bAy+F9yLR0rHw27mugHSwHZX7NNzY3XUjA1OU+uSIf0m0PKUA/FvCJaHhqbwlA84MNzuFA==}
+  '@vaultcompass/dep-guard-core@0.24.0':
+    resolution: {integrity: sha512-ehuGFGMUAP915K2/EO/PMaJdKG0zCIifY9g8AtFA9mJ0P78Kx2DKU0JeNUiDfm869dze89gxh1VEcwMSysg2xw==}
     engines: {node: '>=22'}
 
-  '@vaultcompass/dep-guard@0.23.1':
-    resolution: {integrity: sha512-edZ8XfmRDhXBR5KThyAW/24K7wwXJrkuPONkhNn8PHrV2aQzQXo4UX3MTtfvEmE0ga9xRTdje3VteKPqVjd50g==}
+  '@vaultcompass/dep-guard@0.24.0':
+    resolution: {integrity: sha512-AhhvgKmbm4QVt3zJdnYTUSz69CDIZzR5i6FxvaHRDLVToDz0LHEcCOHnALic9+FqWjdr18DISyMNbewU7ymwCQ==}
     engines: {node: '>=22'}
     hasBin: true
 
-  '@vaultcompass/vault-guard-core@1.15.5':
-    resolution: {integrity: sha512-eAwLOSCZEW6f7Wr6y6u4qS2ANupeRHvoWX649UqFRToK1K9s6Uzj88H6aizOjZP+rWuvEg4bNuQSvhNQwvHQIw==}
+  '@vaultcompass/vault-guard-core@1.16.0':
+    resolution: {integrity: sha512-GtSxZn5OtnLhMz5jaeqA86pshaCW68+Snu5JVnS+FFF6Ym3nWGjvc1eyKVP9JZX/gkYByTMsixyFy9y4SXDfww==}
     engines: {node: '>=22.0.0', npm: '>=9.0.0', pnpm: '>=9.0.0'}
 
   ajv@8.20.0:
@@ -2058,17 +2058,17 @@ snapshots:
   '@unrs/resolver-binding-win32-x64-msvc@1.12.2':
     optional: true
 
-  '@vaultcompass/dep-guard-core@0.23.1':
+  '@vaultcompass/dep-guard-core@0.24.0':
     dependencies:
       smol-toml: 1.9.1
       yaml: 2.9.1
 
-  '@vaultcompass/dep-guard@0.23.1':
+  '@vaultcompass/dep-guard@0.24.0':
     dependencies:
-      '@vaultcompass/dep-guard-core': 0.23.1
+      '@vaultcompass/dep-guard-core': 0.24.0
       commander: 12.1.0
 
-  '@vaultcompass/vault-guard-core@1.15.5':
+  '@vaultcompass/vault-guard-core@1.16.0':
     dependencies:
       ignore: 7.0.18
 
