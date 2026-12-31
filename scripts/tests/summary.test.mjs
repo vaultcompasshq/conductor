@@ -29,6 +29,7 @@ import {
   buildSummary,
   commitLine,
   composeCommentBody,
+  foldNotes,
   gateRow,
   inert,
   parseFinding,
@@ -795,6 +796,91 @@ describe('the counts, each one checked', () => {
     expect(summary.lines).toContain('The report names the first 4 blocking findings; 1 more is in the full report.');
   });
 
+  // K counts findings, and a named line can stand for more than one (an
+  // osv-scanner advisory in two lockfiles), so K can be above the lines read.
+  it('says the first K with the K of the count line, not the number of lines it read, so K and the rest add up', () => {
+    const findings = ['2 lockfiles', '(a.lock)', '(b.lock)', '(c.lock)'].map(
+      (where, n) => `finding: BLOCKING osv-scanner osv-scanner/GHSA-${n + 1} p${n}@1.0.0 ${where} fix 1.0.1: m`
+    );
+    const text = report({
+      token: 'blocked (7)',
+      head: [VUL('ran, exit 1, 7 blocking'), 'findings: 7 (7 blocking), the first 5:', ...findings, 'and 2 more blocking', nextStep('vulnerabilities', 'osv-scanner')],
+      gates: 1,
+    });
+    const summary = buildSummary(text, CONTEXT);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines).toContain('The report names the first 5 blocking findings; 2 more are in the full report.');
+  });
+
+  // The table cell names three lines, and what is left is the blocking count
+  // less the findings those three stand for, not less the three lines.
+  const osvSummary = (subjects, blocking, countLine, more) => {
+    const findings = subjects.map((subject, n) => `finding: BLOCKING osv-scanner osv-scanner/GHSA-${n + 1} ${subject}: m`);
+    const closing = more === null ? [] : [`and ${more} more blocking`];
+    const text = report({
+      token: `blocked (${blocking})`,
+      head: [VUL(`ran, exit 1, ${blocking} blocking`), countLine, ...findings, ...closing, nextStep('vulnerabilities', 'osv-scanner')],
+      gates: 1,
+    });
+    return buildSummary(text, CONTEXT);
+  };
+  const osvCell = (...given) => {
+    const summary = osvSummary(...given);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    return tableRows(summary.lines)[0].split(' | ')[2].replace(/ \|$/, '');
+  };
+  const two = (n) => `p${n}@1.0.0 2 lockfiles fix 1.0.1`;
+  const one = (n) => `p${n}@1.0.0 (pnpm-lock.yaml) fix 1.0.1`;
+  const named = (subjects) => subjects.map((subject, n) => `\`GHSA-${n + 1}\` in \`${subject}\``).join('; ');
+  const ten = (subject) => Array.from({ length: 10 }, (_, n) => subject(n + 1));
+
+  it.each([
+    ['14 advisories, each in 2 lockfiles', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', 8, 22],
+    ['one lockfile each', ten(one), 14, 'findings: 14 (14 blocking), the first 10:', 4, 11],
+    ['one and two lockfiles mixed', [two(1), one(2), two(3), two(4)], 9, 'findings: 9 (9 blocking), the first 7:', 2, 4],
+    ['an older conductor, whose K and M counted the lines', ten(two), 28, 'findings: 28 (28 blocking), the first 10:', 4, 22],
+    ['an older conductor, more lockfiles only past the lines it named', ten(one), 536, 'findings: 536 (536 blocking), the first 10:', 520, 533],
+    ['no list cut, so no K and no M', [two(1), one(2), two(3), two(4)], 7, 'findings: 7 (7 blocking):', null, 2],
+  ])('the findings named in a cell plus those left are the blocking count: %s', (_name, subjects, blocking, countLine, more, left) => {
+    expect(osvCell(subjects, blocking, countLine, more)).toBe(`${blocking} blocking: ${named(subjects.slice(0, 3))}; and ${left} more`);
+  });
+
+  it('takes the K of 999 a line in more lockfiles than that is given', () => {
+    const wide = 'p1@1.0.0 1200 lockfiles fix 1.0.1';
+    expect(osvCell([wide], 1201, 'findings: 1201 (1201 blocking), the first 999:', 202)).toBe(`1201 blocking: ${named([wide])}; and 1 more`);
+  });
+
+  const UNADDED = 'the named findings do not add up to the count line';
+  it.each([
+    ['K plus M under the blocking count, K not the number of lines', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', 1, UNADDED],
+    ['K plus M over the blocking count', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', 9, UNADDED],
+    ['K plus M is the blocking count, K not what the lines stand for', ten(two), 28, 'findings: 28 (28 blocking), the first 19:', 9, UNADDED],
+    ['K is the number of lines, more lines left than findings for them', ten(two), 28, 'findings: 28 (28 blocking), the first 10:', 9, UNADDED],
+    ['a K and no M', ten(two), 28, 'findings: 28 (28 blocking), the first 20:', null, UNADDED],
+    ['an M and no K', ten(two), 28, 'findings: 28 (28 blocking):', 8, UNADDED],
+    ['no list cut, and the lines stand for fewer', [two(1), one(2)], 4, 'findings: 4 (4 blocking):', null, UNADDED],
+    ['a K of 999 for lines that stand for fewer', ten(two), 1200, 'findings: 1200 (1200 blocking), the first 999:', 201, UNADDED],
+    ['a line in more lockfiles than the gate line has findings', [two(1)], 1, 'findings: 1 (1 blocking):', null, 'more findings named than the gate line counts'],
+  ])('no summary when the named findings do not add up: %s', (_name, subjects, blocking, countLine, more, reason) => {
+    const summary = osvSummary(subjects, blocking, countLine, more);
+    expect([summary.built, summary.reason]).toEqual([false, reason]);
+    expect(summary.lines).toEqual([unbuiltLine(reason)]);
+  });
+
+  // The limit of the check: with one finding a line, a K that counts findings
+  // and one that counts lines are the same number, and an older conductor's M
+  // may be any number that leaves a finding for each line left.
+  it('cannot tell a too small M from an older conductor\'s when every named line is one finding', () => {
+    expect(osvCell(ten(one), 14, 'findings: 14 (14 blocking), the first 10:', 1)).toBe(`14 blocking: ${named(ten(one).slice(0, 3))}; and 11 more`);
+  });
+
+  // A subject cut before its lockfile count does not say how many findings the
+  // line stands for, so the cell gives no number for what is left.
+  it('a named line that does not say how many findings it stands for: no number for what is left', () => {
+    const cut = `${'p'.repeat(150)}@1.0.0...`;
+    expect(osvCell([cut], 5, 'findings: 5 (5 blocking), the first 1:', 4)).toBe(`5 blocking: ${named([cut])}; see the full report`);
+  });
+
   it('a proposal whose gate lines do not reach its count: no summary', () => {
     const text = report({
       token: 'proposal (2)',
@@ -1285,8 +1371,157 @@ describe('notes and lines the summary lifts, each pinned', () => {
   });
 });
 
+/** The lines of the Limits block. */
+const limitsOf = (text, surface) => {
+  const { built, lines, reason } = buildSummary(text, { ...CONTEXT, surface });
+  expect([built, reason]).toEqual([true, undefined]);
+  const at = lines.indexOf('Limits of this run:');
+  return at < 0 ? [] : lines.slice(at + 2, lines.indexOf('', at + 2));
+};
+
+describe('a note id that repeats is one line under Limits', () => {
+  const DEP_HEADER = 'dependencies  dep-guard 0.23.0  exit 0  1ms';
+  const SEC_HEADER = 'secrets  vault-guard 1.15.3  exit 0  1ms';
+  const dep = (notes) => report({ token: 'pass', head: [DEP(CLEAN)], sections: [[DEP_HEADER, ...notes]], gates: 1 });
+
+  it('a singular note is what it always was, byte for byte', () => {
+    expect(limitsOf(dep(['  note lockfile-missing: no lockfile in a']))).toEqual([
+      '- dependencies (dep-guard), note lockfile-missing: `no lockfile in a`',
+    ]);
+  });
+
+  it('two ids interleaved: one line each, in the order each first appears, with its count and its first message', () => {
+    expect(
+      limitsOf(
+        dep([
+          '  note symlink-cycle: s1',
+          '  note lockfile-missing: m1',
+          '  note symlink-cycle: s2',
+          '  note audit-limits: only one',
+          '  note lockfile-missing: m2',
+          '  note symlink-cycle: s3',
+        ])
+      )
+    ).toEqual([
+      '- dependencies (dep-guard), note symlink-cycle, 3 times, the first: `s1`',
+      '- dependencies (dep-guard), note lockfile-missing, 2 times, the first: `m1`',
+      '- dependencies (dep-guard), note audit-limits: `only one`',
+    ]);
+  });
+
+  it('the same id with the same message is counted too, never dropped', () => {
+    expect(limitsOf(dep(['  note lockfile-missing: same', '  note lockfile-missing: same']))).toEqual([
+      '- dependencies (dep-guard), note lockfile-missing, 2 times: `same`',
+    ]);
+  });
+
+  it('two notes about two packages say that the message shown is the first', () => {
+    expect(
+      limitsOf(dep(['  note lockfile-missing: package left has no lockfile', '  note lockfile-missing: package right has no lockfile']))
+    ).toEqual(['- dependencies (dep-guard), note lockfile-missing, 2 times, the first: `package left has no lockfile`']);
+  });
+
+  it('one later message that differs is enough to say the first, wherever it comes', () => {
+    expect(limitsOf(dep(['  note audit-limits: a', '  note audit-limits: b', '  note audit-limits: a']))).toEqual([
+      '- dependencies (dep-guard), note audit-limits, 3 times, the first: `a`',
+    ]);
+  });
+
+  it('messages that differ only past the length bound are still different messages', () => {
+    const long = 'x'.repeat(500);
+    const [line] = limitsOf(dep([`  note audit-limits: ${long}a`, `  note audit-limits: ${long}b`]));
+    expect(line).toContain('note audit-limits, 2 times, the first: ');
+  });
+
+  it('one id under two gates is two lines, each with its own gate, count and first message', () => {
+    const text = report({
+      token: 'pass',
+      head: [DEP(CLEAN), SEC(CLEAN)],
+      sections: [
+        [DEP_HEADER, '  ! conductor/blocking-count-mismatch: from dep', '  ! conductor/blocking-count-mismatch: from dep again'],
+        [
+          SEC_HEADER,
+          '  ! conductor/blocking-count-mismatch: from sec',
+          '  ! conductor/blocking-count-mismatch: from sec',
+          '  ! conductor/blocking-count-mismatch: from sec',
+        ],
+      ],
+      gates: 2,
+    });
+    expect(limitsOf(text)).toEqual([
+      '- dependencies (dep-guard), note conductor/blocking-count-mismatch, 2 times, the first: `from dep`',
+      '- secrets (vault-guard), note conductor/blocking-count-mismatch, 3 times: `from sec`',
+    ]);
+  });
+
+  it('more than ten groups: ten lines, and the last line counts the notes left out, not the groups', () => {
+    const ids = LIFTED_NOTES.filter((entry) => entry.gate === 'dependencies').slice(0, 12).map((entry) => entry.id);
+    // Every id twice, so the two groups left out stand for four notes.
+    const lines = limitsOf(dep([...ids, ...ids].map((id, i) => `  note ${id}: m${i}`)));
+    expect(lines).toHaveLength(LIMITS_MAX + 1);
+    expect(lines.slice(0, LIMITS_MAX)).toEqual(
+      ids.slice(0, LIMITS_MAX).map((id, i) => `- dependencies (dep-guard), note ${id}, 2 times, the first: \`m${i}\``)
+    );
+    expect(lines[LIMITS_MAX]).toBe('- and 4 more in the full report: 4 about dependencies (dep-guard)');
+  });
+
+  it('an id two gates give takes a line under each, and the notes left out are counted under their own gate', () => {
+    const own = LIFTED_NOTES.filter((entry) => entry.gate === 'dependencies').slice(0, LIMITS_MAX).map((entry) => entry.id);
+    const shared = LIFTED_NOTES.filter((entry) => entry.gate === null).map((entry) => entry.id);
+    // dependencies: ten lines of its own. secrets: six lines of two notes each,
+    // under ids dependencies gives once too.
+    const lines = limitsOf(
+      report({
+        token: 'pass',
+        head: [DEP(CLEAN), SEC(CLEAN)],
+        sections: [
+          [DEP_HEADER, ...own.map((id) => `  note ${id}: x`), ...shared.slice(0, 6).map((id) => `  ! ${id}: a`)],
+          [SEC_HEADER, ...shared.slice(0, 6).flatMap((id) => [`  ! ${id}: b`, `  ! ${id}: b`])],
+        ],
+        gates: 2,
+      })
+    );
+    // Five lines of each are kept. Left out: eleven dependencies notes, and
+    // one secrets line that stands for two.
+    expect(lines).toEqual([
+      ...own.slice(0, 5).map((id) => `- dependencies (dep-guard), note ${id}: \`x\``),
+      ...shared.slice(0, 5).map((id) => `- secrets (vault-guard), note ${id}, 2 times: \`b\``),
+      '- and 13 more in the full report: 11 about dependencies (dep-guard), 2 about secrets (vault-guard)',
+    ]);
+  });
+
+  it('a first message over the length bound is cut as a singular one is, and hostile text stays inert', () => {
+    const long = '`@someone` <b>|' + 'x'.repeat(500);
+    const [alone] = limitsOf(dep([`  note audit-limits: ${long}`]));
+    const [folded] = limitsOf(dep([`  note audit-limits: ${long}`, '  note audit-limits: short']));
+    expect(folded).toBe(alone.replace('note audit-limits: ', 'note audit-limits, 2 times, the first: '));
+    expect(folded).toContain(inert(long, 400));
+  });
+
+  it('ids that differ only by case are different ids', () => {
+    const note = (id, message) => ({ group: 'g', text: `- g, note ${id}: ${message}`, note: { id, message, raw: message } });
+    const limits = [note('Same', '`a`'), note('same', '`b`'), note('Same', '`c`')];
+    expect(foldNotes(limits).map((entry) => entry.text)).toEqual(['- g, note Same, 2 times, the first: `a`', '- g, note same: `b`']);
+    // And the closed lists match an id's case too: the other case is unknown.
+    expect(buildSummary(dep(['  note Audit-Limits: x']), CONTEXT).reason).toBe('a note this does not know');
+  });
+
+  it('the comment and the step summary show the same lines, and the comment keeps every note in its full report', () => {
+    const notes = ['  note audit-limits: first', '  note audit-limits: second', '  note lockfile-missing: third'];
+    const text = dep(notes);
+    expect(limitsOf(text, 'comment')).toEqual(limitsOf(text, 'step-summary'));
+    const body = composeCommentBody(text, MARKER, CONTEXT, buildCommentBody);
+    expect(body).toContain('- dependencies (dep-guard), note audit-limits, 2 times, the first: `first`');
+    for (const line of notes) {
+      expect(body).toContain(line);
+    }
+  });
+});
+
 describe('the Limits cap keeps every gate in view', () => {
-  const notes = (n) => Array.from({ length: n }, (_, i) => `  note multiple-lockfiles: p${i}`);
+  // Distinct ids, so none folds: the cap counts lines.
+  const ids = LIFTED_NOTES.filter((entry) => entry.gate === 'dependencies').map((entry) => entry.id);
+  const notes = (n) => ids.slice(0, n).map((id, i) => `  note ${id}: p${i}`);
 
   it('every gate with a lifted note keeps one line before any gate gets a second, and the rest are named by gate', () => {
     const text = report({

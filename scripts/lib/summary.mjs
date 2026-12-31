@@ -41,7 +41,7 @@ export const SUMMARY_UNBUILT =
 /** The longest summary, in characters. Over it, none is shown (fail closed). */
 export const SUMMARY_LIMIT = 12000;
 
-/** How many findings a blocked gate's cell names, and how many limit notes are listed. */
+/** How many findings a blocked gate's cell names, and how many lines of limits are listed (foldNotes). */
 export const FINDINGS_PER_GATE = 3;
 export const LIMITS_MAX = 10;
 const NOTE_MAX = 400;
@@ -396,6 +396,13 @@ export function parseFinding(line) {
   const after = first.endsWith(':') || space === -1 ? '' : rest.slice(space + 1);
   const rule = ruleToken.startsWith(product + '/') ? ruleToken.slice(product.length + 1) : ruleToken;
   const entry = { product, rule, file: null, line: null, subject: null };
+  // How many findings an osv-scanner line stands for: its lockfile count, or
+  // one for a line that names its single lockfile; null when the line shows
+  // neither (a subject cut short). Every other gate's line is one finding.
+  if (product === 'osv-scanner') {
+    const many = OSV_NAMED_MANY.exec(after);
+    entry.weight = many !== null ? Number(many[1]) : OSV_ONE.test(after) ? 1 : null;
+  }
   if (after === '') {
     return entry;
   }
@@ -439,7 +446,10 @@ const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const SECTION_HEADER = new RegExp('^(' + ROLES.join('|') + ')  (dep-guard|vault-guard|intent-guard|gitleaks|osv-scanner) [^ ].*$');
 const VERDICT_SENTENCE = /^verdict: exit ([0-2]), /;
 const PREVIEW_HEADER = 'Preview under the proposed rules (does not affect the verdict)';
-const FINDINGS_COUNT = /^(?:findings|would block once the policy is on the base): ([0-9]+) \(([0-9]+) blocking\)/;
+// The third group is K of ", the first K": how many blocking findings the
+// named lines stand for. A conductor before K counted findings printed the
+// number of lines there, which is what this reader counted itself.
+const FINDINGS_COUNT = /^(?:findings|would block once the policy is on the base): ([0-9]+) \(([0-9]+) blocking\)(?:, the first ([0-9]{1,3}):$)?/;
 const MORE = /^and ([0-9]+) more blocking$/;
 const TRUST_BASE_REFUSED = /^trust-base: (?:refused|not given on a pull-request job), no rules were read and no gate ran$/;
 const POINTER_PROPOSED = /; (?:0 proposed|([1-9][0-9]{0,6}) proposed, at report lines [0-9]+ to [0-9]+); verdict at report line [0-9]+$/;
@@ -571,6 +581,8 @@ const LOCATION = /^([^:]+):([0-9]{1,9}):[0-9]{1,9}$/;
 /** An osv-scanner subject: one lockfile, or a count of them (the line stands for that many findings). */
 const OSV_ONE = /^[^ ]+@[^ ]* \(/;
 const OSV_MANY = /^[^ ]+@[^ ]* ([0-9]{1,6}) lockfiles  /;
+/** The same count on a named-finding line of the head block, where runs of spaces are one. */
+const OSV_NAMED_MANY = /^[^ ]+@[^ ]* ([0-9]{1,6}) lockfiles (?:fix |no fix listed)/;
 /** dep-guard's own default threshold (failOn); another one is shown in its row. */
 const DEPENDENCIES_DEFAULT_THRESHOLD = 'medium';
 const THRESHOLD_LINE = /^  (threshold [^ ]+|threshold not reported)   suppressed ([0-9]+)   (?:ignored ([0-9]+)|ignored not reported)$/;
@@ -752,6 +764,8 @@ const FACT_VALUES = {
   'entries-raw': INTEGER,
   'entries-distinct': INTEGER,
   lockfiles: LISTED,
+  // Only on a run where two findings are one advisory under two ids (src/normalize.ts).
+  'findings-alias-merged': INTEGER,
   'sources-with-findings': INTEGER,
   // A plain check, not a pattern built from the words.
   [OSV_TOML_FACT]: {
@@ -765,7 +779,7 @@ export const FACT_ORDER = {
   'vault-guard': ['filesScanned', 'patternsActive', 'placeholderSkips'],
   'intent-guard': ['contractFound', 'contractFrozen', 'driftOverall', 'driftAction', 'budgetAction'],
   gitleaks: ['entries-raw', 'entries-distinct'],
-  'osv-scanner': ['lockfiles', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
+  'osv-scanner': ['lockfiles', 'findings-alias-merged', 'sources-with-findings', OSV_TOML_FACT, 'packages-read', 'not-scanned'],
 };
 
 /** A facts line's `[part, key, value]` parts for this gate, or null for a line of another shape. */
@@ -874,7 +888,8 @@ function readSection(block, row, limits) {
       case 'note': {
         const note = NOTE_LINE.exec(line);
         if (noteKind(note[1], row.role) === 'lifted') {
-          limits.push({ group: label, text: '- ' + label + ', note ' + note[1] + ': ' + inert(note[2], NOTE_MAX) });
+          const message = inert(note[2], NOTE_MAX);
+          limits.push({ group: label, text: noteLine(label, note[1], 1, false, message), note: { id: note[1], message, raw: note[2] } });
         }
         break;
       }
@@ -1362,10 +1377,13 @@ function foundCell(row, entries) {
       parts.push(row.reported + ' reported, not blocking' + named);
     }
   } else {
-    const shown = entries.slice(0, FINDINGS_PER_GATE).map(entryWords);
-    // Counted from the gate line, so N blocking, K named and M more add up.
-    const more = row.blocking - shown.length;
-    const named = shown.length === 0 ? '' : shown.join('; ') + (more > 0 ? '; and ' + more + ' more' : '');
+    const shown = entries.slice(0, FINDINGS_PER_GATE);
+    // Counted in findings from the gate line, so N blocking, those the named
+    // lines stand for and M more add up. A line that does not say how many it
+    // stands for is at least one, and then no M is given.
+    const more = row.blocking - shown.reduce((sum, entry) => sum + (entry.weight ?? 1), 0);
+    const rest = shown.some((entry) => entry.weight === null) ? '; see the full report' : '; and ' + more + ' more';
+    const named = shown.length === 0 ? '' : shown.map(entryWords).join('; ') + (more > 0 ? rest : '');
     const lead = row.blocking + ' blocking' + (row.enforced ? '' : ', not enforced');
     if (row.reported > 0) {
       parts.push(lead + ', ' + row.reported + ' more reported' + (named === '' ? '' : '; blocking: ' + named));
@@ -1377,9 +1395,56 @@ function foundCell(row, entries) {
 }
 
 /**
+ * A lifted note's line. `times` is how many notes it stands for, `message` the
+ * first one's message, already inert, and `differs` says that not all of them
+ * have that message.
+ */
+function noteLine(gate, id, times, differs, message) {
+  const count = times === 1 ? '' : ', ' + times + ' times' + (differs ? ', the first' : '');
+  return '- ' + gate + ', note ' + id + count + ': ' + message;
+}
+
+/**
+ * THE SAME NOTE ID MORE THAN ONCE FROM ONE GATE IS ONE LINE, where the first
+ * one was: the gate, the id, how many notes, and the first one's message.
+ * Never across gates, so no gate is given another's message. The id is
+ * compared as it is, case included. Messages are compared whole, before they
+ * are escaped and cut, and when any differs from the first the line says the
+ * one shown is the first. The other messages are in the full report, which
+ * this never changes. A limit that is not a note is passed through, and so is
+ * a note that came once, byte for byte. `times` is what the line that counts
+ * what LIMITS_MAX left out adds up.
+ */
+export function foldNotes(limits) {
+  const byKey = new Map();
+  const folded = [];
+  for (const entry of limits) {
+    const key = entry.note === undefined ? undefined : JSON.stringify([entry.group, entry.note.id]);
+    const first = byKey.get(key);
+    if (first !== undefined) {
+      first.times += 1;
+      first.differs ||= entry.note.raw !== first.note.raw;
+      continue;
+    }
+    const kept = { ...entry, times: 1, differs: false };
+    folded.push(kept);
+    if (key !== undefined) {
+      byKey.set(key, kept);
+    }
+  }
+  return folded.map((entry) =>
+    entry.times === 1
+      ? entry
+      : { ...entry, text: noteLine(entry.group, entry.note.id, entry.times, entry.differs, entry.note.message) }
+  );
+}
+
+/**
  * Limits past LIMITS_MAX: every source (the run as a whole, then each gate
  * in the order the report gives them) keeps one line before any keeps a
- * second, and the line about the rest names whose they are.
+ * second, and the line about the rest names whose they are. The rest is
+ * counted in notes, not lines (a folded line stands for `times` of them),
+ * since the full report has each note on its own.
  */
 function capLimits(limits) {
   if (limits.length <= LIMITS_MAX) {
@@ -1400,13 +1465,14 @@ function capLimits(limits) {
     }
   }
   const hidden = limits.filter((entry) => !keep.has(entry));
+  const notesIn = (entries) => entries.reduce((n, entry) => n + (entry.times ?? 1), 0);
   const whose = groups
-    .map((group) => [group, hidden.filter((entry) => entry.group === group).length])
+    .map((group) => [group, notesIn(hidden.filter((entry) => entry.group === group))])
     .filter(([, n]) => n > 0)
     .map(([group, n]) => n + ' about ' + (group === null ? 'the run as a whole' : group));
   return {
     shown: limits.filter((entry) => keep.has(entry)),
-    rest: '- and ' + hidden.length + ' more in the full report: ' + whose.join(', '),
+    rest: '- and ' + notesIn(hidden) + ' more in the full report: ' + whose.join(', '),
   };
 }
 
@@ -1460,6 +1526,7 @@ export const UNBUILT_REASONS = [
       'a named finding for a gate with nothing blocking',
       'the findings count does not match the gate lines',
       'more findings named than the gate line counts',
+      'the named findings do not add up to the count line',
       'the reported findings do not add up to the count line',
       'the next-step lines do not match the gates that blocked',
       'the verdict sentence and the token disagree on the exit',
@@ -1615,6 +1682,45 @@ function compactRefusal(lines, head, context) {
   ];
 }
 
+/** How many findings these named lines stand for: a line that does not say is at least one. */
+const standFor = (entries) => entries.reduce((sum, entry) => sum + (entry.weight ?? 1), 0);
+
+/** The largest K the renderer prints (src/output-text.ts, FIRST_K_MAX). */
+const FIRST_K_MAX = 999;
+
+/**
+ * Whether K of ", the first K", M of "and M more blocking" and the lines
+ * between them account for the B blocking findings of the count line, in one
+ * of the two ways a conductor has written them:
+ *
+ * - K and M count findings: K is what the lines stand for (or FIRST_K_MAX,
+ *   when one line stands for more) and K + M is B.
+ * - A conductor through 1.5.0: K and M count lines. K is the lines there are,
+ *   and each of the M left stands for one finding or more, so what the lines
+ *   stand for plus M is B at most.
+ *
+ * With no K the list was not cut, in either: no M, and the lines stand for
+ * all of B. "At least" replaces "is" when a line does not say how many
+ * findings it stands for. What this cannot tell: a report of the first kind
+ * whose lines stand for one finding each and whose M is too small reads as
+ * one of the second. The second kind passes with any M from 1 up to what B
+ * leaves after the lines, since a correct report of that kind can have a
+ * small M.
+ */
+function namedAddUp(countLine, entries, omitted, more) {
+  const blocking = Number(countLine[2]);
+  const least = standFor(entries) + omitted;
+  const exact = omitted === 0 && entries.every((entry) => entry.weight !== null);
+  if (countLine[3] === undefined) {
+    return more === 0 && (exact ? least === blocking : least <= blocking);
+  }
+  const first = Number(countLine[3]);
+  const floor = Math.min(least, FIRST_K_MAX);
+  const countsFindings = first + more === blocking && (exact ? first === floor : first >= floor);
+  const countsLines = first === entries.length + omitted && least + more <= blocking;
+  return more > 0 && (countsFindings || countsLines);
+}
+
 function summaryLines(reportText, context) {
   const lines = reportText.split('\n');
   const { head, pointerAt, nextSteps, countAt } = readHead(reportText);
@@ -1639,7 +1745,6 @@ function summaryLines(reportText, context) {
   const entries = new Map(rows.map((row) => [row.role, []]));
   let omitted = 0;
   let more = 0;
-  let named = 0;
   let countLine = null;
   for (const line of head.findings) {
     if (countLine === null) {
@@ -1661,7 +1766,6 @@ function summaryLines(reportText, context) {
     const row = rows.find((candidate) => candidate.product === entry.product);
     need(row !== undefined && row.ran && row.blocking > 0, 'a named finding for a gate with nothing blocking');
     entries.get(row.role).push(entry);
-    named += 1;
   }
   const allBlocking = rows.filter((row) => row.ran).reduce((sum, row) => sum + row.blocking, 0);
   need(
@@ -1669,10 +1773,16 @@ function summaryLines(reportText, context) {
     'the findings count does not match the gate lines'
   );
   for (const row of rows) {
-    // One named entry per finding, except osv-scanner's, which is one per
-    // advisory however many lockfiles carry it: never more entries than that.
-    need(entries.get(row.role).length <= row.blocking, 'more findings named than the gate line counts');
+    // In findings: a named line stands for one, except osv-scanner's, which
+    // stands for one per lockfile it says (at least one when it says none).
+    // Never more than the gate line counts, so the cell's "and M more" is
+    // never below nothing (foundCell).
+    need(standFor(entries.get(row.role)) <= row.blocking, 'more findings named than the gate line counts');
   }
+  need(
+    countLine === null || namedAddUp(countLine, [...entries.values()].flat(), omitted, more),
+    'the named findings do not add up to the count line'
+  );
 
   // What to do: the report's own next-step lines, exactly one per gate that blocked.
   need(nextSteps.length === 0 || countAt >= 0, 'next-step lines with no count line under them');
@@ -1737,7 +1847,7 @@ function summaryLines(reportText, context) {
   const partial = rows.filter((row) =>
     [RESULTS.missing, RESULTS.couldNotRun, RESULTS.checkedNothing, RESULTS.unenforced, RESULTS.unenforcedBlocks].includes(row.result)
   ).length;
-  const limits = [
+  const limits = foldNotes([
     ...(partial === 0
       ? []
       : [
@@ -1750,7 +1860,7 @@ function summaryLines(reportText, context) {
         ]),
     ...head.notCovered.map((line) => ({ group: null, text: '- ' + inert(line, NOTE_MAX) })),
     ...body.limits,
-  ].filter((entry, index, all) => all.findIndex((each) => each.text === entry.text) === index);
+  ]).filter((entry, index, all) => all.findIndex((each) => each.text === entry.text) === index);
   facts.limits = limits.length > 0;
   facts.above = other.length > 0 || facts.rules.length > 0;
   const order = [...rows].sort((a, b) => a.result.group - b.result.group);
@@ -1779,7 +1889,9 @@ function summaryLines(reportText, context) {
     ''
   );
   if (more > 0) {
-    out.push('The report names the first ' + (named + omitted) + ' blocking findings; ' + more + ' more ' + (more === 1 ? 'is' : 'are') + ' in the full report.', '');
+    // The report's own K: namedAddUp takes no "and M more" without one.
+    const first = Number(countLine[3]);
+    out.push('The report names the first ' + first + ' blocking findings; ' + more + ' more ' + (more === 1 ? 'is' : 'are') + ' in the full report.', '');
   }
   if (omitted > 0) {
     out.push(

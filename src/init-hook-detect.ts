@@ -388,7 +388,7 @@ export function managedHooksGuidance(
         "umbrella's exit codes reach git unchanged: 1 means a gate blocked, 2 means a gate " +
         'could not run.'
       : `${manager}'s generated hook turns every non-zero exit into 1, so the umbrella's 2 ` +
-        '(a gate could not run, and nothing was checked) reaches git as 1 (a gate blocked). ' +
+        '(a gate could not run, so the commit was not verified) reaches git as 1 (a gate blocked). ' +
         'Both still stop the commit.';
   const lead =
     detectedIn.kind === 'hook'
