@@ -518,8 +518,8 @@ unless all of the following hold. Each refusal says which one failed.
   has no policy" is the answer the exit code rests on.
 
 On every run, with or without the flag, each git command conductor runs
-itself is given `core.useReplaceRefs=false` and `core.commitGraph=false` on
-its command line, so no configuration file, no `GIT_CONFIG_COUNT` entry and
+itself is given `core.useReplaceRefs=false`, `core.commitGraph=false` and
+`safe.bareRepository=explicit` on its command line, so no configuration file, no `GIT_CONFIG_COUNT` entry and
 no `GIT_CONFIG_PARAMETERS` value can make it read a replace ref or a
 commit-graph file in place of a commit's own tree and parents. The command
 line is read after both environment channels. `GIT_NO_REPLACE_OBJECTS`
@@ -527,7 +527,7 @@ alone does not do that: git lets configuration turn replacement back on
 over it. A gate conductor starts cannot be given that command line.
 src/git.ts#gateChildEnv appends `core.useReplaceRefs=false` as one more
 numbered entry after the caller's own, which outranks configuration files,
-and appends `core.useReplaceRefs=false` and `core.commitGraph=false` to
+and appends all three to
 `GIT_CONFIG_PARAMETERS`, which git reads after the numbered entries. A `-c`
 on a gate's own git command line still outranks both.
 `GIT_TEST_COMMIT_GRAPH` is removed from the environment of conductor's own
@@ -535,6 +535,13 @@ git calls, from the fetch step, and from the environment of a gate
 conductor starts, because that variable turns the commit-graph file on over
 `core.commitGraph=false`. A gate started without conductor does not get
 these pins.
+
+The repository is the one a `.git` entry names. git can also read a directory
+of ordinary files as a repository when it holds `HEAD` with `objects` and
+`refs`, or with a `commondir` file. `conductor run` and `conductor init` stop
+with exit 2 when the working directory or `--project`, or a directory between it
+and the nearest `.git`, holds `HEAD` with `refs` or `commondir`, and name it. Run
+conductor from the root of the checkout, or remove those files.
 
 Not covered: a base branch force-pushed back to a commit older than its
 first policy, and a policy that only ever existed on a side branch (added

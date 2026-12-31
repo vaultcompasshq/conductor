@@ -89,6 +89,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { breakHashMarker, escapeNonAscii, oneLine } from './escape.js';
+import { insideDotGit, repositoryInFiles, repositoryInFilesMessage } from './git.js';
 import type { Product } from './policy.js';
 
 import {
@@ -232,7 +233,7 @@ conductor_private_gid=${shellWord(runtime?.privateGid ?? '')}
 conductor_no_git=0
 conductor_root=""
 if command -v git >/dev/null 2>&1; then
-  conductor_root=$(git rev-parse --show-toplevel 2>/dev/null) || conductor_root=""
+  conductor_root=$(git -c safe.bareRepository=explicit rev-parse --show-toplevel 2>/dev/null) || conductor_root=""
 else
   # Without git the root cannot be found, so node_modules/.bin cannot be
   # looked in, so a conductor installed only there is invisible. That is a
@@ -1065,9 +1066,12 @@ export interface InitOptions {
   force?: boolean;
 }
 
+/** The third pin of src/git.ts#PINNED_GIT_CONFIG, for the git calls init makes itself. */
+const NO_REPOSITORY_IN_FILES: readonly string[] = ['-c', 'safe.bareRepository=explicit'];
+
 function gitRaw(cwd: string, args: string[], env: NodeJS.ProcessEnv): string | null {
   try {
-    return execFileSync('git', args, {
+    return execFileSync('git', [...NO_REPOSITORY_IN_FILES, ...args], {
       cwd,
       encoding: 'utf8',
       env,
@@ -1098,6 +1102,10 @@ function gitPath(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.e
  * file rather than a directory.
  */
 function repoRootOf(cwd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const planted = repositoryInFiles(cwd, env);
+  if (planted !== null && !insideDotGit(planted)) {
+    throw new Error(repositoryInFilesMessage(planted));
+  }
   return gitPath(cwd, ['rev-parse', '--show-toplevel'], env);
 }
 
@@ -1984,7 +1992,7 @@ function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'LANGUAGE']) {
     delete env[name];
   }
-  const probe = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
+  const probe = spawnSync('git', [...NO_REPOSITORY_IN_FILES, '-C', dir, 'rev-parse', '--is-inside-work-tree'], {
     encoding: 'utf8',
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -2773,7 +2781,7 @@ type GitignorePlan = { kind: 'append'; path: string } | { kind: 'print'; why: st
  * never removes or rewrites .gitignore.
  */
 function planGitignore(root: string): GitignorePlan | null {
-  const probe = spawnSync('git', ['check-ignore', '-q', '--no-index', MANIFEST_RELATIVE_PATH], {
+  const probe = spawnSync('git', [...NO_REPOSITORY_IN_FILES, 'check-ignore', '-q', '--no-index', MANIFEST_RELATIVE_PATH], {
     cwd: root,
     stdio: 'ignore',
   });
@@ -3125,7 +3133,7 @@ function revertGitEnv(): NodeJS.ProcessEnv {
  * printed. Set, or any other answer, is false.
  */
 function gitConfigUnset(cwd: string, key: string, env: NodeJS.ProcessEnv): boolean {
-  const probe = spawnSync('git', ['config', '--get-all', key], {
+  const probe = spawnSync('git', [...NO_REPOSITORY_IN_FILES, 'config', '--get-all', key], {
     cwd,
     encoding: 'utf8',
     env,

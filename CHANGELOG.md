@@ -14,6 +14,118 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Fixed
+
+- The pre-commit hook's last line on exit 2 no longer says nothing was checked when another gate ran. It read "a gate could not run, so NOTHING was checked and this commit was not verified by any gate", also directly under another gate's `ok, exit 0` line. It now reads: "a gate could not run, so this commit was NOT verified: what any other gate reported above stands, but is not a clean result. If there is a report above, it says why. Fix that before committing." The commit is still blocked and the exit status is still passed through. The line for a conductor that could not start (exit 126 or 127) is unchanged. The hook text changed, so `conductor init --hook` updates an installed hook from 1.2.3 through 1.4.0 in place, with or without its manifest, as it does for earlier releases; a hook somebody edited is still refused, and `conductor init --revert` removes an old or a new hook as before. An installed hook keeps printing the old line until init is run again.
+- A run that exits 2 because a gate could not run now says what to do. Such a run printed no next step, even when other gates had blocking findings. The text report now ends with one line per enforced gate that could not run (`what to do: first, <role> (<product>) could not run, and its section above the verdict says why. ...`, then `next, ...` for each further one), then one per enforced gate that blocked beside it, with the same two flags and the same address a blocked run's next-step line gives. The lines come after the closing verdict sentence, and after the preview under the proposed rules when there is one: the preview stays where this Action and older ones look for it, two lines under the verdict sentence. No line says the rest of the run is clean. The head block is unchanged: it still has no `next-step:` line on exit 2, which is what the Action reads. The lines are part of the text report, so they show wherever that report goes: a terminal or hook, a file written with `--output` or `--text-report`, and, with `pr-comment: true`, the folded full report in the pull request comment. The Action's step summary and job log do not show them, and neither does the SARIF log. A comment too long to post whole keeps them when it cuts the rest; an Action of 1.4.0 or earlier that installs this conductor cuts them together with the preview, or with the end of a report that is too long. Not changed: the "existing findings" section is still printed on exit 1 only.
+- "the first K" and "and N more blocking" now add up to the blocking count. The named findings in the head block count findings on the count line and counted lines after it, and one osv-scanner advisory in several lockfiles is one line, so a report read `findings: 548 (536 blocking), the first 10:` and `and 520 more blocking`. K is now the number of blocking findings the lines shown stand for (ten lines, one of them `2 lockfiles`, is `the first 11`) and N is the rest. Both lines keep their shapes: K is never over 999, so lines that stand for more name fewer of them, and when one advisory alone is in 1,000 or more lockfiles K is 999 and N is the rest of the blocking count. The summary now checks that the named lines, K and N account for the blocking count, in this form or in the one older conductors print, and is not shown when they do not. The summary above the comment and in the step summary says "the first K" with the report's K. The "and N more" in its table cell counts findings the same way, so 14 advisories in 2 lockfiles each, three of them named, is `and 22 more` and no longer `and 25 more`; a named line that does not show how many findings it stands for gets `see the full report` in place of a number.
+- The vulnerabilities gate says how many findings it has once ids that are aliases of each other are counted as one. osv-scanner lists one advisory under each database's id (a GHSA id and a GO or RUSTSEC id that name each other as aliases), and each id is a finding: 52 findings came to 40 on one Go project. When that happens the gate's facts line now carries `findings-alias-merged N`, counted per package, version and lockfile, and the SARIF run's details carry it too. It is not the number of distinct advisories: one advisory at two versions of a package, or in two lockfiles, counts two. The findings are not folded into one: the rule id and the fingerprint are per id, and code scanning alerts and the comparison with the base match on them. No finding, severity, exit code or other count changes. An Action older than this release that is told, through its `conductor-version` input, to install this conductor does not know the fact: on a run that carries it, that Action shows the full report without the summary table. Where such an Action does build its summary, it prints its own counts, by lines, so for 14 advisories in 2 lockfiles each it says "the first 10" and "8 more" beside 28 blocking.
+
+## [1.5.0] - 2026-12-30
+
+**A minor release: the Action's three gate defaults move, each of the four
+version inputs gets a version floor that holds on every event, and `conductor run`,
+`conductor init` and the Action's fetch step use only the repository a
+`.git` entry names.** Several of these can turn a run that passed into a
+failed one, so read the list below before moving the action ref. The
+Action's defaults are now dep-guard 0.24.0 (from 0.23.1), vault-guard 1.16.0
+(from 1.15.4 in v1.4.0; `main` carried 1.15.5 in between, see Changed) and
+intent-guard 1.14.0 (from 1.13.1). The `conductor-version` default moves to
+1.5.0, and the four tag constants of the backward-pin rule move with the
+defaults. It is a minor, not a patch, because version inputs, checkouts and
+directories that were accepted are now refused.
+
+Behaviour changes, stated plainly:
+
+- **A version input below the new default is refused on every event.**
+  A `conductor-version` below 1.5.0, a `dep-guard-version` below 0.24.0,
+  a `vault-guard-version` below 1.16.0 or an `intent-guard-version` below
+  1.14.0 stops the Action's validate step with exit 1 before anything is
+  installed, on push, schedule and merge-queue runs as well as on pull
+  requests. Until now an older version was refused on a pull request only.
+  Each of the three gate releases is the first of its gate with the checks
+  this tag relies on, and an older gate chosen through an input would run
+  without them. `conductor-version` has a floor of 1.5.0 for the same
+  reason: an older umbrella chosen through the input would run without the
+  checks this tag relies on. Remove the input, since the default is the
+  version this tag ships, or raise it to that version or later. On a pull
+  request the backward-pin rule answers first, with its own message and
+  the same two remedies. A workflow that stays on an older action tag is
+  not affected. The floor is in the Action only: a plain `conductor run`
+  is not affected, and runs whatever gate it finds, as before.
+- **dep-guard 0.24.0.** `--base` and `--trust-base` accept a closed list of
+  names (a full ref name, a full commit id, a short name that is one branch
+  and that no tag has, and `HEAD`); a bare tag name, a shortened commit id
+  and `FETCH_HEAD` are now exit 2. A git or url source written in a
+  manifest is reported under a new rule id, `non-registry-source`, instead
+  of `lockfile-tamper`, so the dependencies gate's findings can carry a
+  new rule id and fingerprint; entries a baseline already accepted carry
+  over. See dep-guard's CHANGELOG, section 0.24.0, for the full list.
+- **vault-guard 1.16.0**, a security release. `--trust-base` accepts the
+  same kind of closed list of names. A baseline entry applies only while
+  the whole source line of its finding is unchanged, so after the upgrade
+  the secrets gate can report again a finding a baseline accepted, until
+  the baseline is rewritten with `vault-guard baseline --write` and, for
+  pull-request runs, merged to the base branch. See vault-guard's
+  CHANGELOG, section 1.16.0, for the full list.
+- **intent-guard 1.14.0.** `--trust-base` and `--base` accept the same kind
+  of closed list of names, and a project that is a submodule can no longer
+  be judged from the outer repository's pull requests. The contract schema
+  does not change and every contract that was valid stays valid. See
+  intent-guard's CHANGELOG, section 1.14.0, for the full list.
+- **What the narrower base names mean under conductor.** On a pull request
+  the Action hands `conductor run` a full commit id as the trust base, and
+  conductor passes the same ref down to each gate, so a workflow that sets
+  no `trust-base` input needs no change. A `trust-base` input on a push
+  run, or a `--trust-base` given to `conductor run` by hand, that is a
+  bare tag name, a shortened commit id or `FETCH_HEAD` now reaches gates
+  that refuse it, and each is reported as could-not-run (exit 2). Pass a
+  full ref name such as `refs/remotes/origin/main`, or a full commit id.
+- **`conductor run`, `conductor init` and the Action's fetch step use only
+  the repository a `.git` entry names.** A directory of ordinary files that
+  git could read as a repository (`HEAD` with `refs` or `commondir`), at
+  or above the working directory, `--project` or `working-directory` and
+  below the nearest `.git`, is now exit 2 with its path, and a failed step
+  in the Action. A run from the root of a checkout is not affected.
+- **The Action's fetch step fails when the checkout does not contain the
+  pull request**, as with the default checkout on `pull_request_target` or
+  with `ref: main`. Check out the pull request's merge or head commit. The
+  default checkout on `pull_request` is not affected.
+- The rest of this section is what `main` gathered since 1.4.0: the
+  inactive-hook line, the SARIF suppression counts, partial results from a
+  dependencies gate that exits 2 with a report, the cap on an overlong
+  field in a gate section, and the fixes under Fixed.
+
+On upgrade: an Action at v1.5.0 with all four version inputs left unset
+needs no workflow change, unless it runs on `pull_request_target` or checks
+out something other than the pull request (see above). A workflow that sets
+any of the four version inputs below the new default, `conductor-version`
+below 1.5.0 included, must remove it or raise it, on every event. The pre-commit hook `conductor init --hook` writes changed in
+one place (its git call that finds the repository root now carries
+`-c safe.bareRepository=explicit`); re-run `conductor init --hook` from the
+main checkout of each repository that has one to get it. See
+[Upgrading to v1.5.0](docs/upgrading.md#upgrading-to-v150).
+
+Known limits:
+
+- This repository's own tests run against the gate versions on npm when
+  the entry was written: dep-guard 0.23.1 and vault-guard 1.15.5 as
+  devDependencies. The summary's closed lists of gate note codes hold the
+  one note code each newer gate adds, read from the gates' sources:
+  dep-guard 0.24.0's `base-same-as-head`, listed under "Limits of this
+  run", and vault-guard 1.16.0's `baseline.entry_not_applied`, left in the
+  full report because the finding it is about is reported and counted. A
+  test builds a summary from a report that carries each. The test that
+  reads every code out of the installed gates still reads 0.23.1 and
+  1.15.5, so it does not yet show that the lists are complete for 0.24.0
+  and 1.16.0; it will when the devDependencies move. A note code the lists
+  do not know costs the summary above the comment
+  (`Summary not shown: <reason>`), never the verdict or the report.
+- The floor covers the four version inputs of the Action:
+  `conductor-version` has a floor of 1.5.0 on every event, and the three
+  gate inputs have theirs. It does not cover a gate a repository installs
+  itself, a run outside the Action, or a workflow on an older action tag.
+
 ### Added
 
 - `conductor run` and `conductor init` now say when the pre-commit hook init wrote is installed but git does not run it (issue 203). That happens when `core.hooksPath` is set, changed or unset after `conductor init --hook`, often globally by another tool's installer: git then runs its hooks from another directory, commits go through unchecked, and nothing said so. The line reads, for example, `conductor: the pre-commit hook conductor init wrote, .git/hooks/pre-commit, is installed but inactive: git looks for its pre-commit hook in <dir> (core.hooksPath), so a commit does not run it. Run "git config core.hooksPath .git/hooks" to make git run it in this repository.` `conductor run` prints it on stderr after the per-gate lines; init prints it among its notes, and in `notes` with `--json`. The `git config` command is printed only where running it changes the value git uses: with `--worktree` when `core.hooksPath` is set per worktree, and when the value comes from an included file, from a file that sets it twice or from the environment, the line says where it is set instead. The line never advises pointing git at a directory in the working tree. It also covers a `core.hooksPath` git cannot follow (`missing/../dir`), the main checkout's hook seen from a linked worktree, a husky whose generated directory is gone, and a hook that is where git looks but is not executable, which git skips: `... is installed but inactive: it is not executable, so git skips it and a commit does not run it. Run "chmod +x <path>" to make git run it.` (not on Windows, which has no execute bit). A path in the line is printed as ASCII with anything else escaped, and in quotes unless it is plain. Whether another hook runs conductor is judged by its text, so one that names `conductor run` and never reaches it is not reported. It is not printed when no manifest records a hook, when the hook git runs is init's own through husky or itself runs conductor, at `--stage ci`, with `--trust-base`, or when git does not answer. It never changes git config or moves a file, and the report, the findings, the exit codes, the verdict token and the SARIF log are unchanged. Because the hook is not running, a commit cannot show the line: you see it the next time you run either command yourself.
@@ -21,6 +133,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Changed
 
+- The Action's default gate versions move to dep-guard 0.24.0, vault-guard 1.16.0 and intent-guard 1.14.0, with their tag constants of the backward-pin rule, and the validate step gains a floor for the four version inputs that holds on every event: `FLOOR_DEP_GUARD`, `FLOOR_VAULT_GUARD` and `FLOOR_INTENT_GUARD` in `action.yml`, at the same three versions, and `FLOOR_CONDUCTOR` at 1.5.0. An input below its floor is refused with exit 1 and a message that names the input, both versions and the two remedies (remove the input, or raise it). The check runs after the pull-request backward-pin rule and uses the same comparison, so an input it cannot compare is refused. The floors are separate constants from the tag constants: a later tag that ships a newer gate raises the tag constant and need not raise the floor. `conductor-version` has a floor of 1.5.0 on every event: on this tag a `conductor-version` input below 1.5.0 is refused on push, schedule and merge-queue runs too, so remove the input or raise it. The floor is in the Action only: a plain `conductor run` is not affected, and neither is a workflow that stays on an older action tag. This repository's devDependencies stay at dep-guard 0.23.1 and vault-guard-core 1.15.5, the versions on npm when this entry was written.
 - Wording only: `conductor init`, the `existing findings:` section of the report and the README said a pull request is judged only on its own change. That is not true of the secrets gate: vault-guard reads the whole tree on a pull request, so a secret still in a committed file on the base branch blocks a pull request that did not touch it, until it is removed or accepted. The `conductor init` note (which now speaks of any run with no base, not only the first), the report line and the README now say so. The README also restates what a `paths:` filter would leave unscanned, and that no gate but the vulnerabilities one reports a split with the base. docs/adopter-runbook.md gains a list of what each gate reads on a pull request, including that merging the base into a branch can make the history gate report a secret already on the base again, and says that a `vault-guard: ignore-next-line` comment counts on the pull request that adds it. docs/limits.md says what the vault-guard and gitleaks scans read, and docs/commands.md what `--base` and `--trust-base` each decide. No gate, finding, count, exit code, verdict token, SARIF or JSON key changes.
 - The Action's default `vault-guard-version` moves to 1.15.5 (from 1.15.4), with the vault-guard tag constant of the backward-pin rule. vault-guard 1.15.5 changes the pre-commit script that vault-guard itself writes for Windows cmd (ASCII text with CRLF line ends, and only exit status 0 passes); no scanner, rule, note code or JSON change was found between the published 1.15.4 and 1.15.5 packages, so the secrets gate under the Action reports what it did before, under the new version number, and no baseline needs regenerating. A pull request that pins `vault-guard-version` to 1.15.4 or lower is refused by the backward-pin rule on a pull-request run; remove the input or raise it to the default. The hook `conductor init --hook` writes is unchanged.
 - CI and tests only, no behaviour change (issue 274): a new CI job, `hook-darwin-group`, runs tests/init.test.ts on a hosted macOS runner, so Darwin's admission of a directory group-writable by wheel or admin, and the hook's `find` checks under BSD find, now run on a hosted job. The job sets `CONDUCTOR_REQUIRE_DARWIN_GROUP_CASE=1`, under which that admission case fails, naming what is missing, instead of being skipped. Without the variable it runs or is skipped as before.
@@ -31,10 +144,8 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Fixed
 
-- The pre-commit hook's last line on exit 2 no longer says nothing was checked when another gate ran. It read "a gate could not run, so NOTHING was checked and this commit was not verified by any gate", also directly under another gate's `ok, exit 0` line. It now reads: "a gate could not run, so this commit was NOT verified: what any other gate reported above stands, but is not a clean result. If there is a report above, it says why. Fix that before committing." The commit is still blocked and the exit status is still passed through. The line for a conductor that could not start (exit 126 or 127) is unchanged. The hook text changed, so `conductor init --hook` updates an installed hook from 1.2.3 through 1.4.0 in place, with or without its manifest, as it does for earlier releases; a hook somebody edited is still refused, and `conductor init --revert` removes an old or a new hook as before. An installed hook keeps printing the old line until init is run again.
-- A run that exits 2 because a gate could not run now says what to do. Such a run printed no next step, even when other gates had blocking findings. The text report now ends with one line per enforced gate that could not run (`what to do: first, <role> (<product>) could not run, and its section above the verdict says why. ...`, then `next, ...` for each further one), then one per enforced gate that blocked beside it, with the same two flags and the same address a blocked run's next-step line gives. The lines come after the closing verdict sentence, and after the preview under the proposed rules when there is one: the preview stays where this Action and older ones look for it, two lines under the verdict sentence. No line says the rest of the run is clean. The head block is unchanged: it still has no `next-step:` line on exit 2, which is what the Action reads. The lines are part of the text report, so they show wherever that report goes: a terminal or hook, a file written with `--output` or `--text-report`, and, with `pr-comment: true`, the folded full report in the pull request comment. The Action's step summary and job log do not show them, and neither does the SARIF log. A comment too long to post whole keeps them when it cuts the rest; an Action of 1.4.0 or earlier that installs this conductor cuts them together with the preview, or with the end of a report that is too long. Not changed: the "existing findings" section is still printed on exit 1 only.
-- "the first K" and "and N more blocking" now add up to the blocking count. The named findings in the head block count findings on the count line and counted lines after it, and one osv-scanner advisory in several lockfiles is one line, so a report read `findings: 548 (536 blocking), the first 10:` and `and 520 more blocking`. K is now the number of blocking findings the lines shown stand for (ten lines, one of them `2 lockfiles`, is `the first 11`) and N is the rest. Both lines keep their shapes: K is never over 999, so lines that stand for more name fewer of them, and when one advisory alone is in 1,000 or more lockfiles K is 999 and N is the rest of the blocking count. The summary now checks that the named lines, K and N account for the blocking count, in this form or in the one older conductors print, and is not shown when they do not. The summary above the comment and in the step summary says "the first K" with the report's K. The "and N more" in its table cell counts findings the same way, so 14 advisories in 2 lockfiles each, three of them named, is `and 22 more` and no longer `and 25 more`; a named line that does not show how many findings it stands for gets `see the full report` in place of a number.
-- The vulnerabilities gate says how many findings it has once ids that are aliases of each other are counted as one. osv-scanner lists one advisory under each database's id (a GHSA id and a GO or RUSTSEC id that name each other as aliases), and each id is a finding: 52 findings came to 40 on one Go project. When that happens the gate's facts line now carries `findings-alias-merged N`, counted per package, version and lockfile, and the SARIF run's details carry it too. It is not the number of distinct advisories: one advisory at two versions of a package, or in two lockfiles, counts two. The findings are not folded into one: the rule id and the fingerprint are per id, and code scanning alerts and the comparison with the base match on them. No finding, severity, exit code or other count changes. An Action older than this release that is told, through its `conductor-version` input, to install this conductor does not know the fact: on a run that carries it, that Action shows the full report without the summary table. Where such an Action does build its summary, it prints its own counts, by lines, so for 14 advisories in 2 lockfiles each it says "the first 10" and "8 more" beside 28 blocking.
+- The Action's fetch step fails when the checked-out commit does not contain the pull request's head commit, as with the default checkout on `pull_request_target` or with `ref: main`. Check out the pull request's merge or head commit. The default checkout on `pull_request` is not affected.
+- `conductor run`, `conductor init` and the Action's fetch step use only the repository a `.git` entry names. A directory of ordinary files that git could read as a repository (`HEAD` with `refs` or `commondir`), at or above the working directory, `--project` or `working-directory` and below the nearest `.git`, is now exit 2 with its path, and a failed step in the Action. Every git call conductor makes, and the environment of every gate it starts, also carries `safe.bareRepository=explicit`. A run from the root of a checkout is not affected. Running conductor from inside a bare repository was already refused and now gets this message.
 - The summary above the pull request comment and in the step summary is now built on a pull-request run where a gate could not run. On such a run the report's pull-request-mode line says the proposals of that gate are not known, a sentence the summary did not know, so it showed `Summary not shown: the report is missing a part the summary is read from` and only the full report. The summary now repeats that sentence above its table.
 - The inactive-hook line (issue 203) prints "##[" in a path with a space inside it (`# #[`), and a path printed that way is not put in a command.
 - `conductor init --hook` and `conductor init --revert` now use the hooks directory git uses, for every value of `core.hooksPath` (issue 237). init asks git where its pre-commit hook is (`git rev-parse --git-path hooks/pre-commit`). Before, it read the value and worked the directory out itself, and got these wrong: `~/dir`, `~user/dir` and `%(prefix)/dir`, which git expands, were taken as a directory of that literal name in the repository; white space at either end of the value, which git keeps, was dropped; an empty value was read as not set, though git then runs nothing from `.git/hooks`; and `link/../dir` was shortened to `dir` even when `link` is a symbolic link to somewhere else. With such a value `init --hook` wrote the hook where git never runs it, and `--revert` guarded the wrong directory, so an untracked, forged `.guardrails/manifest.json` could get a file in git's real hooks directory removed by its digest. Now the hook is written where git runs it, or refused as `hooks-path-outside-repository` when that is outside the repository (`~/dir` usually is, and an empty value is, because git then looks for `/pre-commit`), and `--revert` guards git's real hooks directory. A repository whose own directory name begins or ends with white space is handled too; init used to write beside it. If git gives no answer, `init --hook` and `--revert` stop with exit 2 and change nothing. This is low severity: `core.hooksPath` lives in `.git/config` or a global config file, which a clone never delivers, so only a repository or a machine set up with one of these values is affected. If yours is, the hook an earlier `init --hook` wrote is in the wrong place: run `conductor init --revert`, which removes it (an empty value) or refuses it as `manifest-hook-path-not-hook` and says how to remove it, then run `conductor init --hook` again. For every other value the directory is the one it was. A hooks directory that holds the whole repository (`/` for an empty value, or `~` with the home directory at or above the repository) is not guarded by `--revert`, which would otherwise refuse every entry, `.guardrails.yaml` included; init never writes a hook there. In a linked worktree with no `core.hooksPath`, `--revert` never removes the main checkout's hook, and the main checkout's hook is matched by real path. `--revert` refuses an entry that is not a hook at any hook location, including the main checkout's hook, whatever the matching.
