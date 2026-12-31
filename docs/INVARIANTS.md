@@ -3919,10 +3919,51 @@ with `--hook` a hook too, and the manifest is what makes `--revert` honest;
 an edit merged into somebody's package.json has no revert story that is not
 a guess about which of their later edits were theirs. The guidance says a
 later release
-may offer to, and says to put the umbrella LAST and as its own command
-rather than chained behind `&&`: a chain stops at the first failure, so an
-umbrella in front hides the other command's verdict and one behind an `&&`
-never runs once anything ahead of it fails.
+may offer to, and says to keep what is in the entry and join the umbrella on
+the end with `&&`, so that the commit stops when either fails.
+
+NO ADVICE FOR A SH HOOK OR A ONE-LINE MANAGER ENTRY MAY WEAKEN THE HOOK IT IS
+ADDED TO, OR PUT THE UMBRELLA WHERE IT MISSES WHAT THE HOOK STAGES. This
+covers those two forms only, not the stanzas for lefthook and the pre-commit
+framework. A hook's exit status is its last command's,
+so an umbrella added after a semicolon or on a last line of its own makes a
+failing check above it pass; the guidance once said that, and a commit with a
+type error went through. An umbrella above the hook's first command judges
+the index before a formatter or a code generator stages into it, so what that
+step stages is committed unchecked; and above the line that sources
+`husky.sh` it runs twice, first without the PATH husky's startup file sets.
+So the umbrella is last in both forms:
+
+- A one-line entry (src/init-hook-detect.ts#managedHooksGuidance) is joined
+  with `&&`. When the project's own check fails first, the umbrella has not
+  run. An entry that uses `exec` or `exit` never gets to it, and `&&` after a
+  block switches off a `set -e` in the entry, so one with any of those goes
+  in parentheses with `; [ $? -eq 0 ] &&` before the umbrella. One that ends
+  in a comment never gets to it either, so the guidance says to take the
+  comment out, and to look for a conductor line in a commit's output.
+- A sh hook of somebody's own (src/init-hook-detect.ts#foreignGuidance) keeps
+  its lines unchanged between a `(` and a `)`, and gets
+  `[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?` below
+  them. The advice never says to edit those lines. It once said to put
+  `|| exit $?` after each command and to take off a final `exec` or `exit`:
+  after a `fi`, a `done` or a function call that switches `set -e` off
+  inside, and a hook that ended in `exit $status` lost its check, so commits
+  the hook had refused went through. `) || exit $?` has the first fault too.
+  The `(` goes below the `#!` line: above it, git runs the hook with `sh`
+  whatever that line names, and a bash check can stop checking.
+  A `PATH` set between the parentheses does not reach the umbrella, so the
+  guidance keeps such a line above them. Missed, the umbrella may not be
+  found, which refuses the commit; where another install of it is on the
+  outer `PATH`, that one runs. Pinned by tests/init.test.ts ("finds conductor through a PATH the hook sets, when that line is above the parentheses").
+
+The sh form is applied to a plain hook, a list, a block, a loop, a function
+call, a sourced file, a case, an EXIT trap, and hooks that end in `exec`,
+`exit 0`, `exit $?` and `exit $status`, with and without `set -e`, and to
+husky 8 and husky 9 hooks. Real commits are made under each hook before and
+after, by tests/init.test.ts ("gives %s lines that stop the commit on either failure and see what the hook stages").
+An early `exit 0` guard skips the hook's own lines and not the umbrella: tests/init.test.ts ("runs conductor when an early exit 0 in the hook skips the lines of its own").
+That the guidance says to check that conductor ran is tests/init.test.ts ("tells the owner of a sh hook to leave its lines alone, and to check that conductor ran").
+The entry form is run under sh by tests/init.test.ts ("joins the umbrella to an existing entry so that either failure stops the commit").
 
 Pinned by tests/init.test.ts ("refuses on a bare clone that only DECLARES %s, with no hook file yet") (the bare clone: the key alone, with no
 hook file, for both managers), tests/init.test.ts ("does not let --force override the %s refusal") (`--force` and `--adopt` together do
@@ -4071,6 +4112,13 @@ tests/hook-inactive.test.ts ("prints the plain form for a core.hooksPath from th
 tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config includes the value from another file"),
 tests/hook-inactive.test.ts (describe block "the hook is where git looks and git skips it, because it is not executable (issue 203)")
 and tests/hook-inactive.test.ts ("but a husky whose generated directory is gone is not working, and the fix is its install").
+Husky's install is the fix only for a husky that runs `.husky/pre-commit`,
+which is 5 or later, so the range in package.json words it
+(src/init-hook-detect.ts#inactiveHuskyFix):
+tests/hook-inactive.test.ts ("but a husky declared as %s that has set nothing up is not working, and the fix is true of that version").
+The refusal of a foreign `.husky/pre-commit` follows the same rule
+(src/init-hook-detect.ts#foreignHuskyNote):
+tests/init-phase3.test.ts ("does not tell the owner of a foreign .husky/pre-commit that the install runs it when husky is older than 5").
 Also pinned by
 tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config sets the value twice, which git config refuses to change"),
 tests/hook-inactive.test.ts ("says the value comes from the environment and prints no git config command, with %s"),
@@ -6603,7 +6651,10 @@ shows an ordinary pull request's change twice under an Actions-style merge,
 so `normalizeGitleaks` (src/normalize.ts) collapses entries sharing rule,
 file, line and column to the earliest-dated one and lists the other commits
 in `details.alsoIn`. Both are pinned against the real binary in
-tests/external-gates.real.e2e.test.ts.
+tests/external-gates.real.e2e.test.ts. The text report prints those ids whole
+(src/output-text.ts#gitleaksLines), because `.gitleaksignore` ignores a short
+one: tests/readable-reports.test.ts ("prints every also-in commit id whole"),
+and against the real binary tests/external-gates.real.e2e.test.ts ("accepts a finding in .gitleaksignore by a full commit id, one line per commit, and never by a short one").
 
 GITLEAKS LOGS AT INFO, ALWAYS. The ERR-line check above depends on gitleaks
 printing its errors, so the umbrella passes `--log-level info` and reserves

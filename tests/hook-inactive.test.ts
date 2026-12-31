@@ -781,6 +781,34 @@ describe('when nothing is said about an inactive hook (issue 203)', () => {
     expect(commitRuns(path.join(repo, '.husky', 'pre-commit'), repo)).toBe(false);
   });
 
+  // On a clone where husky has set nothing up. husky 4 never runs the file, so
+  // its install is not the fix, and neither run nor a second init may say so.
+  it.each([
+    [
+      '^4.3.8',
+      'package.json declares husky ^4.3.8, and husky before version 5 never runs that file: it takes its hooks from ' +
+        'its own configuration (husky 1 to 4: "husky.hooks" in package.json). So commits are NOT checked by it. ' +
+        'Upgrade to husky 5 or later, or add "conductor run --staged --stage commit" to the pre-commit entry husky ' +
+        'reads, joined with && after anything already there.',
+    ],
+    [
+      'latest',
+      "Run your install (husky's prepare script), and husky 5 or later will run it; the husky version could not be " +
+        'told from package.json, and a husky before version 5 never runs it, so check yours.',
+    ],
+    ['^9.1.7', "Run your install (husky's prepare script), which makes husky run it."],
+  ])('but a husky declared as %s that has set nothing up is not working, and the fix is true of that version', (range, fix) => {
+    const repo = gitRepo();
+    writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ devDependencies: { husky: range } }));
+    expect(cli(repo, ['init', '--hook']).status).toBe(0);
+
+    const expected = [says('.husky/pre-commit', '.git/hooks', fix)];
+    expect(runSays(repo)).toEqual(expected);
+    const second = cli(repo, ['init', '--hook']).stdout;
+    expect(second).toContain('already installed by conductor init');
+    expect(notices(second)).toEqual(expected);
+  });
+
   it('git does not answer, and the run is what it was', () => {
     const repo = installed();
     const active = cli(repo, ['run']);

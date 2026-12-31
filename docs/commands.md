@@ -255,6 +255,90 @@ write that directory and neither reads `core.hooksPath`, so a repository that
 has pointed git somewhere else has taken their file out of play, and init
 proceeds normally without mentioning them.
 
+**Adding conductor to a hook you already have.** Two things have to hold.
+conductor runs after every command that changes or stages files (lint-staged,
+a formatter, a code generator), or what they stage is committed unchecked.
+And every check already in the hook still stops the commit: a hook's exit
+status is its last command's, so a check with conductor after it no longer
+does so by itself.
+
+- In a `sh` hook, a tracked `.husky/pre-commit` included, leave your own
+  lines as they are and put them in parentheses, with the `(` below the `#!`
+  line and conductor on the last line, directly below the `)`:
+
+  ```sh
+  #!/bin/sh
+  export PATH="$HOME/.local/bin:$PATH"
+  (
+  npx lint-staged || exit 1
+  exec npm test
+  )
+  [ $? -eq 0 ] && conductor run --staged --stage commit || exit $?
+  ```
+
+  The hook refuses every commit it refused before, whatever is between the
+  parentheses: `set -e`, `exec`, `exit`, `if` blocks, loops, functions and
+  traps do there what they did without them.
+
+  - Keep the `#!` line first. With the `(` above it, git runs the hook with
+    `sh` whatever the line names, and a check written for bash can stop
+    checking without a word.
+  - Keep any line that sources `husky.sh` or sets `PATH` above the `(`, and
+    that includes a line that loads a version manager (nvm, fnm, volta,
+    asdf), which sets `PATH` without naming it. A `PATH` set between the
+    parentheses is gone again below them, so conductor may not be found,
+    which refuses the commit, or a different install of it may run. husky 8
+    runs the hook a second time from its `husky.sh` line, so a command above
+    that line runs twice.
+  - Do not write `) || exit $?`. That switches `set -e` off for every line
+    between the parentheses, and a check that stopped the commit no longer
+    does.
+  - Put nothing but a blank line or a comment between the `)` and the last
+    line. Any command there, an `echo` included, replaces the status the last
+    line reads, and a commit your own check refused goes through.
+  - A hook with no command in it, only comments below the `#!` line, has
+    nothing to wrap, and empty parentheses are a syntax error that refuses
+    every commit. Add `conductor run --staged --stage commit` alone, without
+    the parentheses. init's message is the same for such a hook.
+  - An early guard such as `[ -n "$CI" ] && exit 0` between the parentheses
+    skips your own lines only, and conductor still runs. Above the `(` it
+    skips conductor too.
+  - A check that did not stop the commit before still does not. Without
+    `set -e` that is any command but the last one, unless the hook handles
+    the failure itself, as the example does with `|| exit 1`.
+
+- In a one-line entry (simple-git-hooks, yorkie), join it on the end with
+  `&&`:
+
+  ```json
+  { "simple-git-hooks": { "pre-commit": "npx lint-staged && conductor run --staged --stage commit" } }
+  ```
+
+  If the entry uses `exec`, `exit` or `set -e`, put it in parentheses and
+  join it this way instead. With `&&`, conductor never runs after an `exec`
+  or `exit`, and `set -e` is off inside a block or function that ends the
+  entry:
+
+  ```json
+  { "simple-git-hooks": { "pre-commit": "(npx lint-staged); [ $? -eq 0 ] && conductor run --staged --stage commit || exit $?" } }
+  ```
+
+  If the entry ends in a comment, take the comment out first: conductor
+  would never run, and nothing would say so.
+
+Then make a commit and check that its output shows a line that starts
+`conductor`. On a commit that your own check stops first there is none:
+conductor has not run.
+
+**husky before version 5** takes its hooks from its own configuration
+(`husky.hooks` in package.json for husky 1 to 4) and never runs
+`.husky/pre-commit`. Where `core.hooksPath` is not set, init reads the husky
+range in package.json. Below 5 it still writes the file, and says that
+nothing runs it and what to do; when the range does not name one major
+version (`latest`, `>=4`, `catalog:`) it says it could not tell. The refusal
+of a `.husky/pre-commit` of your own says the same, and so does the
+`installed but inactive` line below.
+
 When a hook an earlier init wrote is still there but git runs its pre-commit
 hook from another directory, usually because `core.hooksPath` was set since,
 or git skips the hook because it is not executable, init (with or without
@@ -334,8 +418,9 @@ without it. `conductor init --json` carries it in `notes`.
   lockfile. It is not the number of distinct advisories, or of
   `osv-scanner.toml` entries a backlog needs: one advisory at two versions
   of a package, or in two lockfiles, counts two. It is a count only: every
-  finding and every other count is left as it is. A gitleaks finding shows its short commit and the
-  fingerprint `.gitleaksignore` takes. With or without `--verbose`, one
+  finding and every other count is left as it is. A gitleaks finding shows
+  its short commit, the fingerprint `.gitleaksignore` takes, and the full id
+  of every other commit it is "also in". With or without `--verbose`, one
   field in a gate's section (a message, a path, a package name, a rule id, a
   line of its stderr) that is over 4,000 characters is cut there and ends
   with `[truncated by conductor, N characters in total; ...]`. The notice

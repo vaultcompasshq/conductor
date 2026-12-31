@@ -386,8 +386,8 @@ describe('the existing-findings text', () => {
     expect(text).toContain('stage: push');
     expect(text).toContain('.gitleaksignore');
     expect(text).toContain('this report does not count them');
-    expect(text).toContain('one line per commit the finding lists (its');
-    expect(text).toContain('commit and each "also in"), in the form commit:file:rule:line');
+    expect(text).toContain('in .gitleaksignore: its fingerprint (commit:file:rule:line), and per');
+    expect(text).toContain('"also in" commit the same line with that full commit id in front');
     expect(text).toContain('same rule matches, not only the one you reviewed');
     expect(text).toContain('not the history or vulnerability');
     expect(text).toContain('[[IgnoredVulns]]');
