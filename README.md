@@ -56,6 +56,7 @@ depend on the language. Node 22 or later. The detail is under
   - [Inputs and outputs at a glance](#inputs-and-outputs-at-a-glance)
   - [What a history scan costs](#what-a-history-scan-costs)
   - [Running the gates as an advisory check](#running-the-gates-as-an-advisory-check)
+  - [The advisory job as a reusable workflow](#the-advisory-job-as-a-reusable-workflow)
   - [Adopting conductor](#adopting-conductor)
   - [The report as a pull request comment](#the-report-as-a-pull-request-comment)
 - [What is in and what is out](#what-is-in-and-what-is-out)
@@ -1460,6 +1461,178 @@ jobs:
       # The checkout, setup-node and conductor steps follow unchanged.
       # After the failed step they do not run, and the job stays red.
 ```
+
+### The advisory job as a reusable workflow
+
+The job above is the same in every repository that adopts conductor, and a
+fix to it has to be made in each copy. This repository ships that job as a
+reusable workflow, `.github/workflows/gates.yml`, so a repository can call
+it instead of carrying it. It is not a package and not a second way to run
+the gates: its one job is the three steps of the recipe above (the same
+checkout, the same setup-node, the same Action at the same commit id), with
+the [adopter runbook](docs/adopter-runbook.md)'s install of gitleaks and
+osv-scanner before the Action, and what `conductor run` reports and exits
+with is unchanged.
+
+The caller's whole workflow:
+
+```yaml
+name: guardrails
+on: pull_request
+
+permissions: {}
+
+jobs:
+  gates:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: vaultcompasshq/conductor/.github/workflows/gates.yml@<40-character SHA> # vX.Y.Z
+    with:
+      advisory: true
+```
+
+**`<40-character SHA>` is a placeholder, and this README prints no commit id
+for it yet.** The workflow file is in no released tag so far, and a commit
+id that does not contain the file would fail to resolve. Use the full id of
+a commit on this repository's `main` branch that contains
+`.github/workflows/gates.yml`, and write the release its Action step names
+in the trailing comment. Which release that is: the workflow names the
+Action by the commit id of the last released tag, with the version in a
+comment, so the workflow at a release's own tag commit still runs the
+Action of the release before it. The commit to call is one where that line
+already names the release you want. Moving to a newer conductor is then one
+line, the id after the `@`. The workflow has no `conductor-version`,
+`dep-guard-version`, `vault-guard-version` or `intent-guard-version` input,
+on purpose: the workflow ref is the single pin, and the four programs
+follow the Action it names (see [Upgrading](docs/upgrading.md)).
+
+This workflow has not yet been run on a hosted runner from a calling
+repository. Check the first run against what the recipe above does before
+you rely on it.
+
+**The permissions are the caller's to grant.** A called workflow cannot be
+granted more than its caller grants. The job in the workflow asks for
+`contents: read` and `pull-requests: write`, so the calling job (or the
+calling workflow) must grant both, as above, also when `pr-comment` is
+`false`; where the caller grants less, GitHub refuses to start the run
+rather than running with less. A pull request from a fork has a read-only
+token whatever the caller grants, and whether this job then starts at all
+has not been tested yet: a public repository that takes pull requests from
+forks should keep the plain Action until it has. The workflow takes no
+secret. Do not pass `secrets: inherit`.
+
+Inputs, all optional:
+
+| Input | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `advisory` | boolean | `false` | The Action's `advisory` input. Off by default, as in the Action, so a caller that leaves it out gets a check that can block; advisory is chosen by writing it down. |
+| `pr-comment` | boolean | `true` | The Action's `pr-comment` input. On by default here, unlike the Action: the job already holds `pull-requests: write`, and on an advisory run the comment is the only place a finding shows. |
+| `pr-comment-marker` | string | empty | The Action's `pr-comment-marker` input, for a caller that calls the workflow more than once on one pull request. |
+| `stage` | string | `ci` | The Action's `stage` input. |
+| `preview` | boolean | `true` | The Action's `preview` input. |
+| `working-directory` | string | `.` | The Action's `working-directory` input. The checkout in this job is always at the workspace root. |
+| `install-external-gates` | boolean | `true` | Installs gitleaks and osv-scanner before the Action, at the versions and sha256 checks the adopter runbook pins. Only on a Linux X64 runner; see below. |
+| `runs-on` | string | `ubuntu-latest` | The runner label of the job: a GitHub-hosted label, or the one label of a self-hosted runner. One label only; a list of labels is not supported. |
+| `node-version` | string | `22.23.4` | The Node.js version `actions/setup-node` installs. |
+| `timeout-minutes` | number | `30` | The time limit of the Action step. The reasoning for 30 is above; do not lower it below the sum of your gates' limits. |
+
+The Action's `base-ref`, `trust-base`, `spec` and `output` inputs are not
+offered. A repository that sets one of them calls the Action itself.
+
+**The two external gates.** With `install-external-gates` left at `true`,
+the job downloads gitleaks and osv-scanner before the Action, checks each
+against a pinned sha256 and puts them on PATH. It is the install step of the
+[adopter runbook](docs/adopter-runbook.md), copied, and a test holds the two
+scripts equal. A failed download or checksum fails the job: the gates did
+not run, and the check is red. The binaries it pins are for Linux on X64
+only, so the step runs only on such a runner (`ubuntu-latest` is one). On
+any other runner, an ARM or macOS one for example, the step is skipped
+whatever the input says, and the runner must bring gitleaks and osv-scanner
+on PATH itself; without them an enabled external gate is could-not-run. Set
+the input to `false` when the policy enables neither gate, or when the
+runner already has the versions you want.
+
+One output, `verdict`: the Action's own `verdict` output, the verdict token
+of the run that decided the job's result (`pass`, `advisory-blocked (2)`,
+`blocked (2)`, `could-not-run` and the rest; see "The verdict, whether or
+not the comment is on" below). It is what tells a finding apart from a run
+that could not run, so a later job of the caller can branch on it:
+
+```yaml
+  after:
+    needs: gates
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          VERDICT: ${{ needs.gates.outputs.verdict }}
+        run: echo "conductor said: $VERDICT"
+```
+
+The Action's `sarif` output is not passed back: it is a path on the runner
+of the called job, which a later job cannot read.
+
+**The check is named `gates / conductor`.** A called job's check is the
+calling job's name (or its id, `gates` above, when it has no name), a
+slash, and the id of the job inside the workflow, which is `conductor`. A
+required check in branch protection must name that whole string, not
+`gates` alone. Rename the calling job and the name changes with it, the
+same trap as "Renaming the job" above.
+
+**What this does and does not change about trust.** Nothing about the
+[pull-request trust boundary](docs/pull-request-trust-boundary.md) moves.
+On a same-repository `pull_request` event the calling workflow file is the
+pull request's own, so the pull request controls the `uses:` line, the ref
+after the `@` and every `with:` value, exactly as it controls the Action
+pin and its inputs in the job above. A pull request can point the call at
+another commit, another workflow or none. The reusable workflow adds no
+protection against that and no new way to do it, and the control is the
+same one: branch protection on the base branch, with review required for
+`.github/workflows`. What the reusable workflow does fix in place is the
+part a caller no longer writes: the checkout settings, the absence of any
+step before the Action, and the Action's commit id are read from the commit
+the caller named, not from the caller's repository. **Pin the workflow by
+full commit id**, as you would the Action. A branch or a tag after the `@`
+moves when someone pushes it, and then the job that judges your pull
+requests changes with no change in your repository. An update bot such as
+Dependabot reads the trailing version comment and will move the ref to the
+commit of a release tag, and the workflow at a tag's commit runs the Action
+of the release before it. To see which Action a given commit runs, read the
+`uses:` line of `.github/workflows/gates.yml` at that commit.
+
+**It runs in your repository, on your runner and your minutes.** A called
+workflow's job is billed and queued like any other job of the caller.
+Calling it costs what the job above costs.
+
+**When not to use it.** Keep the plain Action, in a job of your own, when:
+
+- the job needs a step of your own before the gates. The workflow runs
+  nothing of the caller's;
+- the policy enables gitleaks or osv-scanner and the runner is not Linux on
+  X64 and does not already have them on PATH: the workflow installs them
+  only there;
+- you want code scanning alerts. Uploading the SARIF log needs a step after
+  the Action in the same job and `security-events: write`, and the workflow
+  has neither;
+- the runner needs setup of its own, or more than one label;
+- you pin a gate forward with one of the four version inputs, or set
+  `base-ref`, `trust-base`, `spec` or `output`;
+- the job needs a container, services or a deployment environment.
+
+A calling job may carry its own `if:`, `strategy:`, `needs:`,
+`concurrency:` and `permissions:`; the workflow sets no concurrency group
+of its own. Two of those change the check a branch protection rule waits
+for:
+
+- **A matrix on the calling job changes the check name.** Each leg reports
+  as `gates (x) / conductor`, with the matrix value in the brackets, so a
+  required check named `gates / conductor` never reports.
+- **A calling job skipped by its `if:` is reported to post under the
+  calling job's name alone**, `gates`, with no `/ conductor`, so a required
+  check named `gates / conductor` would stay pending. This is reported
+  behaviour, not yet tested here. It is also the "skipped job" trap above
+  from the other side: do not put a condition on the calling job.
 
 ### Adopting conductor
 

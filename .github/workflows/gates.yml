@@ -1,0 +1,223 @@
+name: Conductor gates (reusable)
+
+# A REUSABLE WORKFLOW: THE README'S ADVISORY JOB, CALLED INSTEAD OF COPIED.
+#
+# The job below is the copy-paste job of the README section "Running the
+# gates as an advisory check": checkout with the whole history and no
+# persisted credentials, setup-node, then this repository's Action. A
+# repository that calls this file carries a few lines instead of a copy of
+# that job, and a version move is one line, the ref after the @ in the
+# caller's own "uses:".
+#
+# It is a convenience layer and nothing else. It adds no gate, no rule and no
+# package, and it changes nothing about what conductor run reports or exits
+# with: every decision is still made by the Action step, and a caller that
+# stops using this file and pastes the README's job gets the same run.
+#
+# THE WORKFLOW REF IS THE SINGLE PIN. This file names the Action by full
+# commit id, and the Action carries the defaults of the four version inputs
+# (conductor-version, dep-guard-version, vault-guard-version and
+# intent-guard-version). None of the four is an input here, on purpose: a
+# caller picks a commit of this file and that one choice decides the Action
+# and all four programs. A caller that needs to pin one of the four forward
+# uses the Action directly.
+#
+# WHICH ACTION A GIVEN COMMIT OF THIS FILE RUNS. Inside a reusable workflow
+# "uses: ./" names the CALLER's checkout, never this repository, so the
+# Action cannot be referenced by path. It is named by the full commit id of
+# the last released tag, the same id the README's recipes print, and a test
+# (tests/reusable-workflow.test.ts) fails when the two differ. So this file
+# at a release's own tag commit still runs the Action of the release before
+# it; the commit to call is one where the pin below already names the
+# release you want. The comment after the pin says which release that is.
+#
+# THE TWO EXTERNAL GATES. Before the Action the job installs gitleaks and
+# osv-scanner, the way docs/adopter-runbook.md does, on a Linux X64 runner
+# and unless the caller turns install-external-gates off. On any other
+# runner that step is skipped and the runner must have both on PATH already.
+#
+# WHAT THIS FILE DOES NOT DO. It uploads no SARIF log, which would need
+# security-events write from every caller, and runs no step of the
+# caller's. A repository that needs either keeps the README's job and calls
+# the Action itself.
+#
+# NO continue-on-error ANYWHERE, for the reason the README gives: it hides a
+# gate that could not run behind a green check. The advisory input is what
+# makes a FINDING not fail the run.
+#
+# NO concurrency GROUP. A group named here would be shared by every workflow
+# of the caller that calls this file for the same ref, and one call could
+# cancel or queue behind another. Cancelling a superseded run is the caller's
+# decision, made on the caller's own job or workflow.
+
+on:
+  workflow_call:
+    inputs:
+      advisory:
+        description: >-
+          true makes a blocking finding not fail the job. A gate that could
+          not run still fails it. Off by default, the same as the Action, so
+          a caller that leaves it out gets a check that can block: advisory
+          is chosen by writing it down.
+        type: boolean
+        required: false
+        default: false
+      pr-comment:
+        description: >-
+          true posts conductor's text report as one sticky pull request
+          comment. On by default here, unlike the Action: this job already
+          asks for pull-requests write, and on an advisory run the comment is
+          the only place a finding shows.
+        type: boolean
+        required: false
+        default: true
+      pr-comment-marker:
+        description: >-
+          A distinct marker for the sticky comment, for a caller that calls
+          this workflow more than once on one pull request. Empty uses the
+          Action's own marker.
+        type: string
+        required: false
+        default: ''
+      stage:
+        description: The stage the gates run at. Passed to the Action as is.
+        type: string
+        required: false
+        default: ci
+      preview:
+        description: >-
+          true adds the preview under the proposed rules on a pull request
+          that changes a gate's enabled or stage value. It decides nothing.
+        type: boolean
+        required: false
+        default: true
+      working-directory:
+        description: >-
+          Passed to the Action as its working-directory input. The checkout
+          in this job is always at the workspace root.
+        type: string
+        required: false
+        default: .
+      install-external-gates:
+        description: >-
+          true installs gitleaks and osv-scanner before the Action, at the
+          versions and checksums docs/adopter-runbook.md pins. Only on a
+          Linux X64 runner: on any other runner the step is skipped whatever
+          this says, and the runner must bring both binaries on PATH itself.
+          Set it to false when the policy enables neither gate, or when the
+          runner already has them.
+        type: boolean
+        required: false
+        default: true
+      runs-on:
+        description: >-
+          The runner label for the job. One label, as a string: a
+          GitHub-hosted label or the single label of a self-hosted runner. A
+          list of labels is not supported.
+        type: string
+        required: false
+        default: ubuntu-latest
+      node-version:
+        description: The Node.js version setup-node installs for the Action.
+        type: string
+        required: false
+        default: '22.23.4'
+      timeout-minutes:
+        description: >-
+          The time limit of the Action step, in minutes. See the comment on
+          the step before lowering it.
+        type: number
+        required: false
+        default: 30
+    outputs:
+      verdict:
+        description: >-
+          The Action's verdict output: the verdict token of the run that
+          decided the job's result, for example pass, advisory-blocked (2),
+          blocked (2) or could-not-run. It tells a finding apart from a run
+          that could not run. Empty when the job stopped before the Action
+          published one.
+        value: ${{ jobs.conductor.outputs.verdict }}
+
+# Nothing at the workflow level: the one job states what it needs.
+permissions: {}
+
+jobs:
+  # THE JOB ID IS PART OF THE CHECK NAME. A caller's check is named
+  # "<caller job> / conductor", where <caller job> is the name of the calling
+  # job, or its id when it has no name. Branch protection matches that whole
+  # name, so renaming this job would leave every caller's required check
+  # waiting on a name that no longer reports. Treat the id as fixed.
+  conductor:
+    runs-on: ${{ inputs.runs-on }}
+    # A CALLED WORKFLOW CANNOT BE GRANTED MORE THAN ITS CALLER GRANTS. These
+    # two are what the job uses: contents read for the checkout and for the
+    # Action's own fetch of the base branch, pull-requests write for the
+    # comment. The calling job, or the calling workflow, must grant both;
+    # where it grants less, GitHub refuses to start the run. Stating them
+    # here also keeps the job at these two when the caller grants more.
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      verdict: ${{ steps.conductor.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A shallow checkout on a pull-request run is could-not-run for the
+          # history gate.
+          fetch-depth: 0
+          # The gates never run with a token left in the checkout's git
+          # config.
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          # Off, so a pull request whose package.json names a package manager
+          # cannot have a cache restored into this job before the gates.
+          package-manager-cache: false
+      # Nothing from the caller's repository runs before the Action in this
+      # job: no install of its dependencies, no build and no test step.
+      # THE ONE STEP WITH A CONDITION, AND THE ONE SCRIPT. It is the install
+      # step of docs/adopter-runbook.md, step 2, copied as it stands: the same
+      # versions, download addresses and sha256 checks, and the same handing
+      # of the directory to later steps through GITHUB_PATH. A test compares
+      # the two scripts, so one cannot move without the other. The two
+      # binaries it pins are Linux on X64 only, so it runs there and is
+      # skipped on every other runner, which must then bring gitleaks and
+      # osv-scanner on PATH itself. No continue-on-error: a failed download
+      # or checksum fails the job, which is a run that could not run and is
+      # reported as one.
+      - name: Install gitleaks and osv-scanner
+        if: inputs.install-external-gates && runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/external-gates"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+          curl -sSLO --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks_8.30.1_linux_x64.tar.gz -C "$bin" gitleaks
+          curl -sSL --retry 3 -o "$bin/osv-scanner" https://github.com/google/osv-scanner/releases/download/v2.6.0/osv-scanner_linux_amd64
+          echo "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108  $bin/osv-scanner" | sha256sum -c -
+          chmod +x "$bin/osv-scanner"
+          echo "$bin" >> "$GITHUB_PATH"
+      - id: conductor
+        # A backstop for a hung job, not the primary control: the Action
+        # already limits each gate. The enabled gates' own limits (all five
+        # at their defaults: 1260 seconds) plus 300 seconds for the preview
+        # come to 26 minutes before the install, so the default is 30. A
+        # limit below that can kill a full gitleaks scan and leave no verdict
+        # at all; raise it with any timeout-seconds raised in the policy file.
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        # The last released tag, by full commit id. Moved with the README's
+        # pins after each release (CONTRIBUTING.md, "Everywhere a version is
+        # pinned").
+        uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+        with:
+          stage: ${{ inputs.stage }}
+          working-directory: ${{ inputs.working-directory }}
+          advisory: ${{ inputs.advisory }}
+          pr-comment: ${{ inputs.pr-comment }}
+          pr-comment-marker: ${{ inputs.pr-comment-marker }}
+          preview: ${{ inputs.preview }}

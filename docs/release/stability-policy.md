@@ -42,6 +42,14 @@ against the previous version is a major release:
   empty is not part of the surface: a minor release may write a token on a
   run that left it empty before, and the CHANGELOG then says so as a change
   in behaviour. A token is never taken away from a run that had one.
+- **The reusable workflow, once it has been verified.** The inputs
+  (`install-external-gates` among them) and the `verdict` output of
+  `.github/workflows/gates.yml`, and the id of its one job, `conductor`,
+  which is the second half of the check name a caller's branch protection
+  matches. This promise starts with the first release after the workflow
+  has been verified on a hosted runner from a calling repository, and the
+  CHANGELOG entry of that release will say so. It has not run yet; until
+  then, see below.
 - **Rule ids.** Every id in `src/rule-ids.ts` is a SARIF rule or notification
   id, or a diagnostic code, and consumers match on it. A value there never
   changes; a new id is added, never renamed in place.
@@ -69,6 +77,10 @@ and the CHANGELOG will say when. Its text lines are report prose.
   repository says what its releases promise.
 - **New things.** A minor release may add flags, policy-file keys, Action
   inputs, rule ids and notifications.
+- **The reusable workflow, until it has been verified.** Before the release
+  named above, the inputs, the output and the job id of
+  `.github/workflows/gates.yml` may change in a minor release. The CHANGELOG
+  says when they do.
 - **Wording.** Report prose that is not one of the shapes above.
 
 ## How the gate default versions move
