@@ -3672,7 +3672,7 @@ worktree; one with a `core.hooksPath` inside it is written to as usual. The hook
 installed", is the one this run would write. An installed hook that is
 this version's text for the values on its own recorded lines
 (src/init.ts#isCurrentConductorHook), or byte for byte a released body
-(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's, 1.2.0's, 1.2.1's, 1.2.2's and the one 1.2.3 through 1.4.0 shipped) once the values on
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's, 1.2.0's, 1.2.1's, 1.2.2's, the one 1.2.3 through 1.4.0 shipped and 1.5.0's) once the values on
 its recorded lines are emptied (src/init.ts#previousConductorHookSha256),
 is updated even with no manifest, so a moved node after a `git clean` is not an edit. Pinned by
 tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
@@ -3683,6 +3683,7 @@ tests/init.test.ts (describe block "re-init over the hook body 1.2.0 actually sh
 tests/init.test.ts (describe block "re-init over the hook body 1.2.1 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.2.2 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.4.0 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.5.0 actually shipped"),
 tests/init.test.ts (describe block "init --hook from a linked worktree")
 and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
 
@@ -3699,9 +3700,11 @@ is exit 2 with no broken gate. As strong as before about the
 commit, and no claim about gates that ran. The 126 and 127 line keeps
 "NOTHING was checked": there conductor did not start, so it is true. The
 exit status is passed through as before. Changing the line changed the hook
-body, so the body 1.2.3 through 1.4.0 shipped is a released body in
+body, so the two bodies that had the old line with today's five recorded
+lines, the one 1.2.3 through 1.4.0 shipped and 1.5.0's, are released bodies in
 `PREVIOUS_HOOK_SHA256` (above), kept byte for byte as
-tests/fixtures/hooks/conductor-1.4.0-pre-commit.sh: with no manifest an
+tests/fixtures/hooks/conductor-1.4.0-pre-commit.sh and
+tests/fixtures/hooks/conductor-1.5.0-pre-commit.sh: with no manifest an
 unedited one is updated in place, an edited one is still refused, and one
 the manifest records is updated or reverted as before, since the manifest
 holds the digest of the file as it was written. The marker line is
@@ -3712,9 +3715,13 @@ new hooks alike. Pinned by tests/init.test.ts
 "is the previous body, not the current one, and carries the marker and the old exit 2 line",
 "updates a 1.4.0 hook with %s and no manifest in place, rather than refusing it as edited",
 "updates a 1.4.0 hook the manifest records, and a revert then removes the new one",
-"reverts a 1.4.0 hook the manifest records without re-running init first" and
-"still refuses a 1.4.0 hook somebody edited with %s, with no manifest").
-Not pinned: no test runs the 1.4.0 body itself as a hook.
+"reverts a 1.4.0 hook the manifest records without re-running init first",
+"still refuses a 1.4.0 hook somebody edited with %s, with no manifest",
+"updates a 1.5.0 hook with %s and no manifest in place, rather than refusing it as edited",
+"updates a 1.5.0 hook the manifest records, and a revert then removes the new one",
+"reverts a 1.5.0 hook the manifest records without re-running init first" and
+"still refuses a 1.5.0 hook somebody edited with %s, with no manifest, and leaves it as it was").
+Not pinned: no test runs the 1.4.0 or the 1.5.0 body itself as a hook.
 
 A `core.hooksPath` naming a directory that does not exist is said out loud
 by init: in the hooks-path-outside-repository guidance, and in the write
@@ -7948,7 +7955,7 @@ scripts/tests/summary.test.mjs
 The summary checks the sum and shows nothing when it is wrong
 (scripts/lib/summary.mjs#namedAddUp): either K is what the named lines stand
 for (or 999, for a line that stands for more) and K and M add up to B, or, in
-the form conductors through 1.4.0 print, K is the number of lines and what
+the form conductors through 1.5.0 print, K is the number of lines and what
 the lines stand for plus M is B at most; with no K there is no M and the
 lines stand for all of B. Nor may the lines named for one gate stand for more
 than its gate line counts. What it cannot tell: when every named line stands
@@ -8138,7 +8145,7 @@ finding marked blocking` in place of the count).
   preview header on, or cuts the report itself, so it sets the lines that end
   the report aside first and puts them back under what is left, inside the
   same limit (scripts/lib/pr-comment.mjs#truncateReport). A released poster,
-  1.4.0 and earlier, does not: over its limit it drops them with the preview
+  1.5.0 and earlier, does not: over its limit it drops them with the preview
   or with the end of the report.
 - WORDS ONLY, AND A CLOSED SHAPE: a role, a product, a count, two flags
   `run` has and the one address. The exit code, the token, the findings and

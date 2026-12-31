@@ -1646,7 +1646,7 @@ const FIRST_K_MAX = 999;
  *
  * - K and M count findings: K is what the lines stand for (or FIRST_K_MAX,
  *   when one line stands for more) and K + M is B.
- * - A conductor through 1.4.0: K and M count lines. K is the lines there are,
+ * - A conductor through 1.5.0: K and M count lines. K is the lines there are,
  *   and each of the M left stands for one finding or more, so what the lines
  *   stand for plus M is B at most.
  *
