@@ -14,7 +14,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
-## [1.5.0] - 2027-01-03
+## [1.5.0] - 2026-12-30
 
 **A minor release: the Action's three gate defaults move, each of the four
 version inputs gets a version floor that holds on every event, and `conductor run`,
