@@ -17,6 +17,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 ### Changed
 
 - The README recipes, docs/adopter-runbook.md and the reusable workflow `.github/workflows/gates.yml` now name the Action of v1.6.0 by commit id (from v1.5.0).
+- Documentation only: the README's caller example for the reusable workflow now names a commit, the one on `main` where the workflow first names the Action of v1.6.0, where it showed a placeholder. The workflow has been run on a GitHub-hosted runner from a calling repository, on a same-repository pull request: with no findings the verdict was `pass`; with four blocking findings and `advisory: true` it was `advisory-blocked (4)`, the job stayed green, the comment was updated in place, and a later job of the caller read the `verdict` output. Not yet run: a pull request from a fork, a gate that could not run, a runner other than Linux X64, and `install-external-gates: false`. The README says so in place of "has not yet been run".
 
 ## [1.6.0] - 2026-12-30
 
