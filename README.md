@@ -175,7 +175,7 @@ jobs:
           echo "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108  $bin/osv-scanner" | sha256sum -c -
           chmod +x "$bin/osv-scanner"
           echo "$bin" >> "$GITHUB_PATH"
-      - uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+      - uses: vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0
         with:
           stage: ${{ github.event_name == 'push' && 'push' || 'ci' }}
       - uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
@@ -265,7 +265,7 @@ Node 22.23.4 and git 2.39.5. Anything else is marked as not verified.
 
 **Node 22 or later.** `package.json` declares `"node": ">=22"` in
 `engines`. Of the gate versions the Action pins by default, dep-guard 0.24.0
-declares `>=22` and vault-guard 1.16.0 `>=22.0.0`; intent-guard 1.14.0
+declares `>=22` and vault-guard 1.17.0 `>=22.0.0`; intent-guard 1.15.0
 declares no `engines`. This repository's CI runs on Node 22.x, its release
 job and the recipes in this README pin 22.23.4. Under the Action the floor
 is also npm's: `action.yml` refuses an npm older than 10.5.2, which rules
@@ -509,10 +509,10 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 1.5.0
+   conductor 1.6.0
    verdict-token: blocked (1)
    gate dependencies (dep-guard 0.24.0): ran, exit 0, 0 blocking
-   gate secrets (vault-guard 1.16.0): ran, exit 1, 1 blocking
+   gate secrets (vault-guard 1.17.0): ran, exit 1, 1 blocking
    gate intent (intent-guard): skipped (deferred to stage ci)
    findings: 1 (1 blocking):
    finding: BLOCKING vault-guard vault-guard/anthropic jest.config.mjs:14: Possible secret of type 'anthropic'
@@ -523,7 +523,7 @@ required.
      threshold medium   suppressed 0   ignored 0
      mode staged   corpusBuiltAt 2026-09-20T06:16:40.340Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
 
-   secrets  vault-guard 1.16.0  exit 1  105ms  via vault-guard on path
+   secrets  vault-guard 1.17.0  exit 1  105ms  via vault-guard on path
      BLOCKING  critical  vault-guard/anthropic  jest.config.mjs:14:12
          Possible secret of type 'anthropic'
      threshold medium   suppressed 0   ignored not reported
@@ -911,8 +911,8 @@ request being judged, and the version-pin protection described above
 "protects nothing" against a tree that controls its own judge (the
 validate step's own comment in `action.yml` says so in those words). A tag
 moves when someone pushes it. Name this action by owner and the full commit
-SHA instead. The recipes in this README name v1.4.0 that way, as
-`vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0`.
+SHA instead. The recipes in this README name v1.5.0 that way, as
+`vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0`.
 
 ```yaml
 name: guardrails
@@ -935,7 +935,7 @@ jobs:
           node-version: '22.23.4'
           package-manager-cache: false
       - id: conductor
-        uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+        uses: vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0
         with:
           output: conductor.sarif
       - uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
@@ -1056,7 +1056,7 @@ jobs:
       # installs those itself, globally. Leave conductor-version unset so the
       # umbrella is the default in the pinned action.yml.
       - id: conductor
-        uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+        uses: vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0
         with:
           output: conductor.sarif
           # The gate versions are left out on purpose: the defaults travel
@@ -1183,10 +1183,10 @@ above and below say more about each.
 | `spec` | empty | An explicit spec for the intent gate, outranking a `Spec:` line and the branch-name convention. |
 | `output` | `conductor.sarif` | Where to write the SARIF log, relative to `working-directory`. |
 | `working-directory` | `.` | The repository root, when the checkout is not at the workspace root. |
-| `conductor-version` | `1.5.0` | The exact umbrella version to install. Leave it unset. |
+| `conductor-version` | `1.6.0` | The exact umbrella version to install. Leave it unset. Below `1.5.0` is refused on every event. |
 | `dep-guard-version` | `0.24.0` | The exact dep-guard version to install. Leave it unset unless pinning forward. Below `0.24.0` is refused on every event. |
-| `vault-guard-version` | `1.16.0` | The exact vault-guard version to install. Same rule; below `1.16.0` is refused on every event. |
-| `intent-guard-version` | `1.14.0` | The exact intent-guard version to install. Same rule; below `1.14.0` is refused on every event. |
+| `vault-guard-version` | `1.17.0` | The exact vault-guard version to install. Same rule; below `1.16.0` is refused on every event. |
+| `intent-guard-version` | `1.15.0` | The exact intent-guard version to install. Same rule; below `1.14.0` is refused on every event. |
 | `pr-comment` | `false` | Exactly `true` posts the text report as a sticky pull request comment. Needs `pull-requests: write`. |
 | `pr-comment-marker` | empty | A distinct marker per invocation when the Action runs more than once on one pull request. |
 | `advisory` | `false` | Exactly `true` makes a blocking finding exit 0; a gate that could not run still exits 2. |
@@ -1335,7 +1335,7 @@ jobs:
         # seconds) plus 300 seconds for the preview, rounded up. A step
         # timeout below that can kill a full gitleaks scan and leave no verdict.
         timeout-minutes: 30
-        uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+        uses: vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0
         with:
           pr-comment: true
           advisory: true
@@ -1493,11 +1493,12 @@ jobs:
 ```
 
 **`<40-character SHA>` is a placeholder, and this README prints no commit id
-for it yet.** The workflow file is in no released tag so far, and a commit
-id that does not contain the file would fail to resolve. Use the full id of
-a commit on this repository's `main` branch that contains
-`.github/workflows/gates.yml`, and write the release its Action step names
-in the trailing comment. Which release that is: the workflow names the
+for it yet.** v1.6.0 is the first release whose tag contains the workflow
+file, and a commit id that does not contain it, such as an earlier tag's,
+fails to resolve. Use the full id of a commit on this repository's `main`
+branch that contains `.github/workflows/gates.yml`, and write the release
+its Action step names in the trailing comment. Which release that is: the
+workflow names the
 Action by the commit id of the last released tag, with the version in a
 comment, so the workflow at a release's own tag commit still runs the
 Action of the release before it. The commit to call is one where that line
@@ -1703,7 +1704,7 @@ step and add `pull-requests: write` to the job's `permissions`:
       # the pull request runs before the action in this job: no install, build
       # or test step here; those belong in a separate job. ...
       - id: conductor
-        uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+        uses: vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0
         with:
           output: conductor.sarif
           pr-comment: true
@@ -1726,7 +1727,7 @@ gates step passed or failed, since a blocking run is the one an advisory
 check most needs a developer to actually see.
 
 **What the comment looks like.** First a short summary for a person to read
-(unreleased; see the CHANGELOG): a heading with the verdict in words and
+(since v1.4.0; see the CHANGELOG): a heading with the verdict in words and
 the counts, the report's own lines about the run as a whole (a pull
 request that changes the rules it is judged by, by proposing control
 changes or deleting the policy, is listed first, under its own title, and
@@ -1845,7 +1846,7 @@ summary):
 conductor verdict: blocked (1)
 
 gate dependencies (dep-guard 0.24.0): ran, exit 0, 0 blocking
-gate secrets (vault-guard 1.16.0): ran, exit 1, 1 blocking
+gate secrets (vault-guard 1.17.0): ran, exit 1, 1 blocking
 gate vulnerabilities (osv-scanner version unknown): did not run (binary-missing)
 
 findings: 14 (12 blocking), the first 10:
@@ -1986,12 +1987,12 @@ per pull request.
 
 ```yaml
       - id: conductor-package-a
-        uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+        uses: vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0
         with:
           pr-comment: true
           pr-comment-marker: 'package-a'
       - id: conductor-package-b
-        uses: vaultcompasshq/conductor@815242c75a157a7351acaf0c45274ef251be8289 # v1.4.0
+        uses: vaultcompasshq/conductor@c664c2c93635883124ae78fbf4d523913af7ab9b # v1.5.0
         with:
           pr-comment: true
           pr-comment-marker: 'package-b'

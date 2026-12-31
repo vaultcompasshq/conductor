@@ -65,7 +65,7 @@ inputs:
       morning of the run. The pin is only as protected as the workflow file
       is; see the note above the install step. A value below 1.5.0 is
       refused on every event.
-    default: 1.5.0
+    default: 1.6.0
   dep-guard-version:
     description: >-
       The exact version of the dependency gate this action installs. Same
@@ -76,12 +76,12 @@ inputs:
     description: >-
       The exact version of the secrets gate this action installs. Same rule
       as conductor-version. A value below 1.16.0 is refused on every event.
-    default: 1.16.0
+    default: 1.17.0
   intent-guard-version:
     description: >-
       The exact version of the intent gate this action installs. Same rule as
       conductor-version. A value below 1.14.0 is refused on every event.
-    default: 1.14.0
+    default: 1.15.0
   pr-comment:
     description: >-
       Set to exactly "true" to post conductor's own text report as a pull
@@ -389,8 +389,8 @@ runs:
         # THE TESTED VERSIONS THIS TAG SHIPS, and they move with the pins
         # above. One constant serving both is how raising one silently raises
         # the other. As of this tag dep-guard shows the difference: its constant
-        # here is 0.24.0, floor 0.10.1; vault-guard 1.16.0, floor 1.9.1;
-        # intent-guard 1.14.0, floor 1.8.1. Raising a constant need not raise one.
+        # here is 0.24.0, floor 0.10.1; vault-guard 1.17.0, floor 1.9.1;
+        # intent-guard 1.15.0, floor 1.8.1. Raising a constant need not raise one.
         # (The FLOOR constants below the TAG ones are a third thing again: what
         # this action installs on ANY event. See the check after the
         # pull-request rule.)
@@ -411,24 +411,25 @@ runs:
         # read-only token, no secrets), and a test holds it to being the only
         # one.
         TAG_CONDUCTOR_MAJOR=1
-        TAG_CONDUCTOR_MINOR=5
+        TAG_CONDUCTOR_MINOR=6
         TAG_CONDUCTOR_PATCH=0
         TAG_DEP_GUARD_MAJOR=0
         TAG_DEP_GUARD_MINOR=24
         TAG_DEP_GUARD_PATCH=0
         TAG_VAULT_GUARD_MAJOR=1
-        TAG_VAULT_GUARD_MINOR=16
+        TAG_VAULT_GUARD_MINOR=17
         TAG_VAULT_GUARD_PATCH=0
         TAG_INTENT_GUARD_MAJOR=1
-        TAG_INTENT_GUARD_MINOR=14
+        TAG_INTENT_GUARD_MINOR=15
         TAG_INTENT_GUARD_PATCH=0
         # THE OLDEST UMBRELLA AND THE OLDEST OF EACH GATE THIS ACTION INSTALLS,
-        # ON ANY EVENT. Separate from the TAG constants above even though, as
-        # of this tag, each holds the same number: a later tag that ships a
-        # newer umbrella or gate raises its TAG constant and leaves the floor
-        # where it is, unless that release too is one an older version must
-        # not stand in for. The check that reads these comes after the
-        # pull-request rule and says why they exist.
+        # ON ANY EVENT. Separate from the TAG constants above, though in
+        # v1.5.0 each pair held the same number and dep-guard's still does: a
+        # tag that ships a newer umbrella or gate raises its TAG constant and
+        # leaves the floor where it is, as this one does, unless that release
+        # too is one an older version must not stand in for. The check that
+        # reads these comes after the pull-request rule and says why they
+        # exist.
         FLOOR_CONDUCTOR_MAJOR=1
         FLOOR_CONDUCTOR_MINOR=5
         FLOOR_CONDUCTOR_PATCH=0
@@ -547,9 +548,10 @@ runs:
         #
         # THE UMBRELLA TOO. conductor-version has a floor for the same reason:
         # an older umbrella chosen through the input would run without the
-        # checks this tag relies on. As of this tag its floor is the version
-        # the tag ships. The umbrella is not a gate, so the message names it
-        # as the umbrella; the three gate messages are worded as before.
+        # checks this tag relies on. Its floor is 1.5.0, the first release that
+        # had one, and not the version this tag ships. The umbrella is not a
+        # gate, so the message names it as the umbrella; the three gate
+        # messages are worded as before.
         #
         # THE SAME COMPARISON, pin_not_backward, so this too accepts only what
         # is provably new enough: a comparison that errors leaves pin_ok at 0

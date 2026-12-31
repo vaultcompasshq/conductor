@@ -99,10 +99,11 @@ const VAULT_GUARD = new Set(
 const { RULE_IDS } = await import(new URL('../../dist/rule-ids.js', import.meta.url).href);
 
 /**
- * Codes listed ahead of the installed gates. action.yml installs dep-guard
- * 0.24.0 and vault-guard 1.16.0, each of which adds one note code, and the
- * devDependencies stay on 0.23.1 and 1.15.5 until those are on npm. A listed
- * code the installed gate does not have is otherwise a failure, so each of
+ * Codes listed ahead of the installed gates. dep-guard 0.24.0 and vault-guard
+ * 1.16.0 each added one note code, listed while the devDependencies were
+ * still on 0.23.1 and 1.15.5. The devDependencies have since moved to
+ * versions that have both, so nothing is excused today. A listed code the
+ * installed gate does not have is otherwise a failure, so each of
  * these is excused by name, and only while the installed gate is older than
  * the version that adds it: from that version on the gate has to have it like
  * every other entry. Nothing here excuses a code that is in neither list.
