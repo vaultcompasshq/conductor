@@ -570,6 +570,10 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     sha: string | null;
     /** The fetched tip, published only when the run moved past it. */
     baseTip: string | null;
+    /** Every verdict= line the step published. */
+    verdicts: string[];
+    /** What the step appended to the job summary. */
+    summary: string;
   } {
     const bin = tempDir();
     const fetchLogPath = path.join(tempDir(), 'git-fetch-calls.txt');
@@ -613,6 +617,8 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
 
     const githubOutput = path.join(tempDir(), 'github-output.txt');
     writeFileSync(githubOutput, '');
+    const githubSummary = path.join(tempDir(), 'github-summary.md');
+    writeFileSync(githubSummary, '');
 
     const result = spawnSync('bash', ['-c', fetchScript], {
       cwd: workdir,
@@ -620,6 +626,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       env: {
         PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
         GITHUB_OUTPUT: githubOutput,
+        GITHUB_STEP_SUMMARY: githubSummary,
         GITHUB_BASE_REF: 'main',
         GITHUB_SERVER_URL: `file://${serverFor.get(workdir) ?? '/nonexistent'}`,
         GITHUB_REPOSITORY: 'acme/widgets',
@@ -639,7 +646,17 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       pinLog: fileLines(pinLogPath),
       sha: shaLine === undefined ? null : shaLine.slice('sha='.length),
       baseTip: baseTipLine === undefined ? null : baseTipLine.slice('base-tip='.length),
+      verdicts: fileLines(githubOutput).filter((line) => line.startsWith('verdict=')),
+      summary: readFileSync(githubSummary, 'utf8'),
     };
+  }
+
+  /** A fetch step that stopped the run: failed, one verdict, one summary line, no commit id. */
+  function expectFetchCouldNotRun(run: ReturnType<typeof runFetchScript>, reason: string): void {
+    expect(run.status).toBeGreaterThan(0);
+    expect(run.sha).toBeNull();
+    expect(run.verdicts).toEqual(['verdict=could-not-run']);
+    expect(run.summary).toBe(`conductor verdict: could-not-run (the "Fetch the trust base" step failed: ${reason})\n\n`);
   }
 
   /**
@@ -948,6 +965,85 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     expect(run.status).not.toBe(0);
     expect(run.sha).toBeNull();
     expect(run.output).toMatch(/does not name the commit that was just fetched/);
+  });
+
+  describe('a fetch step that stops the run says could-not-run', () => {
+    it('a base branch that cannot be fetched: the branch name never reaches the summary', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir, { GITHUB_BASE_REF: 'no-such-`branch`' });
+      expect(run.output).toContain('no-such-`branch`');
+      expectFetchCouldNotRun(
+        run,
+        'the fetch of the base branch failed; things to check are permissions: contents: read on the job, the network, and that the branch still exists'
+      );
+      expect(run.tokenSeenBy).toEqual([]);
+    });
+
+    it('a stale private ref that cannot be removed', () => {
+      const { workdir } = makeShallowCheckout();
+      git(['update-ref', PRIVATE_REF, git(['rev-parse', 'HEAD'], workdir).trim()], workdir);
+      expectFetchCouldNotRun(
+        runFetchScript(workdir, {}, { failUpdateRef: true }),
+        'an earlier refs/conductor/trust-base in the checkout could not be removed'
+      );
+    });
+
+    it('a private ref that does not name the fetched commit', () => {
+      const { workdir } = makeShallowCheckout();
+      const crafted = git(['rev-parse', 'HEAD'], workdir).trim();
+      expectFetchCouldNotRun(
+        runFetchScript(workdir, {}, { afterFetch: `"$REAL_GIT" update-ref ${PRIVATE_REF} ${crafted}` }),
+        'refs/conductor/trust-base does not name the commit that was fetched'
+      );
+    });
+
+    it('a stop no message covers (an unbound variable)', () => {
+      const { workdir } = makeShallowCheckout();
+      // Bash reads an unset GITHUB_REPOSITORY only inside the fetch subshell,
+      // so the variable dropped here is the token's, read by the step itself.
+      const script = fetchScript.replace('fetch_token="$TRUST_BASE_TOKEN"', 'fetch_token="$NO_SUCH_VARIABLE"');
+      expect(script).not.toBe(fetchScript);
+      const output = path.join(tempDir(), 'output.txt');
+      const summary = path.join(tempDir(), 'summary.md');
+      writeFileSync(output, '');
+      writeFileSync(summary, '');
+      const result = spawnSync('/bin/bash', ['-c', script], {
+        cwd: workdir,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, TRUST_BASE_TOKEN: TOKEN },
+      });
+      expect(result.status).toBeGreaterThan(0);
+      expect(readFileSync(output, 'utf8')).toBe('verdict=could-not-run\n');
+      expect(readFileSync(summary, 'utf8')).toBe(
+        'conductor verdict: could-not-run (the "Fetch the trust base" step failed: it stopped before it finished, and the job log has the reason)\n\n'
+      );
+    });
+
+    it('a commit id that cannot be published: fails, with the summary line', () => {
+      const { workdir } = makeShallowCheckout();
+      const result = runFetchScript(workdir, { GITHUB_OUTPUT: tempDir() });
+      expect(result.status).toBeGreaterThan(0);
+      expect(result.summary).toBe(
+        'conductor verdict: could-not-run (the "Fetch the trust base" step failed: the trust base commit could not be recorded for the later steps)\n\n'
+      );
+    });
+
+    it('with both runner files unwritable: still fails, with its reason in the log', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir, {
+        GITHUB_REPOSITORY: 'acme/no-such-repo',
+        GITHUB_OUTPUT: tempDir(),
+        GITHUB_STEP_SUMMARY: tempDir(),
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toMatch(/::error::conductor: the base branch main could not be fetched/);
+    });
+
+    it('a fetch that finishes writes no verdict and no summary line', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir);
+      expect([run.status, run.verdicts, run.summary]).toEqual([0, [], '']);
+    });
   });
 
   it('no git call in the fetch step inherits the token: only the fetch subshell has it, as the extraheader (N6)', () => {
@@ -1393,7 +1489,11 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
         expect(run.status).toBe(1);
         expect(run.output).toContain('holds HEAD and refs (or commondir)');
         expect(run.pinLog).toEqual([]);
-        expect(run.sha).toBeNull();
+        expect(run.fetchLog).toEqual([]);
+        expectFetchCouldNotRun(
+          run,
+          'working-directory, or a directory above it, holds files git can read as a repository of its own'
+        );
       });
 
       it('publishes nothing when the checkout does not contain the pull request', () => {
@@ -1408,9 +1508,18 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
           const run = runFetchScript(workdir, pullRequestEnv(moved));
           expect(run.status).toBe(1);
           expect(run.output).toContain('does not contain this pull request');
-          expect(run.sha).toBeNull();
+          expect(run.output).toContain(moved.h);
+          expectFetchCouldNotRun(run, 'the checked-out commit does not contain this pull request');
           expect(run.fetchLog).toEqual([]);
           expect(run.tokenSeenBy).toEqual([]);
+        }
+      });
+
+      it('gives fail a message and a summary reason of fixed words at every call', () => {
+        const calls = fetchScript.replace(/\\\n\s*/g, '').split('\n').filter((line) => /^\s*fail\s/.test(line));
+        expect(calls.length).toBeGreaterThan(5);
+        for (const call of calls) {
+          expect(call).toMatch(/^\s*fail "[^"]+" '[^']+'$/);
         }
       });
 
@@ -1646,6 +1755,18 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       expect(run.status).not.toBe(0);
       expect(run.sha).toBeNull();
       expect(resolves(PRIVATE_REF, workdir)).toBe(false);
+    });
+
+    it.each([
+      ['fails', 'exit 1', 'refs/conductor/trust-base could not be moved to the commit the merge ref was built from'],
+      ['does nothing', 'exit 0', 'refs/conductor/trust-base does not name the commit it was moved to'],
+    ])('a repoint that %s says could-not-run', (_name, shim, reason) => {
+      const moved = makeMovedBase();
+      const workdir = checkoutAt(moved, moved.m0);
+      const run = runFetchScript(workdir, pullRequestEnv(moved), {
+        shimLine: `if [ "$1" = "update-ref" ] && [ "$3" != "-d" ]; then ${shim}; fi`,
+      });
+      expectFetchCouldNotRun(run, reason);
     });
 
     describe('end to end, through the built CLI', () => {
@@ -3275,6 +3396,8 @@ describe('action.yml: the verdict token from the gates step', () => {
      * (while printing the flag, so only the exit status can give it away).
      */
     help?: 'format-only' | 'exits-1';
+    /** A conductor that cannot be started: not there, or there and not executable. */
+    unstartable?: 'missing' | 'not-executable';
     /** What the run writes to the report path; undefined means it writes nothing. */
     body?: string;
     /** What the run writes to the --output (SARIF) path; undefined means it writes nothing. */
@@ -3348,7 +3471,7 @@ describe('action.yml: the verdict token from the gates step', () => {
         '',
       ].join('\n')
     );
-    chmodSync(shim, 0o755);
+    chmodSync(shim, options.unstartable === 'not-executable' ? 0o644 : 0o755);
     const githubOutput = path.join(dir, 'github-output.txt');
     writeFileSync(githubOutput, '');
     const summary = path.join(dir, 'summary.md');
@@ -3356,7 +3479,7 @@ describe('action.yml: the verdict token from the gates step', () => {
 
     const env: Record<string, string> = {
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
-      CONDUCTOR_BIN: shim,
+      CONDUCTOR_BIN: options.unstartable === 'missing' ? path.join(dir, 'no-such-conductor') : shim,
       GITHUB_OUTPUT: githubOutput,
       GITHUB_EVENT_PATH: '',
       GITHUB_BASE_REF: '',
@@ -4747,8 +4870,47 @@ describe('action.yml: the verdict token from the gates step', () => {
           expect(run.argv).not.toContain('--text-report');
           expect(run.runs).toBe(1);
           expect(outputLines(run)).toContain('report-fallback=true');
-          expect(outputLines(run).some((line) => line.startsWith('verdict='))).toBe(false);
+          // A failed help and a run that exits 2 is could-not-run, below.
+          const verdicts = help === 'exits-1' && exit === 2 ? ['verdict=could-not-run'] : [];
+          expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(verdicts);
         }
+      }
+    });
+
+    const CANNOT_START_LINE =
+      'conductor verdict: could-not-run (the "Run the gates" step failed: conductor failed its help request, and its run then ended with an exit status other than 0 or 1; the job log has its output)\n\n';
+
+    it.each([2, 126, 127])('a help that fails and a run that exits %i: could-not-run, one summary line, and the status kept', (exit) => {
+      const run = runGatesForVerdict({ help: 'exits-1', exit });
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(['verdict=could-not-run']);
+      expect(run.summary).toBe(CANNOT_START_LINE);
+      expect(steps.find((step) => step.id === 'gates')?.name).toBe('Run the gates');
+    });
+
+    it.each([
+      ['missing', 127],
+      ['not-executable', 126],
+    ] as const)('a conductor that cannot be started (%s) says could-not-run, and the step exits %i', (unstartable, exit) => {
+      const run = runGatesForVerdict({ unstartable, exit: 0 });
+      expect(run.runs).toBe(0);
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(['verdict=could-not-run']);
+      expect(run.summary).toBe(CANNOT_START_LINE);
+    });
+
+    it.each([0, 1])('a help that fails and a run that exits %i: an empty verdict, no summary line, and the status kept', (exit) => {
+      const run = runGatesForVerdict({ help: 'exits-1', exit });
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual([]);
+      expect(run.summary).toBe('');
+    });
+
+    it('a conductor that cannot be started keeps its status when the summary is unset or cannot be written', () => {
+      for (const summaryPath of ['none', tempDir()]) {
+        const run = runGatesForVerdict({ help: 'exits-1', exit: 127, summaryPath });
+        expect(run.status).toBe(127);
+        expect(outputLines(run)).toContain('verdict=could-not-run');
       }
     });
 

@@ -1596,7 +1596,21 @@ detail line directly under a finding (or the clearing steps), indented
 deeper than it. Every gate note is
 in one of two closed lists, the notes listed under "Limits of this run" in
 their own words and the notes left in the full report, or there is no
-summary. The summary never says a run has no limits: with nothing to list
+summary. A note id that one gate gives more than once is one line there,
+with how many notes it stands for and their message
+(`- dependencies (dep-guard), note multiple-lockfiles, 4 times: ...`), and
+when the messages are not all the same it says that the one shown is the
+first (`4 times, the first: ...`). Two gates never share a line. In the
+comment, each note is still on its own line in the collapsed report under
+the summary, cut there only past 4000 characters, or lost with the end of a
+report too long for a comment. Without the comment (`pr-comment` is off by
+default, and a run that is not for a pull request has none) the job summary
+has the folded line and not the report, and the job log does not print the
+report. The SARIF log has conductor's own notes and intent-guard's warning,
+not the other gate notes, so for a repeated dep-guard or vault-guard note
+only the first message is shown on such a run. Turn `pr-comment` on, or run
+`conductor run --verbose` yourself, to read each one. At most ten lines are listed, and the line
+after them counts the notes left out. The summary never says a run has no limits: with nothing to list
 there is no Limits block, and it always ends with the sentence that it is a
 short reading of the report, which is the record.
 Text the pull request chose (a path, a package, a rule id, a note) is shown
@@ -1682,11 +1696,23 @@ line on the job summary, `conductor verdict: advisory-blocked (1)`, and as the
 Action's `verdict` output, spelled exactly as the report's second line spells
 it (`steps.conductor.outputs.verdict`). It is flattened to one line before it
 goes to either. It is a label for conductor's own exit decision, and the
-step's exit status is conductor's own in every state. When the gate packages
-could not be verified and no gate ran, the summary says
+step's exit status is conductor's own in every state. When a step before the
+gates fails, no gate runs, the job fails, the summary says
 `conductor verdict: could-not-run (<reason>)` and the output is
-`could-not-run`. The output is empty when the installed `conductor-version`
-predates the token.
+`could-not-run`. That covers a refused input, an npm that is missing or too
+old, a failed `npm install`, a failed signature audit, a base branch that
+could not be fetched, a `working-directory` inside files git can read as a
+repository of their own and a checkout that does not contain the pull
+request, for example `conductor verdict: could-not-run (the
+"Install the gates outside the workspace" step failed: npm install of the
+gate packages failed, and the npm output is in the job log)`. The same line
+and output are written when the installed conductor fails its help request
+and its run then exits with a status other than 0 or 1, as one that cannot
+be started does; the step keeps that status. The output is empty when the
+installed `conductor-version` predates the token, or when its help request
+failed and its run then exited 0 or 1. It is also empty when the runner
+could not start a step at all (a `working-directory` that does not exist) or
+killed one before it could write; the job is not green then.
 
 **The job summary names the gates and the findings too.** It starts with
 the same short summary as the comment, rendered by the same code

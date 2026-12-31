@@ -143,11 +143,11 @@ function main() {
   // failed, nothing was written, and an empty file was posted as though it
   // were a verdict.
   //
-  // The action now branches before this point and writes a could-not-run note
-  // itself, so this should be unreachable. Kept anyway, deliberately: that
-  // incident was three individually correct mechanisms composing into
-  // silence, and "unreachable by design" is exactly the kind of claim that
-  // decays without anyone noticing.
+  // The action writes a note of its own for the failures it branches on
+  // before this point. This is still reached: when the installed conductor
+  // fails its help request, the render step takes its fallback run, and a
+  // conductor that cannot start, or dies before writing, leaves the report
+  // file empty under that run's `|| true`.
   if (reportText.trim() === '') {
     reportText =
       'conductor: the gate could not produce a report for this pull request, so ' +
