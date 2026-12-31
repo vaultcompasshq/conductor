@@ -1700,8 +1700,10 @@ step's exit status is conductor's own in every state. When a step before the
 gates fails, no gate runs, the job fails, the summary says
 `conductor verdict: could-not-run (<reason>)` and the output is
 `could-not-run`. That covers a refused input, an npm that is missing or too
-old, a failed `npm install`, a failed signature audit and a base branch that
-could not be fetched, for example `conductor verdict: could-not-run (the
+old, a failed `npm install`, a failed signature audit, a base branch that
+could not be fetched, a `working-directory` inside files git can read as a
+repository of their own and a checkout that does not contain the pull
+request, for example `conductor verdict: could-not-run (the
 "Install the gates outside the workspace" step failed: npm install of the
 gate packages failed, and the npm output is in the job log)`. The same line
 and output are written when the installed conductor fails its help request

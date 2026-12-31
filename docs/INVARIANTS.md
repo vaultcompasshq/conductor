@@ -6302,6 +6302,7 @@ nothing here is a verdict. The reason is in the job log." The gates step's own
 after the fetch step succeeds, which publishes a checked commit id.
 Pinned by tests/action-could-not-run.test.ts ("an input that is not an exact version: names every such input and never its value",
 "a backward pin on a pull request: names every such input",
+"an input below its floor off a pull request: names every such input and never its value",
 "a trust-base input on a pull request: names the input and never its value",
 "a stop no message covers (an unbound variable): still could-not-run, and still a failure",
 "a failed npm install: its exit status is kept and its output never reaches the summary or the outputs",
@@ -6312,6 +6313,9 @@ Pinned by tests/action-could-not-run.test.ts ("an input that is not an exact ver
 "feeds the verdict output, after the gates step"), under the bash on PATH and
 the system bash; by tests/action.test.ts
 ("a base branch that cannot be fetched: the branch name never reaches the summary",
+"makes no git call in a directory that holds HEAD and %s",
+"publishes nothing when the checkout does not contain the pull request",
+"gives fail a message and a summary reason of fixed words at every call",
 "a repoint that %s says could-not-run",
 "a help that fails and a run that exits %i: could-not-run, one summary line, and the status kept",
 "a conductor that cannot be started (%s) says could-not-run, and the step exits %i" and

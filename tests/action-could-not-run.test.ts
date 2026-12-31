@@ -129,6 +129,17 @@ describe.each(SHELLS)('the validate step that stops a run says could-not-run, un
     );
   });
 
+  it('an input below its floor off a pull request: names every such input and never its value', () => {
+    const run = validate({ CONDUCTOR_VERSION: '0.0.1', DEP_GUARD_VERSION: '0.0.2' });
+    expect(run.status).toBe(1);
+    expect(run.log).toContain('0.0.1');
+    expectCouldNotRun(
+      run,
+      'validate',
+      'an input names a version older than the oldest one this action tag installs (conductor-version, dep-guard-version)'
+    );
+  });
+
   it('a trust-base input on a pull request: names the input and never its value', () => {
     const run = validate({ GITHUB_BASE_REF: 'main', TRUST_BASE: 'refs/heads/`x`' });
     expect(run.status).toBe(1);

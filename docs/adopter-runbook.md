@@ -430,10 +430,13 @@ line near the top of the report:
 
 The action can also fail before conductor runs: the validate step refuses a
 version input that is not an exact version, a version input pinned below
-what the action tag ships (on a pull request), and the `trust-base` input on
+what the action tag ships (on a pull request) or below the oldest version it
+installs (on any event), and the `trust-base` input on
 a pull request. All of these are under
 [The Action](../README.md#the-action). The install of the gate packages and
-the fetch of the base branch can fail too. On every one of these the
+the fetch of the base branch can fail too, and the fetch step refuses a
+`working-directory` inside files git can read as a repository of their own
+and a checkout that does not contain the pull request. On every one of these the
 `verdict` output is `could-not-run`, the job is red, and the job summary has
 one line naming the step and the reason in place of a report:
 

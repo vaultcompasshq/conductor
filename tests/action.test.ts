@@ -1489,7 +1489,11 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
         expect(run.status).toBe(1);
         expect(run.output).toContain('holds HEAD and refs (or commondir)');
         expect(run.pinLog).toEqual([]);
-        expect(run.sha).toBeNull();
+        expect(run.fetchLog).toEqual([]);
+        expectFetchCouldNotRun(
+          run,
+          'working-directory, or a directory above it, holds files git can read as a repository of its own'
+        );
       });
 
       it('publishes nothing when the checkout does not contain the pull request', () => {
@@ -1504,9 +1508,18 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
           const run = runFetchScript(workdir, pullRequestEnv(moved));
           expect(run.status).toBe(1);
           expect(run.output).toContain('does not contain this pull request');
-          expect(run.sha).toBeNull();
+          expect(run.output).toContain(moved.h);
+          expectFetchCouldNotRun(run, 'the checked-out commit does not contain this pull request');
           expect(run.fetchLog).toEqual([]);
           expect(run.tokenSeenBy).toEqual([]);
+        }
+      });
+
+      it('gives fail a message and a summary reason of fixed words at every call', () => {
+        const calls = fetchScript.replace(/\\\n\s*/g, '').split('\n').filter((line) => /^\s*fail\s/.test(line));
+        expect(calls.length).toBeGreaterThan(5);
+        for (const call of calls) {
+          expect(call).toMatch(/^\s*fail "[^"]+" '[^']+'$/);
         }
       });
 
