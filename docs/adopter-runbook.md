@@ -434,9 +434,39 @@ line near the top of the report:
 
 The action can also fail before conductor runs: the validate step refuses a
 version input that is not an exact version, a version input pinned below
-what the action tag ships (on a pull request), and the `trust-base` input on
+what the action tag ships (on a pull request) or below the oldest version it
+installs (on any event), and the `trust-base` input on
 a pull request. All of these are under
-[The Action](../README.md#the-action).
+[The Action](../README.md#the-action). The install of the gate packages and
+the fetch of the base branch can fail too, and the fetch step refuses a
+`working-directory` inside files git can read as a repository of their own
+and a checkout that does not contain the pull request. On every one of these the
+`verdict` output is `could-not-run`, the job is red, and the job summary has
+one line naming the step and the reason in place of a report:
+
+```
+conductor verdict: could-not-run (the "Validate the pinned versions" step failed: an input is not an exact version (dep-guard-version))
+conductor verdict: could-not-run (the "Install the gates outside the workspace" step failed: npm install of the gate packages failed, and the npm output is in the job log)
+conductor verdict: could-not-run (the "Fetch the trust base" step failed: the fetch of the base branch failed; things to check are permissions: contents: read on the job, the network, and that the branch still exists)
+```
+
+The words after `step failed:` differ by cause, and the job log has the
+detail. A failed signature audit has its own line, below. An installed
+conductor that the system cannot start (status 126 or 127), or whose run
+ends with a status other than 0 or 1 after a failed help request, gives the
+same output and this line:
+
+```
+conductor verdict: could-not-run (the "Run the gates" step failed: conductor failed its help request, and its run then ended with an exit status other than 0 or 1; the job log has its output)
+```
+
+One that starts, fails its help request and then exits 1 (a program that
+dies while Node loads it, say) leaves the `verdict` output empty and writes
+no such line. The job is red, and the job log has the reason. With
+`pr-comment: true`, the action runs conductor once more to render the
+comment; when that writes no report either, as with one that cannot start,
+the comment says that the gate could not produce a report and that nothing
+in it is a verdict, without the words could-not-run.
 
 ### When it is not the repository's fault
 
@@ -460,7 +490,10 @@ the runner or a service instead:
   once, and treat a repeat as real.`
 - **A step that fails outright**: the download or checksum in your own
   install step, the action's install of the gate packages, or its fetch of
-  the base branch. None of these has a reason code.
+  the base branch. None of these has a reason code from the table. For the
+  action's own two, the `verdict` output is `could-not-run` and the job
+  summary has the line shown above. A failure in your own install step stops
+  the job before the action starts, so there is no verdict and no line.
 
 conductor has no input that turns a could-not-run into a pass, on purpose:
 a run that could not look is not a clean run. **Re-running the failed job

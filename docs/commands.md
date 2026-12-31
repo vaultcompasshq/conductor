@@ -911,7 +911,15 @@ path or a package name as a `\uXXXX` escape. SARIF keeps the characters.
   anything is `could-not-run`, exit 2, whatever `enforce` says (the list is
   under `enforce` in [The policy file](policy-file.md)).
 - `blocked (N)`: exit 1. N as for `advisory-blocked`.
-- `could-not-run`: exit 2, a refused trust base included.
+- `could-not-run`: exit 2, a refused trust base included. The Action's
+  `verdict` output is also `could-not-run` when a step before the gates
+  failed (a refused input, the install, the signature audit, the fetch of the
+  base branch): no gate ran, `conductor run` was never started, and that
+  step's own failure is what fails the job. And when the installed conductor
+  failed its help request and its run then exited with a status other than 0
+  or 1, as one that the system cannot start does (126 or 127). One that
+  starts, fails its help request and then exits 1 leaves the output empty,
+  with the job red and the reason in the job log.
 - `proposal (N)` and `proposal-nothing-checked`: exit 0 on a
   [proposal](#a-proposal) run, where nothing was enforced. N is what would
   block once the proposed policy is on the base branch. Neither is a pass,
