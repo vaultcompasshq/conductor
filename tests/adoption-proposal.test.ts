@@ -625,7 +625,7 @@ describe('the adoption proposal trigger (issue 101)', () => {
       const calls = readFileSync(log, 'utf8').trim().split('\n');
       expect(calls.length).toBeGreaterThan(5);
       for (const call of calls) {
-        expect(call).toMatch(/^-c core\.useReplaceRefs=false -c core\.commitGraph=false [a-z]/);
+        expect(call).toMatch(/^-c core\.useReplaceRefs=false -c core\.commitGraph=false -c safe\.bareRepository=explicit [a-z]/);
       }
       // The reads the trigger rests on are among them.
       expect(calls.some((call) => / merge-base --all /.test(call))).toBe(true);
@@ -817,10 +817,10 @@ describe('the git a gate runs itself reads no replace ref either', () => {
   // ignore file covers the finding, and the gate went quiet.
   const GREP = (spawnSync('sh', ['-c', 'command -v grep'], { encoding: 'utf8' }).stdout ?? '').trim();
   const CAT = (spawnSync('sh', ['-c', 'command -v cat'], { encoding: 'utf8' }).stdout ?? '').trim();
-  // The two pins, old-style key=value, single quotes included. Appended to
+  // The three pins, old-style key=value, single quotes included. Appended to
   // GIT_CONFIG_PARAMETERS after exactly one space, or alone when the caller
   // value is unset or empty. git reads this channel after GIT_CONFIG_COUNT.
-  const PARAMETER_PINS = "'core.useReplaceRefs=false' 'core.commitGraph=false'";
+  const PARAMETER_PINS = "'core.useReplaceRefs=false' 'core.commitGraph=false' 'safe.bareRepository=explicit'";
 
   /**
    * A vault-guard that asks git, by name, what the trust base holds: quiet
@@ -1234,14 +1234,14 @@ describe('the git a gate runs itself reads no replace ref either', () => {
       return asked.status === 0 ? (asked.stdout ?? '').trim() : `git failed ${asked.status ?? 'none'}`;
     }
 
-    it('with GIT_CONFIG_PARAMETERS unset, the value is the two pins and git reads both keys false', () => {
+    it('with GIT_CONFIG_PARAMETERS unset, the value is the pins and git reads both keys false', () => {
       const env = gateChildEnv(base());
       expect(env.GIT_CONFIG_PARAMETERS).toBe(PARAMETER_PINS);
       expect(readsKey(env, 'core.useReplaceRefs')).toBe('false');
       expect(readsKey(env, 'core.commitGraph')).toBe('false');
     });
 
-    it('with GIT_CONFIG_PARAMETERS empty, the value is the two pins and git reads both keys false', () => {
+    it('with GIT_CONFIG_PARAMETERS empty, the value is the pins and git reads both keys false', () => {
       const env = gateChildEnv({ ...base(), GIT_CONFIG_PARAMETERS: '' });
       expect(env.GIT_CONFIG_PARAMETERS).toBe(PARAMETER_PINS);
       expect(readsKey(env, 'core.useReplaceRefs')).toBe('false');

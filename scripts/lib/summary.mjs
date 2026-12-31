@@ -94,6 +94,7 @@ const DEP_GUARD_LIFTED = [
   'audit-anchor-differs',
   'audit-limits',
   'audit-no-tamper-comparison',
+  'base-same-as-head',
   'check-single-name-only',
   'classification-input-unread',
   'delta-ambiguous-lock-entry',
@@ -217,6 +218,13 @@ export const NOT_LIFTED_NOTES = [
     why:
       'options.no-resolve in the policy was not passed to osv-scanner, because requirements files are always scanned ' +
       'direct-only; what that leaves out is said by the conductor/requirements-direct-only note, which is lifted',
+  },
+  {
+    id: 'baseline.entry_not_applied',
+    gate: 'secrets',
+    why:
+      'a baseline entry that was not applied (vault-guard 1.16.0): the finding it used to accept is reported like any ' +
+      'other finding and counted in the gate line, so the answer covers no less; the note says why it is reported again',
   },
 ];
 
