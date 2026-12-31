@@ -17,9 +17,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 
+import { buildProgram } from '../src/cli.js';
 import {
   NEXT_STEP_DOCS,
+  PREVIEW_HEADER,
   controlChangesPointer,
+  couldNotRunStepLines,
   gateSummaryLines,
   nextStepLines,
   renderText,
@@ -266,6 +269,28 @@ describe('what a next-step line points at', () => {
   });
 });
 
+describe("the README's Quick start", () => {
+  it('names only commands and flags the CLI has', () => {
+    const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    const start = readme.indexOf('\n## Quick start\n');
+    expect(start).toBeGreaterThan(-1);
+    const section = readme.slice(start, readme.indexOf('\n## ', start + 1));
+    // The lines of its sh block, without their comments, then the code spans in its prose.
+    const block = [...section.matchAll(/^conductor (.+?)(?: +#.*)?$/gm)].map((match) => match[1] as string);
+    const prose = section.replace(/^```[\s\S]*?^```$/gm, '').replace(/\s+/g, ' ');
+    const spans = [...prose.matchAll(/`conductor ([^`]+)`/g)].map((match) => match[1] as string);
+    expect(block).toEqual(['init --dry-run', 'init', 'run']);
+    expect(spans).toEqual(['run --stage commit', 'init --hook']);
+    for (const line of [...block, ...spans]) {
+      const [name, ...args] = line.split(' ');
+      const command = buildProgram().commands.find((candidate) => candidate.name() === name);
+      // Parsed by the CLI's own definition and not run: nothing left over, no flag it does not know.
+      expect([line, command?.parseOptions(args)]).toEqual([line, { operands: [], unknown: [] }]);
+      expect([undefined, 'commit', 'push', 'ci']).toContain(command?.opts().stage);
+    }
+  });
+});
+
 describe('the pull request comment of a blocked run', () => {
   it('leads with the same lines as before and carries the next-step lines in the full report', async () => {
     const posterPath: string = new URL('../scripts/lib/pr-comment.mjs', import.meta.url).href;
@@ -305,7 +330,7 @@ describe('action.yml: the step summary of a blocked run', () => {
   /** Runs the gates step for real against a conductor shim that writes this text report and exits as told. */
   function summaryFor(
     body: string,
-    options: { exit: number; advisory?: boolean; trustBase?: string; event?: string } = { exit: 1 }
+    options: { exit: number; advisory?: boolean; trustBase?: string; event?: string; script?: string } = { exit: 1 }
   ): { status: number; summary: string; output: string } {
     const dir = tempDir();
     const bin = path.join(dir, 'bin');
@@ -335,7 +360,7 @@ describe('action.yml: the step summary of a blocked run', () => {
     const summary = path.join(dir, 'summary.md');
     writeFileSync(githubOutput, '');
     writeFileSync(summary, '');
-    const result = spawnSync('bash', ['-c', gatesScript], {
+    const result = spawnSync('bash', ['-c', options.script ?? gatesScript], {
       cwd: dir,
       encoding: 'utf8',
       env: {
@@ -559,5 +584,189 @@ describe('action.yml: the step summary of a blocked run', () => {
     expect(wrong.summary).toContain(`${SUMMARY_HEAD}${SECRETS_SUMMARY}\n\n`);
     expect(wrong.summary).toContain('(could not be read from the report: its head block does not say where they are; read the report)');
     expect(wrong.summary).not.toContain(count.trimStart());
+  });
+
+  /**
+   * A run that could not run on a pull request that also changes a gate's
+   * `enabled` or `stage`, so its report carries the `what to do:` lines and a
+   * preview. The preview runs whatever the exit code is. `note` goes into the
+   * preview gate's section, to make the preview as long as a test needs.
+   */
+  const couldNotRunWithPreview = (note?: string): RunResult => {
+    const previewed = runWith('clean', 'clean').gates.filter((gate) => gate.role === 'secrets');
+    const gates =
+      note === undefined
+        ? previewed
+        : previewed.map((gate) => ({
+            ...gate,
+            run: { ...gate.run, diagnostics: Array.from({ length: 40 }, () => ({ code: 'a-note', message: note })) },
+          }));
+    return {
+      ...runWith('missing', 'blocks'),
+      trustBase: { ref: 'origin/main', policyChanged: true, refusal: null },
+      proposals: [{ product: 'conductor', role: null, line: 'policy changed in this pull request' }],
+      preview: { gates, findings: [], skipped: [], deferred: [], overBudget: [], threw: null },
+    } as unknown as RunResult;
+  };
+  const oldGatesScript = (version: string): string =>
+    readFileSync(path.join(FIXTURES, `action-${version}`, 'gates-step.sh'), 'utf8');
+
+  it.each([
+    ['this Action', gatesScript],
+    ['the Action of 1.1.0', oldGatesScript('v1.1.0')],
+    ['the Action of 1.2.3', oldGatesScript('v1.2.3')],
+  ])('copies the preview count line of a report conductor rendered on a run that could not run: %s', (_name, script) => {
+    const run = couldNotRunWithPreview();
+    expect(run.exitCode).toBe(2);
+    const report = renderText(run, { version: '9.9.9', verbose: true });
+    const published = summaryFor(report, { exit: 2, script });
+    expect(published.status).toBe(2);
+    expect(published.summary).toContain('conductor verdict: could-not-run\n');
+    expect(published.summary).toContain(
+      `preview under the proposed rules:\n\n${fenced(['preview: 1 gate(s), 0 finding(s), 0 could-not-run'])}`
+    );
+    // The step summary never carries the lines: only the report does.
+    expect(published.summary).not.toContain('what to do: ');
+    // Why it can: the header is two lines under the verdict line the pointer names, and the what to do lines close the report.
+    const lines = report.trimEnd().split('\n');
+    const verdictAt = Number(/; verdict at report line ([0-9]+)$/m.exec(report)?.[1]);
+    expect(lines[verdictAt - 1]).toMatch(/^verdict: exit 2, /);
+    expect(lines.slice(verdictAt, verdictAt + 2)).toEqual(['', PREVIEW_HEADER]);
+    expect(lines.slice(-3)).toEqual(['', ...couldNotRunStepLines(run)]);
+  });
+
+  it('shows the what to do lines of such a run in the comment, inside the full report, also when the preview is cut', async () => {
+    interface Poster {
+      buildCommentBody: (text: string) => string;
+    }
+    const posterPath: string = new URL('../scripts/lib/pr-comment.mjs', import.meta.url).href;
+    const summaryPath: string = new URL('../scripts/lib/summary.mjs', import.meta.url).href;
+    const { buildCommentBody } = (await import(posterPath)) as Poster;
+    const { buildSummary } = (await import(summaryPath)) as {
+      buildSummary: (text: string) => { built: boolean; reason?: string; lines: string[] };
+    };
+    for (const note of [undefined, 'y'.repeat(3000)]) {
+      const run = couldNotRunWithPreview(note);
+      const report = renderText(run, { version: '9.9.9', verbose: true });
+      const steps = couldNotRunStepLines(run);
+      expect(steps).toHaveLength(2);
+      const body = buildCommentBody(report);
+      const [lead, full] = body.split('<summary>Full report</summary>');
+      expect(lead).not.toContain('what to do: ');
+      expect(full).toContain(`\n\n${steps.join('\n')}\n`);
+      expect(full?.includes('(preview under the proposed rules omitted: ')).toBe(note !== undefined);
+      expect(full?.includes(PREVIEW_HEADER)).toBe(note === undefined);
+      expect(body.length).toBeLessThan(65536);
+      const summary = buildSummary(report);
+      expect([summary.built, summary.reason]).toEqual([true, undefined]);
+      expect(summary.lines.join('\n')).not.toContain('what to do: ');
+    }
+    // A released poster cuts from the preview header to the end, so over its limit it drops them with the
+    // preview; the verdict sentence above them stays.
+    const oldPoster = (await import(new URL('./fixtures/action-v1.2.3/pr-comment.mjs', import.meta.url).href)) as Poster;
+    const oldBody = oldPoster.buildCommentBody(renderText(couldNotRunWithPreview('y'.repeat(3000)), { version: '9.9.9', verbose: true }));
+    expect(oldBody).toContain('\nverdict: exit 2, ');
+    expect(oldBody).not.toContain('what to do: ');
+  });
+});
+
+/**
+ * First-hour dry run, 2026-12-25: a run that exits 2 because one gate could
+ * not run printed no next step at all, though two other gates had blocking
+ * findings. The head block stays as it was (no next-step line on exit 2, the
+ * shape the Action's readers hold); the report says what to do under its
+ * closing verdict sentence instead, the gate that could not run first.
+ */
+describe('what a run that could not run says to do', () => {
+  const summaryPath: string = new URL('../scripts/lib/summary.mjs', import.meta.url).href;
+  const COULD_NOT_RUN_LINE =
+    'what to do: first, dependencies (dep-guard) could not run, and its section above the verdict says why. Fix that and run ' +
+    'the same command again: until it runs, nothing here is a clean result.';
+  const blockedLine = (count: string): string =>
+    `what to do: then, secrets (vault-guard) ${count}, and that stands whatever the gate that could not run ` +
+    'says once it runs. Full report: add --gate secrets --verbose to the same command. Where to record a ' +
+    `reviewed finding: ${DOCS}`;
+  const afterVerdict = (text: string): string[] => {
+    const lines = text.split('\n');
+    const at = lines.findIndex((line) => line.startsWith('verdict: '));
+    return lines.slice(at + 1).filter((line) => line !== '');
+  };
+
+  it('names the gate that could not run first, then the gate that blocked, under the verdict sentence', () => {
+    const run = runWith('missing', 'blocks');
+    expect(run.exitCode).toBe(2);
+    expect(verdictToken(run, false)).toBe('could-not-run');
+    const blocking = run.gates.find((gate) => gate.role === 'secrets')?.findings.filter((finding) => finding.blocking).length ?? 0;
+    expect(blocking).toBeGreaterThan(0);
+    for (const verbose of [false, true]) {
+      const text = renderText(run, { version: '9.9.9', verbose });
+      expect(text).toMatch(/^verdict: exit 2, a gate could not run \(dependencies\), so nothing here is a clean result\.$/m);
+      expect(afterVerdict(text)).toEqual([COULD_NOT_RUN_LINE, blockedLine(`reported ${blocking} blocking finding(s)`)]);
+      // The head block is as before: no next-step line on exit 2.
+      expect(text).not.toContain('next-step: ');
+      expect(text.split('\n').filter((line) => line.startsWith('what to do: '))).toHaveLength(2);
+    }
+  });
+
+  it('never words the rest of the run as clean, passed or otherwise fine', () => {
+    const lines = afterVerdict(renderText(runWith('missing', 'blocks'), { version: '9.9.9' }));
+    // One of each kind, so the loop has something to check.
+    expect(lines).toEqual([
+      expect.stringMatching(/^what to do: first, dependencies /),
+      expect.stringMatching(/^what to do: then, secrets /),
+    ]);
+    for (const line of lines) {
+      expect(line).not.toMatch(/\b(otherwise|passed|pass|clean run|is clean|ok)\b/);
+    }
+  });
+
+  it('says first once when more than one gate could not run, and to run again only after the last', () => {
+    const run = runWith('missing', 'missing');
+    expect(run.exitCode).toBe(2);
+    expect(afterVerdict(renderText(run, { version: '9.9.9' }))).toEqual([
+      'what to do: first, dependencies (dep-guard) could not run, and its section above the verdict says why. ' +
+        'Fix that: until it runs, nothing here is a clean result.',
+      'what to do: next, secrets (vault-guard) could not run either, and its section above the verdict says why. ' +
+        'Fix that too and run the same command again: until it runs, nothing here is a clean result.',
+    ]);
+    // Beside a gate that blocked, its line speaks of both.
+    const blocked = runWith('clean', 'blocks').gates.filter((gate) => gate.role === 'secrets');
+    const three = {
+      ...run,
+      gates: [...run.gates, ...blocked.map((gate) => ({ ...gate, role: 'intent', product: 'intent-guard' }))],
+    } as RunResult;
+    const lines = couldNotRunStepLines(three);
+    expect(lines.map((line) => line.split(' ')[3])).toEqual(['first,', 'next,', 'then,']);
+    expect(lines[2]).toContain(', and that stands whatever the gates that could not run say once they run. Full report: ');
+  });
+
+  it('names only the gate that could not run when nothing else blocked', () => {
+    const run = runWith('missing', 'clean');
+    expect(run.exitCode).toBe(2);
+    expect(afterVerdict(renderText(run, { version: '9.9.9' }))).toEqual([COULD_NOT_RUN_LINE]);
+  });
+
+  it('prints none on a clean run or on a blocked run, whose next-step lines are in the head block', () => {
+    const clean = runWith('clean', 'clean');
+    expect(clean.exitCode).toBe(0);
+    expect(renderText(clean, { version: '9.9.9', verbose: true })).not.toContain('what to do: ');
+    const blocked = runWith('blocks', 'blocks');
+    expect(blocked.exitCode).toBe(1);
+    expect(renderText(blocked, { version: '9.9.9', verbose: true })).not.toContain('what to do: ');
+  });
+
+  it('leaves the exit code, the token and the head block as they were, and the summary still builds', async () => {
+    const run = runWith('missing', 'blocks');
+    const text = renderText(run, { version: '9.9.9' });
+    const head = text.split('\n').slice(0, text.split('\n').findIndex((line) => line.startsWith('conductor run: ')));
+    expect(head[1]).toBe('verdict-token: could-not-run');
+    expect(head.some((line) => line.startsWith('what to do: '))).toBe(false);
+    expect(run.exitCode).toBe(2);
+    const { buildSummary } = (await import(summaryPath)) as {
+      buildSummary: (text: string, context?: object) => { built: boolean; lines: string[]; reason?: string };
+    };
+    const summary = buildSummary(text);
+    expect([summary.built, summary.reason]).toEqual([true, undefined]);
+    expect(summary.lines[0]).toMatch(/could not run/);
   });
 });

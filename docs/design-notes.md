@@ -174,10 +174,12 @@ looked for.
 **It says a different thing for each of those two codes.** On exit 1 a gate
 blocked, and the line points at the report and says that disagreeing with a
 finding is done in `.guardrails.yaml` or in that gate's own configuration, so
-the decision is recorded where the next reader can see it. On exit 2 nothing
-was checked at all, and the line says that rather than calling it a blocked
-commit: a gate that could not run made no decision, and reporting one is the
-same error as collapsing the codes. That line says "if there is a report
+the decision is recorded where the next reader can see it. On exit 2 a gate
+could not run, and the line says the commit was not verified rather than
+calling it a blocked commit: a gate that could not run made no decision, and
+reporting one is the same error as collapsing the codes. It does not say
+nothing was checked, because another gate may have run, and what that gate
+reported stands. That line says "if there is a report
 above" rather than "the report above", because the same branch catches an
 umbrella that crashed or was never executable, and exit 127 with no output
 at all is one of the shapes that reaches it.
@@ -483,10 +485,26 @@ The refusal points at the entry to edit rather than offering to edit it,
 because init writes a hook, a policy file and a manifest, and the manifest is
 what makes `--revert` honest: a merge into somebody's package.json has no
 revert story that is not a guess about which later edits were theirs. The
-guidance says to put the umbrella last and as its own command, never chained
-behind `&&`, because a chain stops at the first failure: an umbrella in front
-hides the other command's verdict, and one behind an `&&` never runs at all
-once anything ahead of it fails.
+guidance says to keep what the entry already runs and join the umbrella on the
+end with `&&`, so the commit stops when either fails. After a semicolon the
+hook would exit with the umbrella's status alone, and the project's own check
+would no longer stop a commit. The cost of `&&` is that the umbrella does not
+run on a commit that check has already stopped. An entry that uses `exec` or
+`exit` never reaches it, and `&&` after a block switches off a `set -e` in
+the entry, so an entry with any of those goes in parentheses, as below. One
+that ends in a comment never reaches it either; the comment has to go.
+
+For a `sh` hook of somebody's own the umbrella goes on the last line, not the
+first: a step such as lint-staged or a code generator changes the index, and
+an umbrella above it has already judged the index without that change. The
+hook's own lines then no longer decide its exit status by being last, so the
+guidance says to put them in parentheses, unchanged and below the `#!` line,
+and has the last line read their status before it runs the umbrella. It does not say to edit them.
+`|| exit $?` after each command is shorter to say and weakens some hooks:
+after a block, a loop or a function call the shell ignores `set -e` inside
+it, a list like `a && b` needs the suffix where a plain command does not, and
+a final `exit $status` is the check and cannot be taken off. In a subshell
+all of those do what they did before.
 
 ## The report
 
@@ -845,7 +863,13 @@ design is in docs/superpowers/specs/2026-10-13-action-path-after-signature-audit
 
 **A check that can fail must say why.** The audit is captured rather than
 allowed to die bare, and its reason is recorded and reported. Fail-closed is
-unchanged; the exit is still non-zero and the gates still do not run.
+unchanged; the exit is still non-zero and the gates still do not run. The
+audit was the only failure that did this at first. Every other way the
+validate, install and fetch steps can stop a run now does too, from one exit
+handler per step: `verdict=could-not-run`, and one summary line naming the
+step and the reason in fixed words. The handler goes by whether the script
+reached its last line, not by the exit status it sees, because bash 3.2 can
+report 0 there for a script that died.
 
 **Conductor invokes itself by absolute path.** `PATH` remains only so the
 umbrella can resolve the three *gates* by name, which is the one thing that

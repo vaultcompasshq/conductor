@@ -89,6 +89,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { breakHashMarker, escapeNonAscii, oneLine } from './escape.js';
+import { insideDotGit, repositoryInFiles, repositoryInFilesMessage } from './git.js';
 import type { Product } from './policy.js';
 
 import {
@@ -96,16 +97,20 @@ import {
   INTENT_GUARD_HOOK_MARKER,
   MANAGED_HOOK_MARKER,
   declaredHusky,
+  declaredHuskyVersion,
+  freshHuskyDetail,
   declaredManagedHooks,
   detectGateHook,
   detectGeneratedHook,
   detectManagedHook,
   editedManagedGuidance,
   foreignGuidance,
+  foreignHuskyNote,
   gateHookGuidance,
   generatedHookGuidance,
   huskyDirectoryFor,
   huskyShimPresent,
+  inactiveHuskyFix,
   managedHooksGuidance,
 } from './init-hook-detect.js';
 import type { HookManager, ManagedDeclaration, ManagedHookManager } from './init-hook-detect.js';
@@ -232,7 +237,7 @@ conductor_private_gid=${shellWord(runtime?.privateGid ?? '')}
 conductor_no_git=0
 conductor_root=""
 if command -v git >/dev/null 2>&1; then
-  conductor_root=$(git rev-parse --show-toplevel 2>/dev/null) || conductor_root=""
+  conductor_root=$(git -c safe.bareRepository=explicit rev-parse --show-toplevel 2>/dev/null) || conductor_root=""
 else
   # Without git the root cannot be found, so node_modules/.bin cannot be
   # looked in, so a conductor installed only there is invisible. That is a
@@ -663,8 +668,10 @@ fi
 # One message per exit code, not one message for both. The comment below
 # says collapsing 2 into 1 would report findings never looked for, and a
 # single human-readable line saying "commit blocked" for both did exactly
-# that: exit 2 means a gate could not run, so nothing was checked, and
-# calling that a blocked commit describes a decision nobody made.
+# that: exit 2 means a gate could not run, so the commit is not verified,
+# and calling that a blocked commit describes a decision nobody made. The
+# exit 2 line does not say nothing was checked: another gate may have run,
+# and what it reported above stands, though never as a clean result.
 #
 # No line mentions a bypass flag. Every gate already has a recorded,
 # reviewable, scoped escape: an allow entry, an ignore path, a baseline, or
@@ -700,7 +707,7 @@ elif [ "$conductor_status" -ne 0 ]; then
   # all is one of the shapes that reaches here. Sending somebody to read a
   # report that was never printed makes them hunt for output rather than for
   # the gate.
-  echo "conductor: a gate could not run, so NOTHING was checked and this commit was not verified by any gate. If there is a report above, it names the gate and says why. Fix that before committing." >&2
+  echo "conductor: a gate could not run, so this commit was NOT verified: what any other gate reported above stands, but is not a clean result. If there is a report above, it says why. Fix that before committing." >&2
 fi
 
 # Passed straight through. 1 means a gate blocked; 2 means a gate could not
@@ -740,6 +747,15 @@ const PREVIOUS_HOOK_SHA256: ReadonlySet<string> = new Set([
   // the last body before the hook re-checked group write at commit (issue 269).
   // Compared with its four recorded lines emptied, as 1.2.1's is.
   '6f97dc3795538ef34afde3404506dce5a9ababcd3813e8479edd2fee9257d598',
+  // 1.2.3 through 1.4.0, with nothing recorded: tests/fixtures/hooks/conductor-1.4.0-pre-commit.sh,
+  // the last body before the hook's git call carried safe.bareRepository.
+  // Compared with its five recorded lines emptied.
+  '6723cb0d9ec5fdcf9ddd8474359bc4af27057fed36b75a8b7cd9e9ac6ec8352c',
+  // 1.5.0, with nothing recorded: tests/fixtures/hooks/conductor-1.5.0-pre-commit.sh,
+  // the last body before the exit 2 line stopped saying nothing was checked
+  // when another gate ran. Compared with its five recorded lines emptied, as
+  // 1.4.0's is.
+  '0996bd0acb96f55f8e7ee7755163d76bd490e68500837673e1c68fdf509a7193',
 ]);
 
 type RecordedName = 'node' | 'entry' | 'bin' | 'command_dir' | 'private_gid';
@@ -1059,9 +1075,12 @@ export interface InitOptions {
   force?: boolean;
 }
 
+/** The third pin of src/git.ts#PINNED_GIT_CONFIG, for the git calls init makes itself. */
+const NO_REPOSITORY_IN_FILES: readonly string[] = ['-c', 'safe.bareRepository=explicit'];
+
 function gitRaw(cwd: string, args: string[], env: NodeJS.ProcessEnv): string | null {
   try {
-    return execFileSync('git', args, {
+    return execFileSync('git', [...NO_REPOSITORY_IN_FILES, ...args], {
       cwd,
       encoding: 'utf8',
       env,
@@ -1092,6 +1111,10 @@ function gitPath(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.e
  * file rather than a directory.
  */
 function repoRootOf(cwd: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const planted = repositoryInFiles(cwd, env);
+  if (planted !== null && !insideDotGit(planted)) {
+    throw new Error(repositoryInFilesMessage(planted));
+  }
   return gitPath(cwd, ['rev-parse', '--show-toplevel'], env);
 }
 
@@ -1439,7 +1462,7 @@ export function inactiveHookNotice(root: string, env: NodeJS.ProcessEnv = proces
     }
     let fix: string;
     if (isWhereInitWrites && location.huskyDir !== null) {
-      fix = "Run your install (husky's prepare script), which makes husky run it.";
+      fix = inactiveHuskyFix(declaredHuskyVersion(root));
     } else if (shared.includes(hook)) {
       fix = `${pointGitAt(root, commonDir, path.dirname(hook), false, env)}.`;
     } else if (inDefaultDir && location.huskyDir === null) {
@@ -1978,7 +2001,7 @@ function workTreeAt(dir: string): 'inside' | 'outside' | 'unknown' {
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'LANGUAGE']) {
     delete env[name];
   }
-  const probe = spawnSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
+  const probe = spawnSync('git', [...NO_REPOSITORY_IN_FILES, '-C', dir, 'rev-parse', '--is-inside-work-tree'], {
     encoding: 'utf8',
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -2575,10 +2598,7 @@ export function planInit(options: InitOptions): InitResult {
         guidance:
           foreignGuidance(relHook) +
           // On a fresh husky clone the tracked hook is not run by anything yet.
-          (huskyDeclaredIn === null
-            ? ''
-            : ' Note that husky is not installed in this clone (core.hooksPath is not set), so that hook ' +
-              "does not run at all until the install (husky's prepare script) has run."),
+          (huskyDeclaredIn === null ? '' : foreignHuskyNote(declaredHuskyVersion(root))),
       });
       return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
     }
@@ -2612,9 +2632,7 @@ export function planInit(options: InitOptions): InitResult {
       // here, where it informs, rather than tested in the rule, where it
       // would send a cleaned repository back into the trap.
       detail: huskyDeclaredIn !== null
-        ? `${created}: husky is declared in ${huskyDeclaredIn} but has not been installed in this ` +
-          'clone (core.hooksPath is not set), so git runs nothing from here yet. Run your install ' +
-          "(husky's prepare script) and husky will run this tracked file; .git/hooks would be bypassed then"
+        ? `${created}: ${freshHuskyDetail(huskyDeclaredIn, declaredHuskyVersion(root))}`
         : husky
         ? `${created}: husky runs ${path
             .relative(root, executedHookPath)
@@ -2767,7 +2785,7 @@ type GitignorePlan = { kind: 'append'; path: string } | { kind: 'print'; why: st
  * never removes or rewrites .gitignore.
  */
 function planGitignore(root: string): GitignorePlan | null {
-  const probe = spawnSync('git', ['check-ignore', '-q', '--no-index', MANIFEST_RELATIVE_PATH], {
+  const probe = spawnSync('git', [...NO_REPOSITORY_IN_FILES, 'check-ignore', '-q', '--no-index', MANIFEST_RELATIVE_PATH], {
     cwd: root,
     stdio: 'ignore',
   });
@@ -3119,7 +3137,7 @@ function revertGitEnv(): NodeJS.ProcessEnv {
  * printed. Set, or any other answer, is false.
  */
 function gitConfigUnset(cwd: string, key: string, env: NodeJS.ProcessEnv): boolean {
-  const probe = spawnSync('git', ['config', '--get-all', key], {
+  const probe = spawnSync('git', [...NO_REPOSITORY_IN_FILES, 'config', '--get-all', key], {
     cwd,
     encoding: 'utf8',
     env,

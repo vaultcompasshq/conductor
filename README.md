@@ -68,14 +68,48 @@ described on one page: [docs/rule-ids.md](docs/rule-ids.md).
 
 ## Quick start
 
-Install the umbrella and the three gates, look at what init would write, then
-write it with one pre-commit hook:
+With Node 22 or later, from the root of a git repository:
 
 ```sh
 npm install -g @vaultcompass/conductor @vaultcompass/dep-guard @vaultcompass/vault-guard @vaultcompass/intent-guard
-conductor init --hook --dry-run   # prints every file it would write, writes nothing
-conductor init --hook             # writes .guardrails.yaml, .guardrails/manifest.json and one pre-commit hook
+conductor init --dry-run   # prints every file it would write, writes nothing
+conductor init             # writes .guardrails.yaml and .guardrails/manifest.json
+conductor run              # runs every enabled gate and prints one report
 ```
+
+**Read the result.** A clean run prints one line that starts `conductor:
+clean, nothing blocked` and exits 0. Otherwise read the `verdict-token:` line
+at the top of the report: `blocked (N)` is exit 1, N findings to look at, and
+`could-not-run` is exit 2, a gate that could not check, with the reason
+beside its name. Exit 0 is `pass`, or `nothing-checked` or
+`unenforced-findings (N)`, which are not a pass
+([every token](docs/commands.md#the-verdict-token)).
+
+**Your first run is red? Do this.** If gitleaks and osv-scanner were on
+`PATH` when you ran init, a local run judges all of git history and every
+lockfile, and every known advisory and every history finding blocks,
+whatever its severity. That is the backlog, not what a pull request is judged
+on, and you can go on without clearing it:
+
+1. Rotate any key that was ever live. Then run `conductor run --stage commit`,
+   which leaves out history and advisories, and fix or accept what the
+   secrets gate still reports: it blocks every pull request until you do, and
+   a baseline entry counts there only once it is on the base branch.
+2. Leave the old advisories and history findings for now. Under the policy
+   init writes, a pull request blocks on the advisories it introduces and on
+   secrets in the commits it adds, not on the ones already there. One
+   exception: merging the base into a branch can report a history secret
+   already on the base again; rebasing avoids it.
+3. Commit `.guardrails.yaml` and add the workflow below with `advisory: true`
+   beside `stage:`, so findings are reported and do not fail the check. Take
+   it out again before you
+   [make the check required](docs/adopter-runbook.md#7-make-the-check-required).
+4. Work through the backlog later, in each tool's own file:
+   [the commands and the file formats](docs/adopter-runbook.md#record-reviewed-findings).
+   Advisories are recorded by hand, one entry each.
+
+**Check every commit too (optional).** `conductor init --hook` adds one
+pre-commit hook; put `--dry-run` after it to look first.
 
 Init also adds a `.guardrails/` line to `.gitignore` when it is missing
 (the dry run lists it), and it turns on the gitleaks and osv-scanner gates
@@ -230,8 +264,8 @@ this repository's own workflows, or was run for this page on macOS with
 Node 22.23.4 and git 2.39.5. Anything else is marked as not verified.
 
 **Node 22 or later.** `package.json` declares `"node": ">=22"` in
-`engines`. Of the gate versions the Action pins by default, dep-guard 0.23.1
-declares `>=22` and vault-guard 1.15.5 `>=22.0.0`; intent-guard 1.13.1
+`engines`. Of the gate versions the Action pins by default, dep-guard 0.24.0
+declares `>=22` and vault-guard 1.16.0 `>=22.0.0`; intent-guard 1.14.0
 declares no `engines`. This repository's CI runs on Node 22.x, its release
 job and the recipes in this README pin 22.23.4. Under the Action the floor
 is also npm's: `action.yml` refuses an npm older than 10.5.2, which rules
@@ -467,7 +501,7 @@ required.
 
    Your terminal also shows one status line per gate, written to stderr so a
    CI job log has a per-gate record even when the report goes to a file,
-   such as `conductor: gate dependencies (dep-guard 0.23.1): ok, exit 0` or
+   such as `conductor: gate dependencies (dep-guard 0.24.0): ok, exit 0` or
    a `skipped (deferred to stage ci)` line for a deferred gate. They carry
    nothing the summary does not; to see only the summary, redirect stderr
    (`conductor run --staged --stage commit 2>/dev/null` in the hook).
@@ -475,21 +509,21 @@ required.
    A commit with a staged credential in it prints the full report and exits 1:
 
    ```
-   conductor 1.4.0
+   conductor 1.5.0
    verdict-token: blocked (1)
-   gate dependencies (dep-guard 0.23.1): ran, exit 0, 0 blocking
-   gate secrets (vault-guard 1.15.5): ran, exit 1, 1 blocking
+   gate dependencies (dep-guard 0.24.0): ran, exit 0, 0 blocking
+   gate secrets (vault-guard 1.16.0): ran, exit 1, 1 blocking
    gate intent (intent-guard): skipped (deferred to stage ci)
    findings: 1 (1 blocking):
    finding: BLOCKING vault-guard vault-guard/anthropic jest.config.mjs:14: Possible secret of type 'anthropic'
    next-step: secrets (vault-guard) blocked. Full report: add --gate secrets --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
    conductor run: 2 gate(s), 1 finding(s)
 
-   dependencies  dep-guard 0.23.1  exit 0  153ms  via dep-guard on path
+   dependencies  dep-guard 0.24.0  exit 0  153ms  via dep-guard on path
      threshold medium   suppressed 0   ignored 0
      mode staged   corpusBuiltAt 2026-09-20T06:16:40.340Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
 
-   secrets  vault-guard 1.15.5  exit 1  105ms  via vault-guard on path
+   secrets  vault-guard 1.16.0  exit 1  105ms  via vault-guard on path
      BLOCKING  critical  vault-guard/anthropic  jest.config.mjs:14:12
          Possible secret of type 'anthropic'
      threshold medium   suppressed 0   ignored not reported
@@ -613,11 +647,15 @@ first pull request gets switched off. The order that works:
 
 3. **Accept an old history finding.** A secret that is already in history and
    already rotated stays in every history scan. Put its fingerprint on its own
-   line in a `.gitleaksignore` file at the repository root. gitleaks' own
-   report carries the fingerprint, in the form `commit:path:rule:line`:
+   line in a `.gitleaksignore` file at the repository root.
+   `conductor run --gate secrets-history --verbose` prints it under each
+   finding after the word `fingerprint`, in the form `commit:file:rule:line`,
+   with the full commit id (gitleaks does not match a short one). For a
+   finding "also in" one more commit, that is two lines:
 
    ```
    0a1b2c3d4e5f60718293a4b5c6d7e8f901234567:docs/example.md:generic-api-key:12
+   89abcdef0123456789abcdef0123456789abcdef:docs/example.md:generic-api-key:12
    ```
 
    conductor reads `.gitleaksignore` from the base branch on a pull request,
@@ -766,6 +804,21 @@ caught before the queue. Neither this nor anything else in `action.yml`
 replaces branch protection with review required for `.github/workflows`, which
 is still the only control over a pull request that edits the workflow.
 
+**On every event, the four version inputs have a floor.** Since v1.5.0 the
+validate step refuses a `conductor-version` below 1.5.0, a
+`dep-guard-version` below 0.24.0, a `vault-guard-version` below 1.16.0 or an
+`intent-guard-version` below 1.14.0 on push, schedule and merge-queue runs
+as well as on pull requests, before anything is installed. Each gate floor
+is the first release of its gate with the checks this tag relies on, and an
+older gate chosen through an input would run without them; the umbrella has
+a floor for the same reason, since an older umbrella chosen through the
+input would run without them too. The message names the input and both
+versions; the fix is to remove the input, or to raise it to the floor or
+later. The floors are constants in `action.yml`, separate from the ones the
+pull-request rule measures against. The floor is the Action's; a plain
+`conductor run` is not affected and runs the gate it finds, and a workflow
+that stays on an older action tag is not affected either.
+
 `--ignore-scripts` is there because the step holds the job's token and the four
 things it installs decide whether a pull request may merge; without it every
 package in the resolved tree would run code on the runner. The step then runs
@@ -831,6 +884,17 @@ events and an explicit redirect has no legitimate use on either. The refusal
 names the value that was given and the fix, which is to remove the input: the
 action already derives the private `refs/conductor/trust-base` itself on that
 event.
+
+**The pull request has to be what is checked out.** The fetch step fails, before
+any gate runs, when the checked-out commit does not contain the pull request's
+head commit. The default checkout on `pull_request_target` is the base branch,
+and a run over that says nothing about the change. On `pull_request` the default
+checkout is the right one.
+
+**Retargeting a pull request does not run the check again.** GitHub starts a
+`pull_request` workflow on a change of base branch only when its `types` list
+`edited`. Add it if your branches have different rules:
+`types: [opened, synchronize, reopened, edited]`.
 
 There is deliberately **no input that turns pull-request mode off**.
 Base-ref judging is the floor rather than a knob, and on a `pull_request`
@@ -919,8 +983,9 @@ Omit `conductor-version`. Left unset, the action installs the default in the
 pinned `action.yml`, which is the version that commit ships, so the installed
 umbrella follows the pin and a Dependabot bump is the one `uses` line. If the
 input is set and is older than the constants in that pinned action.yml, a
-pull request run is refused and the validate step says to remove the input. A
-newer value is accepted and is what gets installed.
+pull request run is refused and the validate step says to remove the input.
+Since v1.5.0 a value below 1.5.0 is refused on every event, with the same
+remedy. A newer value is accepted and is what gets installed.
 
 **Omit the three gate version inputs too, unless you need to pin a gate
 forward** (issue 145). Each one then takes the default in the pinned
@@ -943,7 +1008,8 @@ to (7 days by default, a check that runs when dep-guard runs with
 lockfile, so dep-guard does not see them. To run older gates, pin the action
 ref to an older tag, whose defaults are older; pinning the version inputs
 below the tag's own defaults is refused on a pull request, because a pull
-request must not choose an older, weaker judge. A Dependabot `cooldown`
+request must not choose an older, weaker judge, and since v1.5.0 a version
+input below the tag's floor is refused on every event. A Dependabot `cooldown`
 setting on the `github-actions` ecosystem delays the bump itself by the
 same number of days.
 
@@ -1116,10 +1182,10 @@ above and below say more about each.
 | `spec` | empty | An explicit spec for the intent gate, outranking a `Spec:` line and the branch-name convention. |
 | `output` | `conductor.sarif` | Where to write the SARIF log, relative to `working-directory`. |
 | `working-directory` | `.` | The repository root, when the checkout is not at the workspace root. |
-| `conductor-version` | `1.4.0` | The exact umbrella version to install. Leave it unset. |
-| `dep-guard-version` | `0.23.1` | The exact dep-guard version to install. Leave it unset unless pinning forward. |
-| `vault-guard-version` | `1.15.5` | The exact vault-guard version to install. Same rule. |
-| `intent-guard-version` | `1.13.1` | The exact intent-guard version to install. Same rule. |
+| `conductor-version` | `1.5.0` | The exact umbrella version to install. Leave it unset. |
+| `dep-guard-version` | `0.24.0` | The exact dep-guard version to install. Leave it unset unless pinning forward. Below `0.24.0` is refused on every event. |
+| `vault-guard-version` | `1.16.0` | The exact vault-guard version to install. Same rule; below `1.16.0` is refused on every event. |
+| `intent-guard-version` | `1.14.0` | The exact intent-guard version to install. Same rule; below `1.14.0` is refused on every event. |
 | `pr-comment` | `false` | Exactly `true` posts the text report as a sticky pull request comment. Needs `pull-requests: write`. |
 | `pr-comment-marker` | empty | A distinct marker per invocation when the Action runs more than once on one pull request. |
 | `advisory` | `false` | Exactly `true` makes a blocking finding exit 0; a gate that could not run still exits 2. |
@@ -1741,7 +1807,21 @@ detail line directly under a finding (or the clearing steps), indented
 deeper than it. Every gate note is
 in one of two closed lists, the notes listed under "Limits of this run" in
 their own words and the notes left in the full report, or there is no
-summary. The summary never says a run has no limits: with nothing to list
+summary. A note id that one gate gives more than once is one line there,
+with how many notes it stands for and their message
+(`- dependencies (dep-guard), note multiple-lockfiles, 4 times: ...`), and
+when the messages are not all the same it says that the one shown is the
+first (`4 times, the first: ...`). Two gates never share a line. In the
+comment, each note is still on its own line in the collapsed report under
+the summary, cut there only past 4000 characters, or lost with the end of a
+report too long for a comment. Without the comment (`pr-comment` is off by
+default, and a run that is not for a pull request has none) the job summary
+has the folded line and not the report, and the job log does not print the
+report. The SARIF log has conductor's own notes and intent-guard's warning,
+not the other gate notes, so for a repeated dep-guard or vault-guard note
+only the first message is shown on such a run. Turn `pr-comment` on, or run
+`conductor run --verbose` yourself, to read each one. At most ten lines are listed, and the line
+after them counts the notes left out. The summary never says a run has no limits: with nothing to list
 there is no Limits block, and it always ends with the sentence that it is a
 short reading of the report, which is the record.
 Text the pull request chose (a path, a package, a rule id, a note) is shown
@@ -1763,8 +1843,8 @@ summary):
 ```text
 conductor verdict: blocked (1)
 
-gate dependencies (dep-guard 0.23.1): ran, exit 0, 0 blocking
-gate secrets (vault-guard 1.15.5): ran, exit 1, 1 blocking
+gate dependencies (dep-guard 0.24.0): ran, exit 0, 0 blocking
+gate secrets (vault-guard 1.16.0): ran, exit 1, 1 blocking
 gate vulnerabilities (osv-scanner version unknown): did not run (binary-missing)
 
 findings: 14 (12 blocking), the first 10:
@@ -1827,11 +1907,23 @@ line on the job summary, `conductor verdict: advisory-blocked (1)`, and as the
 Action's `verdict` output, spelled exactly as the report's second line spells
 it (`steps.conductor.outputs.verdict`). It is flattened to one line before it
 goes to either. It is a label for conductor's own exit decision, and the
-step's exit status is conductor's own in every state. When the gate packages
-could not be verified and no gate ran, the summary says
+step's exit status is conductor's own in every state. When a step before the
+gates fails, no gate runs, the job fails, the summary says
 `conductor verdict: could-not-run (<reason>)` and the output is
-`could-not-run`. The output is empty when the installed `conductor-version`
-predates the token.
+`could-not-run`. That covers a refused input, an npm that is missing or too
+old, a failed `npm install`, a failed signature audit, a base branch that
+could not be fetched, a `working-directory` inside files git can read as a
+repository of their own and a checkout that does not contain the pull
+request, for example `conductor verdict: could-not-run (the
+"Install the gates outside the workspace" step failed: npm install of the
+gate packages failed, and the npm output is in the job log)`. The same line
+and output are written when the installed conductor fails its help request
+and its run then exits with a status other than 0 or 1, as one that cannot
+be started does; the step keeps that status. The output is empty when the
+installed `conductor-version` predates the token, or when its help request
+failed and its run then exited 0 or 1. It is also empty when the runner
+could not start a step at all (a `working-directory` that does not exist) or
+killed one before it could write; the job is not green then.
 
 **The job summary names the gates and the findings too.** It starts with
 the same short summary as the comment, rendered by the same code
@@ -1841,7 +1933,10 @@ summary is what it was before). Under the verdict
 line the summary carries the same rows the comment leads with: one line per
 gate (`ran`, `did not run`, `skipped` or `disabled`, as above), then the
 count of findings and the first ten that block, by gate, rule, place and
-reason, then `and N more blocking`. The job log prints the same finding
+reason, then `and N more blocking`. When the list is cut, the count after
+`the first` and N both count findings and add up to the blocking count; an
+osv-scanner line that says `2 lockfiles` is one line and two findings. The
+job log prints the same finding
 lines. So a run that blocked says what it
 caught without anybody opening the SARIF log, and a run where a gate could
 not run says which gate and why on the page a reviewer already looks at.

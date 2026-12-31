@@ -255,6 +255,90 @@ write that directory and neither reads `core.hooksPath`, so a repository that
 has pointed git somewhere else has taken their file out of play, and init
 proceeds normally without mentioning them.
 
+**Adding conductor to a hook you already have.** Two things have to hold.
+conductor runs after every command that changes or stages files (lint-staged,
+a formatter, a code generator), or what they stage is committed unchecked.
+And every check already in the hook still stops the commit: a hook's exit
+status is its last command's, so a check with conductor after it no longer
+does so by itself.
+
+- In a `sh` hook, a tracked `.husky/pre-commit` included, leave your own
+  lines as they are and put them in parentheses, with the `(` below the `#!`
+  line and conductor on the last line, directly below the `)`:
+
+  ```sh
+  #!/bin/sh
+  export PATH="$HOME/.local/bin:$PATH"
+  (
+  npx lint-staged || exit 1
+  exec npm test
+  )
+  [ $? -eq 0 ] && conductor run --staged --stage commit || exit $?
+  ```
+
+  The hook refuses every commit it refused before, whatever is between the
+  parentheses: `set -e`, `exec`, `exit`, `if` blocks, loops, functions and
+  traps do there what they did without them.
+
+  - Keep the `#!` line first. With the `(` above it, git runs the hook with
+    `sh` whatever the line names, and a check written for bash can stop
+    checking without a word.
+  - Keep any line that sources `husky.sh` or sets `PATH` above the `(`, and
+    that includes a line that loads a version manager (nvm, fnm, volta,
+    asdf), which sets `PATH` without naming it. A `PATH` set between the
+    parentheses is gone again below them, so conductor may not be found,
+    which refuses the commit, or a different install of it may run. husky 8
+    runs the hook a second time from its `husky.sh` line, so a command above
+    that line runs twice.
+  - Do not write `) || exit $?`. That switches `set -e` off for every line
+    between the parentheses, and a check that stopped the commit no longer
+    does.
+  - Put nothing but a blank line or a comment between the `)` and the last
+    line. Any command there, an `echo` included, replaces the status the last
+    line reads, and a commit your own check refused goes through.
+  - A hook with no command in it, only comments below the `#!` line, has
+    nothing to wrap, and empty parentheses are a syntax error that refuses
+    every commit. Add `conductor run --staged --stage commit` alone, without
+    the parentheses. init's message is the same for such a hook.
+  - An early guard such as `[ -n "$CI" ] && exit 0` between the parentheses
+    skips your own lines only, and conductor still runs. Above the `(` it
+    skips conductor too.
+  - A check that did not stop the commit before still does not. Without
+    `set -e` that is any command but the last one, unless the hook handles
+    the failure itself, as the example does with `|| exit 1`.
+
+- In a one-line entry (simple-git-hooks, yorkie), join it on the end with
+  `&&`:
+
+  ```json
+  { "simple-git-hooks": { "pre-commit": "npx lint-staged && conductor run --staged --stage commit" } }
+  ```
+
+  If the entry uses `exec`, `exit` or `set -e`, put it in parentheses and
+  join it this way instead. With `&&`, conductor never runs after an `exec`
+  or `exit`, and `set -e` is off inside a block or function that ends the
+  entry:
+
+  ```json
+  { "simple-git-hooks": { "pre-commit": "(npx lint-staged); [ $? -eq 0 ] && conductor run --staged --stage commit || exit $?" } }
+  ```
+
+  If the entry ends in a comment, take the comment out first: conductor
+  would never run, and nothing would say so.
+
+Then make a commit and check that its output shows a line that starts
+`conductor`. On a commit that your own check stops first there is none:
+conductor has not run.
+
+**husky before version 5** takes its hooks from its own configuration
+(`husky.hooks` in package.json for husky 1 to 4) and never runs
+`.husky/pre-commit`. Where `core.hooksPath` is not set, init reads the husky
+range in package.json. Below 5 it still writes the file, and says that
+nothing runs it and what to do; when the range does not name one major
+version (`latest`, `>=4`, `catalog:`) it says it could not tell. The refusal
+of a `.husky/pre-commit` of your own says the same, and so does the
+`installed but inactive` line below.
+
 When a hook an earlier init wrote is still there but git runs its pre-commit
 hook from another directory, usually because `core.hooksPath` was set since,
 or git skips the hook because it is not executable, init (with or without
@@ -326,8 +410,17 @@ without it. `conductor init --json` carries it in `notes`.
   many more there are; every count, the verdict and SARIF include all of
   them. `--verbose` also lists the lockfiles behind an osv-scanner line
   that groups one advisory across several ("lodash@4.17.20 2 lockfiles
-  fix 4.17.21"). A gitleaks finding shows its short commit and the
-  fingerprint `.gitleaksignore` takes. With or without `--verbose`, one
+  fix 4.17.21"). osv-scanner lists one advisory under each database's id
+  (a GHSA id and a GO or RUSTSEC id that name each other as aliases), and
+  each id is a finding of its own, with its own rule id; when that happens
+  the gate's facts line carries `findings-alias-merged N`, how many findings
+  are left once such ids are counted together, per package, version and
+  lockfile. It is not the number of distinct advisories, or of
+  `osv-scanner.toml` entries a backlog needs: one advisory at two versions
+  of a package, or in two lockfiles, counts two. It is a count only: every
+  finding and every other count is left as it is. A gitleaks finding shows
+  its short commit, the fingerprint `.gitleaksignore` takes, and the full id
+  of every other commit it is "also in". With or without `--verbose`, one
   field in a gate's section (a message, a path, a package name, a rule id, a
   line of its stderr) that is over 4,000 characters is cut there and ends
   with `[truncated by conductor, N characters in total; ...]`. The notice
@@ -510,8 +603,8 @@ unless all of the following hold. Each refusal says which one failed.
   has no policy" is the answer the exit code rests on.
 
 On every run, with or without the flag, each git command conductor runs
-itself is given `core.useReplaceRefs=false` and `core.commitGraph=false` on
-its command line, so no configuration file, no `GIT_CONFIG_COUNT` entry and
+itself is given `core.useReplaceRefs=false`, `core.commitGraph=false` and
+`safe.bareRepository=explicit` on its command line, so no configuration file, no `GIT_CONFIG_COUNT` entry and
 no `GIT_CONFIG_PARAMETERS` value can make it read a replace ref or a
 commit-graph file in place of a commit's own tree and parents. The command
 line is read after both environment channels. `GIT_NO_REPLACE_OBJECTS`
@@ -519,7 +612,7 @@ alone does not do that: git lets configuration turn replacement back on
 over it. A gate conductor starts cannot be given that command line.
 src/git.ts#gateChildEnv appends `core.useReplaceRefs=false` as one more
 numbered entry after the caller's own, which outranks configuration files,
-and appends `core.useReplaceRefs=false` and `core.commitGraph=false` to
+and appends all three to
 `GIT_CONFIG_PARAMETERS`, which git reads after the numbered entries. A `-c`
 on a gate's own git command line still outranks both.
 `GIT_TEST_COMMIT_GRAPH` is removed from the environment of conductor's own
@@ -527,6 +620,13 @@ git calls, from the fetch step, and from the environment of a gate
 conductor starts, because that variable turns the commit-graph file on over
 `core.commitGraph=false`. A gate started without conductor does not get
 these pins.
+
+The repository is the one a `.git` entry names. git can also read a directory
+of ordinary files as a repository when it holds `HEAD` with `objects` and
+`refs`, or with a `commondir` file. `conductor run` and `conductor init` stop
+with exit 2 when the working directory or `--project`, or a directory between it
+and the nearest `.git`, holds `HEAD` with `refs` or `commondir`, and name it. Run
+conductor from the root of the checkout, or remove those files.
 
 Not covered: a base branch force-pushed back to a commit older than its
 first policy, and a policy that only ever existed on a side branch (added
@@ -705,7 +805,12 @@ gate, `gate <role> (<product> <version>): ran, exit N, M blocking` or `did
 not run (<reason>)` or `skipped (<why>)` or `disabled (enabled: false)`,
 then `findings: T (B blocking)` and under it the first ten findings that
 block, by name, each starting `finding: BLOCKING `, then `and N more
-blocking` (when none blocks the count line stands alone). Each field of a
+blocking` (when none blocks the count line stands alone). When the list is
+cut the count line ends `, the first K:`, and K and N both count findings,
+so K and N add up to B: an osv-scanner line that says `2 lockfiles` is one
+line and two findings, so K can be above the number of lines (ten lines,
+`the first 11`). K is never over 999: fewer lines are named instead, and
+when one line alone stands for more, K is 999 and N is the rest of B. Each field of a
 `finding: BLOCKING` line (product, rule, place, message) is one line of
 printable ASCII, capped in length with a `...` marker: a backtick prints
 as a plain apostrophe (since 1.2.2, issue 262; before, as the six
@@ -746,7 +851,20 @@ pointing at the SARIF log (and, on a pull request event, the pull request
 comment) for the full report, since a workflow cannot add flags to the
 command the Action ran.
 They are words only: a gate that is not
-enforced, and a run that could not run, have none.
+enforced, and a run that could not run, have none. A run that could not run
+(exit 2, not a refused one) says what to do in its last lines instead,
+outside the head block: after the closing verdict sentence, and after the
+preview under the proposed rules when there is one. First one line per
+enforced gate that could not run,
+`what to do: first, <role> (<product>) could not run, and its section above the verdict says why. Fix that and run the same command again: until it runs, nothing here is a clean result.`
+(a second such gate's line starts `what to do: next, `, and only the last of
+them says to run the command again),
+then one per enforced gate that blocked beside it,
+`what to do: then, <role> (<product>) reported N blocking finding(s), and that stands whatever the gate that could not run says once it runs. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`.
+No line there says the rest of the run is clean. The Action's job summary
+and job log do not carry these lines; the pull request comment has them in
+its folded full report. The "existing findings"
+section is still printed on exit 1 only.
 Last of all, after the pointer line and the next-step lines when there are
 any, come the `nothing-scanned:` lines when a gate ran clean and scanned
 nothing (above); a blocked run can carry both, when one gate blocked and
@@ -793,7 +911,15 @@ path or a package name as a `\uXXXX` escape. SARIF keeps the characters.
   anything is `could-not-run`, exit 2, whatever `enforce` says (the list is
   under `enforce` in [The policy file](policy-file.md)).
 - `blocked (N)`: exit 1. N as for `advisory-blocked`.
-- `could-not-run`: exit 2, a refused trust base included.
+- `could-not-run`: exit 2, a refused trust base included. The Action's
+  `verdict` output is also `could-not-run` when a step before the gates
+  failed (a refused input, the install, the signature audit, the fetch of the
+  base branch): no gate ran, `conductor run` was never started, and that
+  step's own failure is what fails the job. And when the installed conductor
+  failed its help request and its run then exited with a status other than 0
+  or 1, as one that the system cannot start does (126 or 127). One that
+  starts, fails its help request and then exits 1 leaves the output empty,
+  with the job red and the reason in the job log.
 - `proposal (N)` and `proposal-nothing-checked`: exit 0 on a
   [proposal](#a-proposal) run, where nothing was enforced. N is what would
   block once the proposed policy is on the base branch. Neither is a pass,

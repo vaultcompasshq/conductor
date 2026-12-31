@@ -126,7 +126,7 @@ the hook, and exits 2 for that reason alone:
 conductor init: wrote everything except the pre-commit hook, which was refused.
   wrote .guardrails.yaml (create)
   refused .git/hooks/pre-commit (foreign-hook)
-    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
+    .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, leave your own lines as they are: put "(" on a line of its own above them, below the #! line, and ")" on a line of its own below them, with any line that sources husky.sh or sets PATH above the "(". Then add this as the last line, directly below the ")": "[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?". Last, so it sees what your lines stage. Then make a commit and check that its output shows a conductor line. docs/commands.md in conductor's repository has an example. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
 ```
 
 Those are three of its lines; the last one says `.guardrails.yaml is in
@@ -396,7 +396,11 @@ In the full report the gate's section starts `DID NOT RUN (<reason>)`, and
 the lines under it give the detail, which states the fix when there is one,
 then `gate said: "..."` when the gate itself gave a reason. The job log
 carries the same on one line per gate, as `could-not-run (<reason>)` or
-`missing (<reason>)`.
+`missing (<reason>)`. The text report ends with `what to do:` lines, the
+gates that could not run first and then any gate that blocked beside them;
+you see them in a terminal and, with `pr-comment: true`, in the folded full
+report of the pull request comment, not in the action's step summary or job
+log.
 
 dep-guard can exit 2 and still have printed findings. Its section then lists
 them after a line that starts `partial results, because this gate could
@@ -436,9 +440,39 @@ line near the top of the report:
 
 The action can also fail before conductor runs: the validate step refuses a
 version input that is not an exact version, a version input pinned below
-what the action tag ships (on a pull request), and the `trust-base` input on
+what the action tag ships (on a pull request) or below the oldest version it
+installs (on any event), and the `trust-base` input on
 a pull request. All of these are under
-[The Action](../README.md#the-action).
+[The Action](../README.md#the-action). The install of the gate packages and
+the fetch of the base branch can fail too, and the fetch step refuses a
+`working-directory` inside files git can read as a repository of their own
+and a checkout that does not contain the pull request. On every one of these the
+`verdict` output is `could-not-run`, the job is red, and the job summary has
+one line naming the step and the reason in place of a report:
+
+```
+conductor verdict: could-not-run (the "Validate the pinned versions" step failed: an input is not an exact version (dep-guard-version))
+conductor verdict: could-not-run (the "Install the gates outside the workspace" step failed: npm install of the gate packages failed, and the npm output is in the job log)
+conductor verdict: could-not-run (the "Fetch the trust base" step failed: the fetch of the base branch failed; things to check are permissions: contents: read on the job, the network, and that the branch still exists)
+```
+
+The words after `step failed:` differ by cause, and the job log has the
+detail. A failed signature audit has its own line, below. An installed
+conductor that the system cannot start (status 126 or 127), or whose run
+ends with a status other than 0 or 1 after a failed help request, gives the
+same output and this line:
+
+```
+conductor verdict: could-not-run (the "Run the gates" step failed: conductor failed its help request, and its run then ended with an exit status other than 0 or 1; the job log has its output)
+```
+
+One that starts, fails its help request and then exits 1 (a program that
+dies while Node loads it, say) leaves the `verdict` output empty and writes
+no such line. The job is red, and the job log has the reason. With
+`pr-comment: true`, the action runs conductor once more to render the
+comment; when that writes no report either, as with one that cannot start,
+the comment says that the gate could not produce a report and that nothing
+in it is a verdict, without the words could-not-run.
 
 ### When it is not the repository's fault
 
@@ -462,7 +496,10 @@ the runner or a service instead:
   once, and treat a repeat as real.`
 - **A step that fails outright**: the download or checksum in your own
   install step, the action's install of the gate packages, or its fetch of
-  the base branch. None of these has a reason code.
+  the base branch. None of these has a reason code from the table. For the
+  action's own two, the `verdict` output is `could-not-run` and the job
+  summary has the line shown above. A failure in your own install step stops
+  the job before the action starts, so there is no verdict and no line.
 
 conductor has no input that turns a could-not-run into a pass, on purpose:
 a run that could not look is not a clean run. **Re-running the failed job
@@ -505,8 +542,39 @@ the check is advisory.
 | dependencies (dep-guard) | `.dep-guard.baseline.json` at the repository root | A JSON file of accepted fingerprints, `{"version": 1, "fingerprints": [...]}`. You write it by hand; each finding in dep-guard's own JSON output carries its fingerprint. To accept a package everywhere, use `allow` in `.dep-guard.json` instead. See dep-guard's [configuration](https://github.com/vaultcompasshq/dep-guard/blob/main/docs/configuration.md). |
 | secrets (vault-guard) | `.vault-guard.baseline.json` at the repository root | `vault-guard baseline` lists what would be accepted and writes nothing. `vault-guard baseline --write` writes the file. Critical findings are refused unless you pass `--include-critical`: rotate those instead. See the [vault-guard README](https://github.com/vaultcompasshq/vault-guard). |
 | intent (intent-guard) | The contract itself, `.intent-guard/intent-contract.yaml` | intent-guard has no ignore file. A change the contract does not allow is recorded by changing the contract, on the base branch. A judged pull request that retires or replaces a frozen contract is refused by the gate and needs an administrator to merge it. See [Intent at a pull request](intent-at-a-pull-request.md). |
-| secrets-history (gitleaks) | `.gitleaksignore` at the repository root | One fingerprint per line, in the form `commit:file:rule:line`. The report prints the fingerprint for each gitleaks finding with `--verbose`, and so does the pull request comment. Add one line per commit the finding lists, its own and each "also in". For rule tuning and path allowlists use `.gitleaks.toml`. |
+| secrets-history (gitleaks) | `.gitleaksignore` at the repository root | One fingerprint per line, in the form `commit:file:rule:line`, with the full commit id. The report prints it under each gitleaks finding (`--verbose` lists them all), and so does the pull request comment. Add one line per commit the finding lists: its fingerprint, then the same line with each "also in" id in place of the first. For rule tuning and path allowlists use `.gitleaks.toml`. |
 | vulnerabilities (osv-scanner) | `osv-scanner.toml` at the repository root | An `[[IgnoredVulns]]` entry with a reason and an `ignoreUntil` date. See the [osv-scanner configuration docs](https://google.github.io/osv-scanner/configuration/). Only the root file is read from the base on a pull request. |
+
+**The command that prints what each file needs.** Run these from the
+repository root:
+
+| Gate | Command | What to copy |
+| --- | --- | --- |
+| dependencies | `dep-guard scan --format json` | `fingerprint` of each entry in `findings`, into `fingerprints`. conductor's own report does not print it, with or without `--verbose`. |
+| secrets | `vault-guard baseline`, then `vault-guard baseline --write` | Nothing: the second command writes the file. |
+| secrets-history | `conductor run --gate secrets-history --verbose` | The `fingerprint` under each finding, plus one line per "also in" id. |
+| vulnerabilities | `conductor run --gate vulnerabilities --verbose` | The advisory id: what follows `osv-scanner/` on the finding's line. |
+
+For the last two, by hand:
+
+```
+# .gitleaksignore: one finding that the report says is "also in" one more commit
+0a1b2c3d4e5f60718293a4b5c6d7e8f901234567:docs/example.md:generic-api-key:12
+89abcdef0123456789abcdef0123456789abcdef:docs/example.md:generic-api-key:12
+```
+
+```toml
+# osv-scanner.toml: one entry per advisory
+[[IgnoredVulns]]
+id = "GHSA-35jh-r3h4-6jhm"
+ignoreUntil = 2027-03-31
+reason = "reviewed: only the test runner uses it"
+```
+
+conductor has no command that writes these entries, so
+a large advisory backlog is one entry per advisory. You do not have to clear
+it to go on: with `present-on-base: report`, a pull request does not block on
+an advisory the base branch already has.
 
 **Whole folders of fixtures.** To leave a folder out, not one finding at a
 time, each of the two npm gates has a path list in its own config file at

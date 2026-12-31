@@ -342,7 +342,7 @@ describe('action.yml enters pull-request mode', () => {
     //
     // The one permitted reader is the fetch step, issue 159: it takes each of
     // the two under one name. The second half of this test proves only that the
-    // env values appear nowhere but in those two comparison lines, not that the
+    // env values appear nowhere but in those comparison lines, not that the
     // step writes or publishes the right commit: a first_parent assigned from
     // $head or from the second parent passes here. The issue 159 behavior tests
     // below, which assert the published id and the private ref, cover that.
@@ -361,6 +361,12 @@ describe('action.yml enters pull-request mode', () => {
 
     const uses = script.split('\n').filter((line) => COMPARED_ONLY.some((name) => line.includes(name)));
     expect(uses.map((line) => line.trim())).toEqual([
+      // The checkout has to contain the pull request: these can only stop the step.
+      'if [ -n "${CONDUCTOR_PR_HEAD_SHA:-}" ]; then',
+      'if [ "$head_id" = "$CONDUCTOR_PR_HEAD_SHA" ]; then has_head=1; fi',
+      'if [ "$line" = "parent $CONDUCTOR_PR_HEAD_SHA" ]; then has_head=1; fi',
+      'if [ "$has_head" -ne 1 ] && ! git merge-base --is-ancestor "$CONDUCTOR_PR_HEAD_SHA" "$head_id" >/dev/null 2>&1; then',
+      expect.stringMatching(/^fail "the checked-out commit does not contain this pull request /),
       '[ "$head" = "${CONDUCTOR_RUN_SHA:-}" ] || return 1',
       '[ "${parent_ids[2]}" = "${CONDUCTOR_PR_HEAD_SHA:-}" ] || return 1',
     ]);
@@ -564,6 +570,10 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     sha: string | null;
     /** The fetched tip, published only when the run moved past it. */
     baseTip: string | null;
+    /** Every verdict= line the step published. */
+    verdicts: string[];
+    /** What the step appended to the job summary. */
+    summary: string;
   } {
     const bin = tempDir();
     const fetchLogPath = path.join(tempDir(), 'git-fetch-calls.txt');
@@ -607,6 +617,8 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
 
     const githubOutput = path.join(tempDir(), 'github-output.txt');
     writeFileSync(githubOutput, '');
+    const githubSummary = path.join(tempDir(), 'github-summary.md');
+    writeFileSync(githubSummary, '');
 
     const result = spawnSync('bash', ['-c', fetchScript], {
       cwd: workdir,
@@ -614,6 +626,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       env: {
         PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
         GITHUB_OUTPUT: githubOutput,
+        GITHUB_STEP_SUMMARY: githubSummary,
         GITHUB_BASE_REF: 'main',
         GITHUB_SERVER_URL: `file://${serverFor.get(workdir) ?? '/nonexistent'}`,
         GITHUB_REPOSITORY: 'acme/widgets',
@@ -633,7 +646,17 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       pinLog: fileLines(pinLogPath),
       sha: shaLine === undefined ? null : shaLine.slice('sha='.length),
       baseTip: baseTipLine === undefined ? null : baseTipLine.slice('base-tip='.length),
+      verdicts: fileLines(githubOutput).filter((line) => line.startsWith('verdict=')),
+      summary: readFileSync(githubSummary, 'utf8'),
     };
+  }
+
+  /** A fetch step that stopped the run: failed, one verdict, one summary line, no commit id. */
+  function expectFetchCouldNotRun(run: ReturnType<typeof runFetchScript>, reason: string): void {
+    expect(run.status).toBeGreaterThan(0);
+    expect(run.sha).toBeNull();
+    expect(run.verdicts).toEqual(['verdict=could-not-run']);
+    expect(run.summary).toBe(`conductor verdict: could-not-run (the "Fetch the trust base" step failed: ${reason})\n\n`);
   }
 
   /**
@@ -944,6 +967,85 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     expect(run.output).toMatch(/does not name the commit that was just fetched/);
   });
 
+  describe('a fetch step that stops the run says could-not-run', () => {
+    it('a base branch that cannot be fetched: the branch name never reaches the summary', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir, { GITHUB_BASE_REF: 'no-such-`branch`' });
+      expect(run.output).toContain('no-such-`branch`');
+      expectFetchCouldNotRun(
+        run,
+        'the fetch of the base branch failed; things to check are permissions: contents: read on the job, the network, and that the branch still exists'
+      );
+      expect(run.tokenSeenBy).toEqual([]);
+    });
+
+    it('a stale private ref that cannot be removed', () => {
+      const { workdir } = makeShallowCheckout();
+      git(['update-ref', PRIVATE_REF, git(['rev-parse', 'HEAD'], workdir).trim()], workdir);
+      expectFetchCouldNotRun(
+        runFetchScript(workdir, {}, { failUpdateRef: true }),
+        'an earlier refs/conductor/trust-base in the checkout could not be removed'
+      );
+    });
+
+    it('a private ref that does not name the fetched commit', () => {
+      const { workdir } = makeShallowCheckout();
+      const crafted = git(['rev-parse', 'HEAD'], workdir).trim();
+      expectFetchCouldNotRun(
+        runFetchScript(workdir, {}, { afterFetch: `"$REAL_GIT" update-ref ${PRIVATE_REF} ${crafted}` }),
+        'refs/conductor/trust-base does not name the commit that was fetched'
+      );
+    });
+
+    it('a stop no message covers (an unbound variable)', () => {
+      const { workdir } = makeShallowCheckout();
+      // Bash reads an unset GITHUB_REPOSITORY only inside the fetch subshell,
+      // so the variable dropped here is the token's, read by the step itself.
+      const script = fetchScript.replace('fetch_token="$TRUST_BASE_TOKEN"', 'fetch_token="$NO_SUCH_VARIABLE"');
+      expect(script).not.toBe(fetchScript);
+      const output = path.join(tempDir(), 'output.txt');
+      const summary = path.join(tempDir(), 'summary.md');
+      writeFileSync(output, '');
+      writeFileSync(summary, '');
+      const result = spawnSync('/bin/bash', ['-c', script], {
+        cwd: workdir,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, TRUST_BASE_TOKEN: TOKEN },
+      });
+      expect(result.status).toBeGreaterThan(0);
+      expect(readFileSync(output, 'utf8')).toBe('verdict=could-not-run\n');
+      expect(readFileSync(summary, 'utf8')).toBe(
+        'conductor verdict: could-not-run (the "Fetch the trust base" step failed: it stopped before it finished, and the job log has the reason)\n\n'
+      );
+    });
+
+    it('a commit id that cannot be published: fails, with the summary line', () => {
+      const { workdir } = makeShallowCheckout();
+      const result = runFetchScript(workdir, { GITHUB_OUTPUT: tempDir() });
+      expect(result.status).toBeGreaterThan(0);
+      expect(result.summary).toBe(
+        'conductor verdict: could-not-run (the "Fetch the trust base" step failed: the trust base commit could not be recorded for the later steps)\n\n'
+      );
+    });
+
+    it('with both runner files unwritable: still fails, with its reason in the log', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir, {
+        GITHUB_REPOSITORY: 'acme/no-such-repo',
+        GITHUB_OUTPUT: tempDir(),
+        GITHUB_STEP_SUMMARY: tempDir(),
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toMatch(/::error::conductor: the base branch main could not be fetched/);
+    });
+
+    it('a fetch that finishes writes no verdict and no summary line', () => {
+      const { workdir } = makeShallowCheckout();
+      const run = runFetchScript(workdir);
+      expect([run.status, run.verdicts, run.summary]).toEqual([0, [], '']);
+    });
+  });
+
   it('no git call in the fetch step inherits the token: only the fetch subshell has it, as the extraheader (N6)', () => {
     const { workdir } = makeShallowCheckout();
     // A stale ref forces update-ref calls as well as rev-parse and show-ref.
@@ -1209,7 +1311,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
 
     it('keeps the tip when HEAD has one parent', () => {
       const moved = makeMovedBase({ landing: 'squash' });
-      const one = commitWithTipTree(moved, [moved.b0]);
+      const one = commitWithTipTree(moved, [moved.h]);
       const workdir = checkoutAt(moved, one);
       expectKeptTip(runFetchScript(workdir, pullRequestEnv(moved, one)), workdir, moved);
     });
@@ -1232,7 +1334,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     it('keeps the tip when the second parent is not the pull request head', () => {
       const moved = makeMovedBase();
       const workdir = checkoutAt(moved, moved.m0);
-      const run = runFetchScript(workdir, { ...pullRequestEnv(moved), CONDUCTOR_PR_HEAD_SHA: moved.side });
+      const run = runFetchScript(workdir, { ...pullRequestEnv(moved), CONDUCTOR_PR_HEAD_SHA: moved.b0 });
       expectKeptTip(run, workdir, moved);
     });
 
@@ -1373,13 +1475,75 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
         }
       );
 
-      it('gives every git call in the step both pins on its command line', () => {
+      it.each(['refs', 'commondir'])('makes no git call in a directory that holds HEAD and %s', (beside) => {
+        const moved = makeMovedBase();
+        const workdir = checkoutAt(moved, moved.m0);
+        const planted = path.join(workdir, 'planted', 'deeper');
+        mkdirSync(planted, { recursive: true });
+        // Links that lead nowhere count.
+        symlinkSync('nowhere', path.join(workdir, 'planted', 'HEAD'));
+        symlinkSync('nowhere', path.join(workdir, 'planted', beside));
+
+        const run = runFetchScript(planted, pullRequestEnv(moved));
+
+        expect(run.status).toBe(1);
+        expect(run.output).toContain('holds HEAD and refs (or commondir)');
+        expect(run.pinLog).toEqual([]);
+        expect(run.fetchLog).toEqual([]);
+        expectFetchCouldNotRun(
+          run,
+          'working-directory, or a directory above it, holds files git can read as a repository of its own'
+        );
+      });
+
+      it('publishes nothing when the checkout does not contain the pull request', () => {
+        // The default checkout on pull_request_target, with main moved since.
+        const moved = makeMovedBase({ landing: 'squash' });
+        for (const sha of [moved.b0, moved.side, moved.tip]) {
+          const workdir = checkoutAt({ ...moved, m0: moved.m0 }, moved.b0);
+          if (sha !== moved.b0) {
+            git(['fetch', '--quiet', moved.seed, sha === moved.tip ? 'main' : moved.side], workdir);
+            git(['checkout', '--quiet', '--detach', sha], workdir);
+          }
+          const run = runFetchScript(workdir, pullRequestEnv(moved));
+          expect(run.status).toBe(1);
+          expect(run.output).toContain('does not contain this pull request');
+          expect(run.output).toContain(moved.h);
+          expectFetchCouldNotRun(run, 'the checked-out commit does not contain this pull request');
+          expect(run.fetchLog).toEqual([]);
+          expect(run.tokenSeenBy).toEqual([]);
+        }
+      });
+
+      it('gives fail a message and a summary reason of fixed words at every call', () => {
+        const calls = fetchScript.replace(/\\\n\s*/g, '').split('\n').filter((line) => /^\s*fail\s/.test(line));
+        expect(calls.length).toBeGreaterThan(5);
+        for (const call of calls) {
+          expect(call).toMatch(/^\s*fail "[^"]+" '[^']+'$/);
+        }
+      });
+
+      it('takes a checkout of the head, of a commit on top of it, and a shallow one of the merge', () => {
+        const moved = makeMovedBase({ landing: 'squash' });
+        for (const [sha, depth] of [[moved.h, undefined], [moved.m0, undefined], [moved.m0, 1]] as const) {
+          const run = runFetchScript(checkoutAt(moved, sha, depth), pullRequestEnv(moved));
+          expect(run.output).not.toContain('does not contain this pull request');
+          expect(run.sha).not.toBeNull();
+        }
+        const onTop = checkoutAt(moved, moved.h);
+        write(onTop, 'more.txt', 'more\n');
+        git(['add', '-A'], onTop);
+        git(['commit', '--quiet', '-m', 'on top'], onTop);
+        expect(runFetchScript(onTop, pullRequestEnv(moved)).sha).toBe(moved.tip);
+      });
+
+      it('gives every git call in the step the pins on its command line', () => {
         const moved = makeMovedBase();
         const workdir = checkoutAt(moved, moved.m0);
         const run = runFetchScript(workdir, pullRequestEnv(moved));
         expect(run.pinLog.length).toBeGreaterThan(5);
         for (const call of run.pinLog) {
-          expect(call).toMatch(/^ -c core\.useReplaceRefs=false -c core\.commitGraph=false\|[a-z-]+$/);
+          expect(call).toMatch(/^ -c core\.useReplaceRefs=false -c core\.commitGraph=false -c safe\.bareRepository=explicit\|[a-z-]+$/);
         }
         expect(run.pinLog.map((call) => call.split('|')[1])).toEqual(
           expect.arrayContaining(['fetch', 'rev-list', 'merge-base', 'ls-tree', 'update-ref', 'rev-parse'])
@@ -1591,6 +1755,18 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       expect(run.status).not.toBe(0);
       expect(run.sha).toBeNull();
       expect(resolves(PRIVATE_REF, workdir)).toBe(false);
+    });
+
+    it.each([
+      ['fails', 'exit 1', 'refs/conductor/trust-base could not be moved to the commit the merge ref was built from'],
+      ['does nothing', 'exit 0', 'refs/conductor/trust-base does not name the commit it was moved to'],
+    ])('a repoint that %s says could-not-run', (_name, shim, reason) => {
+      const moved = makeMovedBase();
+      const workdir = checkoutAt(moved, moved.m0);
+      const run = runFetchScript(workdir, pullRequestEnv(moved), {
+        shimLine: `if [ "$1" = "update-ref" ] && [ "$3" != "-d" ]; then ${shim}; fi`,
+      });
+      expectFetchCouldNotRun(run, reason);
     });
 
     describe('end to end, through the built CLI', () => {
@@ -2114,10 +2290,10 @@ describe('action.yml installs the gates without trusting them first', () => {
     // the install; they are not what makes the check cover the right thing.
     // Naming a package that is not installed is the quiet case: the audit
     // skips it and still exits 0.
-    expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.15.5');
-    expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.13.1');
-    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.4.0');
-    expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.23.1');
+    expect(manifest.dependencies['@vaultcompass/vault-guard']).toBe('1.16.0');
+    expect(manifest.dependencies['@vaultcompass/intent-guard']).toBe('1.14.0');
+    expect(manifest.dependencies['@vaultcompass/conductor']).toBe('1.5.0');
+    expect(manifest.dependencies['@vaultcompass/dep-guard']).toBe('0.24.0');
   });
 
   it('carries a version override into the manifest as well as the install', () => {
@@ -2149,10 +2325,10 @@ describe('action.yml installs the gates outside the tree', () => {
     for (const input of VERSION_INPUTS) {
       expect(String(action.inputs?.[input]?.default ?? '')).toMatch(/^\d+\.\d+\.\d+$/);
     }
-    expect(action.inputs?.['conductor-version']?.default).toBe('1.4.0');
-    expect(action.inputs?.['dep-guard-version']?.default).toBe('0.23.1');
-    expect(action.inputs?.['vault-guard-version']?.default).toBe('1.15.5');
-    expect(action.inputs?.['intent-guard-version']?.default).toBe('1.13.1');
+    expect(action.inputs?.['conductor-version']?.default).toBe('1.5.0');
+    expect(action.inputs?.['dep-guard-version']?.default).toBe('0.24.0');
+    expect(action.inputs?.['vault-guard-version']?.default).toBe('1.16.0');
+    expect(action.inputs?.['intent-guard-version']?.default).toBe('1.14.0');
   });
 
   it('accepts an exact version', () => {
@@ -2196,10 +2372,10 @@ describe('action.yml installs the gates outside the tree', () => {
       'install',
       '-g',
       '--ignore-scripts',
-      '@vaultcompass/conductor@1.4.0',
-      '@vaultcompass/dep-guard@0.23.1',
-      '@vaultcompass/vault-guard@1.15.5',
-      '@vaultcompass/intent-guard@1.13.1',
+      '@vaultcompass/conductor@1.5.0',
+      '@vaultcompass/dep-guard@0.24.0',
+      '@vaultcompass/vault-guard@1.16.0',
+      '@vaultcompass/intent-guard@1.14.0',
       'audit',
       'signatures',
     ]);
@@ -2503,6 +2679,13 @@ function tagVersion(prefix: string): string {
  * constant has since moved to 1.15.5, which puts 1.15.4 below it too: counted
  * again on 2026-12-23, 38 conductor below 1.4.0, 34 dep-guard below 0.23.1, 46
  * vault-guard below 1.15.5 and 23 intent-guard below 1.13.1, 141 pins in all.
+ * All four constants have since moved, to conductor 1.5.0, dep-guard 0.24.0,
+ * vault-guard 1.16.0 and intent-guard 1.14.0: counted again on 2026-12-27,
+ * before those three gate releases were on the registry, 39 conductor below
+ * 1.5.0, 35 dep-guard below 0.24.0, 47 vault-guard below 1.16.0 and 24
+ * intent-guard below 1.14.0, every version published of each, 145 pins in all.
+ * Since that tag all four inputs also have a floor on every event; see the
+ * describe block after this one.
  *
  * Each value here is a version somebody could really have pinned, not a number
  * invented to be low. A raised constant leaves them valid, since they only have
@@ -2585,11 +2768,14 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       expect(run.stderr).toContain(asked);
       expect(run.stderr).toContain(shipped);
       expect(run.stderr).toContain('REMOVE the input');
-      // And only on a pull request. The same published pin is accepted with
-      // GITHUB_BASE_REF unset, which is the SCOPE of the rule rather than a
-      // claim that a push run is safe.
+      // And THIS RULE only on a pull request, which is its SCOPE rather than
+      // a claim that a push run is safe. With GITHUB_BASE_REF unset a pin
+      // this old is refused there too, for all four inputs, by the
+      // every-event floor and in its words, not this rule's.
       const push = runValidate({ [VERSION_VARS[input]]: asked }, {});
-      expect([input, asked, push.status]).toEqual([input, asked, 0]);
+      expect([input, asked, push.status]).toEqual([input, asked, 1]);
+      expect(push.stderr).toContain('on any event');
+      expect(push.stderr).not.toContain('REMOVE the input');
     }
   });
 
@@ -2634,12 +2820,12 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // pin_not_backward's third arm: pin_major == tag_major, pin_minor ==
     // tag_minor, and pin_patch below tag_patch. Every case above this one
     // drives the major or minor comparison. As of this tag the TAG constants
-    // are 1.4.0 (conductor), 0.23.1 (dep-guard), 1.15.5 (vault-guard) and
-    // 1.13.1 (intent-guard). Only an input whose shipped patch is above 0 has a
-    // lower patch to refuse on the UNMODIFIED step, and as of this tag three
-    // do: dep-guard (0.23.0), vault-guard (1.15.4) and intent-guard (1.13.0),
-    // all real published versions, while conductor ships patch 0, so for it
-    // the arm is reachable only on a copy. For all four it is
+    // are 1.5.0 (conductor), 0.24.0 (dep-guard), 1.16.0 (vault-guard) and
+    // 1.14.0 (intent-guard). Only an input whose shipped patch is above 0 has a
+    // lower patch to refuse on the UNMODIFIED step, and as of this tag none
+    // does: all four ship patch 0, so the arm is reachable only on a copy
+    // (at the tag before, dep-guard 0.23.0, vault-guard 1.15.4 and
+    // intent-guard 1.13.0 drove it on the shipped step). For all four it is
     // driven on the same step with one constant's patch advanced by one (the shipped version itself is
     // the lower patch), the way the minor arm is driven in the cases above,
     // and any input that does ship a patch above 0 is also driven on the
@@ -2670,18 +2856,30 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
 
   it('leaves push runs alone, where GITHUB_BASE_REF is not set', () => {
     // The event test is GITHUB_BASE_REF being non-empty, which is exactly how
-    // the run step decides to pass `--trust-base`. With it unset the same low
-    // pins are accepted. That is SCOPE, not a safety argument: a push to an
-    // unprotected branch runs that branch's own workflow file, written by the
-    // same author, and this rule does not cover it.
+    // the run step decides to pass `--trust-base`. With it unset this rule
+    // accepts the same pins below a tag constant. That is SCOPE, not a safety
+    // argument: a push to an unprotected branch runs that branch's own
+    // workflow file, written by the same author, and this rule does not cover
+    // it.
     for (const input of VERSION_INPUTS) {
       const push = runValidateScript(scriptWithFutureTag(TAG_CONSTANTS[input]), {}, {});
       expect([input, push.status]).toEqual([input, 0]);
     }
-    expect(runValidate({ INTENT_GUARD_VERSION: '1.4.0' }, {}).status).toBe(0);
+    // On the unmodified step no real pin below the tag is accepted off a pull
+    // request any more: all four inputs have a floor of their own on every
+    // event (the describe block after this one), and at this tag each floor
+    // is the tag's own version. What this rule leaves alone, the floor
+    // answers, in its words and not this rule's.
+    const unset = runValidate({ CONDUCTOR_VERSION: PUBLISHED_BELOW['conductor-version'] }, {});
+    expect(unset.status).toBe(1);
+    expect(unset.stderr).toContain('on any event');
+    expect(unset.stderr).not.toContain('on this pull request');
+    expect(unset.stderr).not.toContain('REMOVE the input');
     // An empty value is what Actions itself sets outside a pull request, and it
     // has to read the same as unset or every push build goes red.
-    expect(runValidate({ INTENT_GUARD_VERSION: '1.4.0' }, { GITHUB_BASE_REF: '' }).status).toBe(0);
+    const empty = runValidate({ CONDUCTOR_VERSION: PUBLISHED_BELOW['conductor-version'] }, { GITHUB_BASE_REF: '' });
+    expect([empty.status, empty.stderr]).toEqual([unset.status, unset.stderr]);
+    expect(runValidate({}, { GITHUB_BASE_REF: '' }).status).toBe(0);
   });
 
   it('accepts the four versions this tag actually ships, on a pull request', () => {
@@ -2701,25 +2899,25 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     // bounded.
     //
     // The `.100.` values are the ones a lexicographic comparison gets wrong
-    // against this tag's constants: `1.100.0` sorts BELOW `1.13.1` as text and
-    // above it as a version (and `0.100.0` below `0.23.1`), and refusing them
+    // against this tag's constants: `1.100.0` sorts BELOW `1.14.0` as text and
+    // above it as a version (and `0.100.0` below `0.24.0`), and refusing them
     // would refuse the very direction this rule leaves open. The versions the
     // previous tag shipped, which this list carried then, are below this tag's
     // constants and are refused in the case after this one.
     const forward: Array<[string, string]> = [
-      ['INTENT_GUARD_VERSION', '1.13.1'],
       ['INTENT_GUARD_VERSION', '1.14.0'],
+      ['INTENT_GUARD_VERSION', '1.15.0'],
       ['INTENT_GUARD_VERSION', '1.100.0'],
       ['INTENT_GUARD_VERSION', '2.0.0'],
       ['INTENT_GUARD_VERSION', '10.0.0'],
-      ['DEP_GUARD_VERSION', '0.23.1'],
       ['DEP_GUARD_VERSION', '0.24.0'],
+      ['DEP_GUARD_VERSION', '0.25.0'],
       ['DEP_GUARD_VERSION', '0.100.0'],
-      ['VAULT_GUARD_VERSION', '1.15.5'],
       ['VAULT_GUARD_VERSION', '1.16.0'],
-      ['CONDUCTOR_VERSION', '1.4.0'],
-      ['CONDUCTOR_VERSION', '1.4.1'],
+      ['VAULT_GUARD_VERSION', '1.17.0'],
       ['CONDUCTOR_VERSION', '1.5.0'],
+      ['CONDUCTOR_VERSION', '1.5.1'],
+      ['CONDUCTOR_VERSION', '1.6.0'],
       ['CONDUCTOR_VERSION', '2.0.0'],
     ];
     for (const [variable, value] of forward) {
@@ -2757,21 +2955,29 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       ['conductor-version', '1.3.0'],
       ['conductor-version', '1.3.1'],
       ['conductor-version', '1.3.2'],
+      ['conductor-version', '1.4.0'],
+      ['conductor-version', '1.4.1'],
       ['dep-guard-version', '0.21.0'],
       ['dep-guard-version', '0.22.0'],
       ['dep-guard-version', '0.22.1'],
       ['dep-guard-version', '0.22.2'],
       ['dep-guard-version', '0.23.0'],
+      ['dep-guard-version', '0.23.1'],
+      ['dep-guard-version', '0.23.2'],
       ['vault-guard-version', '1.13.6'],
       ['vault-guard-version', '1.14.0'],
       ['vault-guard-version', '1.15.0'],
       ['vault-guard-version', '1.15.2'],
       ['vault-guard-version', '1.15.3'],
       ['vault-guard-version', '1.15.4'],
+      ['vault-guard-version', '1.15.5'],
+      ['vault-guard-version', '1.15.6'],
       ['intent-guard-version', '1.10.6'],
       ['intent-guard-version', '1.11.0'],
       ['intent-guard-version', '1.12.0'],
       ['intent-guard-version', '1.13.0'],
+      ['intent-guard-version', '1.13.1'],
+      ['intent-guard-version', '1.13.2'],
     ];
     for (const [input, asked] of previous) {
       const shipped = tagVersion(TAG_CONSTANTS[input]);
@@ -2780,10 +2986,14 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
       expect(run.stderr).toContain(input);
       expect(run.stderr).toContain(`it asks for ${asked}, which is older than ${shipped}`);
       expect(run.stderr).toContain('REMOVE the input');
-      // The scope of the rule, as in the cases above: off a pull request the
-      // same pin is accepted.
+      // The scope of the rule, as in the cases above. Every version here,
+      // conductor's included, is below that input's every-event floor as
+      // well, so off a pull request it is refused by the floor, in the
+      // floor's words.
       const push = runValidate({ [VERSION_VARS[input]]: asked }, {});
-      expect([input, asked, push.status]).toEqual([input, asked, 0]);
+      expect([input, asked, push.status]).toEqual([input, asked, 1]);
+      expect(push.stderr).toContain('on any event');
+      expect(push.stderr).not.toContain('REMOVE the input');
     }
   });
 
@@ -2849,6 +3059,258 @@ describe('action.yml refuses a pull request that pins a gate backward', () => {
     expect(code.slice(0, gateAt)).not.toMatch(/^\s*check_pin /m);
     // Compared component by component, never as text.
     expect(code).not.toMatch(/"\$pin_value" *[<>]/);
+  });
+});
+
+/**
+ * The every-event floor for the four version inputs.
+ *
+ * The backward-pin rule above holds on a pull request only. Off one, a
+ * version input could install any published version, and each floor here is
+ * the first release of its gate, or of the umbrella, with the checks this tag
+ * relies on: an older one chosen through an input would run without them. So
+ * the validate step refuses such an input on every event, before anything is
+ * installed.
+ *
+ * FLOOR_* are their own constants in the step, read out of it here the way the
+ * TAG ones are. conductor-version has one too, in the same order as the
+ * pull-request rule reads the inputs: the umbrella first.
+ */
+const FLOOR_CONSTANTS = {
+  'conductor-version': 'FLOOR_CONDUCTOR',
+  'dep-guard-version': 'FLOOR_DEP_GUARD',
+  'vault-guard-version': 'FLOOR_VAULT_GUARD',
+  'intent-guard-version': 'FLOOR_INTENT_GUARD',
+} as const;
+const FLOORED_INPUTS = Object.keys(FLOOR_CONSTANTS) as Array<keyof typeof FLOOR_CONSTANTS>;
+
+/**
+ * Real published versions below each floor: the old one PUBLISHED_BELOW
+ * carries, and the newest on the registry of 2026-12-27, which is the default
+ * of the tag before this one and the pin most likely to be left behind.
+ */
+const PUBLISHED_BELOW_FLOOR: Record<keyof typeof FLOOR_CONSTANTS, string[]> = {
+  'conductor-version': [PUBLISHED_BELOW['conductor-version'], '1.4.0'],
+  'dep-guard-version': [PUBLISHED_BELOW['dep-guard-version'], '0.23.1'],
+  'vault-guard-version': [PUBLISHED_BELOW['vault-guard-version'], '1.15.5'],
+  'intent-guard-version': [PUBLISHED_BELOW['intent-guard-version'], '1.13.1'],
+};
+
+/** Events that are not a pull request: GITHUB_BASE_REF unset, and set empty as Actions sets it. */
+const OFF_PULL_REQUEST: Array<Record<string, string>> = [{}, { GITHUB_BASE_REF: '' }];
+
+function numericParts(version: string): number[] {
+  return version.split('.').map(Number);
+}
+
+function atLeast(version: string, floor: string): boolean {
+  const [a, b] = [numericParts(version), numericParts(floor)];
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] > b[index];
+  }
+  return true;
+}
+
+describe('action.yml refuses a version input below its floor on every event', () => {
+  it('holds the four floors at the first releases with the checks this tag relies on', () => {
+    // The numbers, written down once: moving a floor is a decision, and this
+    // is where it shows up in review.
+    expect(tagVersion('FLOOR_CONDUCTOR')).toBe('1.5.0');
+    expect(tagVersion('FLOOR_DEP_GUARD')).toBe('0.24.0');
+    expect(tagVersion('FLOOR_VAULT_GUARD')).toBe('1.16.0');
+    expect(tagVersion('FLOOR_INTENT_GUARD')).toBe('1.14.0');
+  });
+
+  it('keeps each floor at or below its tag constant, so the default clears it', () => {
+    // A floor above what the tag ships would refuse the default on every run.
+    // And with the floor at or below the tag constant, nothing the
+    // pull-request rule accepts is below the floor.
+    for (const input of FLOORED_INPUTS) {
+      const floor = tagVersion(FLOOR_CONSTANTS[input]);
+      const shipped = tagVersion(TAG_CONSTANTS[input]);
+      expect([input, floor, shipped, atLeast(shipped, floor)]).toEqual([input, floor, shipped, true]);
+    }
+    for (const event of [...OFF_PULL_REQUEST, { GITHUB_BASE_REF: 'main' }]) {
+      expect(runValidate({}, event).status).toBe(0);
+    }
+  });
+
+  it('refuses a real published version below the floor when the run is not a pull request', () => {
+    for (const input of FLOORED_INPUTS) {
+      const floor = tagVersion(FLOOR_CONSTANTS[input]);
+      for (const asked of PUBLISHED_BELOW_FLOOR[input]) {
+        expect([input, asked, atLeast(asked, floor)]).toEqual([input, asked, false]);
+        for (const event of OFF_PULL_REQUEST) {
+          const run = runValidate({ [VERSION_VARS[input]]: asked }, event);
+          expect([input, asked, run.status]).toEqual([input, asked, 1]);
+          // The input by name, both numbers, that it holds on any event, why,
+          // and both remedies.
+          expect(run.stderr).toContain('refused the ' + input + ' input: it asks for ' + asked);
+          expect(run.stderr).toContain('older than ' + floor + ', on any event');
+          // The umbrella is not a gate, and its message does not call it one.
+          const what = input === 'conductor-version' ? 'umbrella' : 'gate';
+          expect(run.stderr).toContain('an older ' + what + ' chosen through the input would run without them');
+          expect(run.stderr).toContain('remove the input');
+          expect(run.stderr).toContain('or raise it to ' + floor + ' or later');
+          expect(run.stderr).toContain('the line to write: ' + input + ': ' + floor);
+          // Not the pull-request rule's words: this is not a pull request.
+          expect(run.stderr).not.toContain('on this pull request');
+        }
+      }
+    }
+  });
+
+  it('leaves a pull request to the backward-pin rule, which answers first', () => {
+    // On a pull request the same pin is refused by the rule above, in its
+    // words, and the step exits there: one refusal for one input, not two.
+    for (const input of FLOORED_INPUTS) {
+      for (const asked of PUBLISHED_BELOW_FLOOR[input]) {
+        const run = runValidate({ [VERSION_VARS[input]]: asked }, { GITHUB_BASE_REF: 'main' });
+        expect([input, asked, run.status]).toEqual([input, asked, 1]);
+        expect(run.stderr).toContain('on this pull request');
+        expect(run.stderr).not.toContain('on any event');
+      }
+    }
+  });
+
+  it('accepts the floor itself and anything above it, ordered numerically', () => {
+    // .100. is the value a comparison as text gets wrong: 0.100.0 sorts below
+    // 0.24.0 as a string.
+    for (const input of FLOORED_INPUTS) {
+      const prefix = FLOOR_CONSTANTS[input];
+      const [major, minor, patch] = [tagPart(prefix, 'MAJOR'), tagPart(prefix, 'MINOR'), tagPart(prefix, 'PATCH')];
+      const accepted = [
+        major + '.' + minor + '.' + patch,
+        major + '.' + minor + '.' + (Number(patch) + 1),
+        major + '.' + (Number(minor) + 1) + '.0',
+        major + '.100.0',
+        Number(major) + 1 + '.0.0',
+      ];
+      for (const asked of accepted) {
+        for (const event of OFF_PULL_REQUEST) {
+          const run = runValidate({ [VERSION_VARS[input]]: asked }, event);
+          expect([input, asked, run.status, run.stderr]).toEqual([input, asked, 0, '']);
+        }
+      }
+    }
+  });
+
+  it('reports every input below its floor before exiting', () => {
+    const run = runValidate(
+      {
+        CONDUCTOR_VERSION: '1.4.0',
+        DEP_GUARD_VERSION: '0.23.1',
+        VAULT_GUARD_VERSION: '1.15.5',
+        INTENT_GUARD_VERSION: '1.13.1',
+      },
+      {},
+    );
+    expect(run.status).toBe(1);
+    for (const input of FLOORED_INPUTS) {
+      expect(run.stderr).toContain('refused the ' + input + ' input');
+    }
+  });
+
+  it('has a floor for conductor-version, at 1.5.0', () => {
+    // The umbrella has a floor of its own on every event, for the same reason
+    // as the gates: an older umbrella chosen through the input would run
+    // without the checks this tag relies on. Stated as a case, with the
+    // message whole, so that removing the floor is a decision.
+    const asked = PUBLISHED_BELOW['conductor-version'];
+    for (const event of OFF_PULL_REQUEST) {
+      const run = runValidate({ CONDUCTOR_VERSION: asked }, event);
+      expect(run.status).toBe(1);
+      expect(run.stderr).toBe(
+        'conductor: refused the conductor-version input: it asks for ' +
+          asked +
+          ', and this action installs no conductor older than 1.5.0, on any event. 1.5.0 is the first release with the checks this action tag relies on, and an older umbrella chosen through the input would run without them. Fix: remove the input, since the default is the version this action tag ships, or raise it to 1.5.0 or later.\n' +
+          'conductor: the line to write: conductor-version: 1.5.0\n',
+      );
+      // The floor itself and a higher version are accepted.
+      for (const accepted of ['1.5.0', '1.5.1', '1.10.0', '2.0.0']) {
+        const ok = runValidate({ CONDUCTOR_VERSION: accepted }, event);
+        expect([accepted, ok.status, ok.stderr]).toEqual([accepted, 0, '']);
+      }
+    }
+    expect(validateScript).toMatch(/^\s*FLOOR_CONDUCTOR_MAJOR=1$/m);
+  });
+
+  it('measures each input against its own floor constant, and not against the tag constant', () => {
+    // A copy with ONE floor raised a minor refuses that input's default and
+    // names no other input. A copy with one TAG constant raised changes
+    // nothing off a pull request: the floor does not read it.
+    for (const input of FLOORED_INPUTS) {
+      const prefix = FLOOR_CONSTANTS[input];
+      const shipped = String(action.inputs?.[input]?.default ?? '');
+      const raised = runValidateScript(scriptWithFutureTag(prefix), {}, {});
+      expect([input, raised.status]).toEqual([input, 1]);
+      expect(raised.stderr).toContain('refused the ' + input + ' input: it asks for ' + shipped);
+      for (const other of VERSION_INPUTS) {
+        if (other !== input) expect(raised.stderr).not.toContain(other);
+      }
+      const tagRaised = runValidateScript(scriptWithFutureTag(TAG_CONSTANTS[input]), {}, {});
+      expect([input, tagRaised.status]).toEqual([input, 0]);
+    }
+  });
+
+  it('refuses when the comparison cannot be made', () => {
+    // The failure direction. A floor component that is not a number makes
+    // every test of it exit 2, which an if reads as false; written
+    // refuse-if-older that would be permission. Here the default of that
+    // input is refused, on a copy of the step with one constant spoiled.
+    for (const input of FLOORED_INPUTS) {
+      const prefix = FLOOR_CONSTANTS[input];
+      for (const part of ['MAJOR', 'MINOR', 'PATCH'] as const) {
+        const spoiled = validateScript.replace(
+          new RegExp('^(\\s*)' + prefix + '_' + part + '=[0-9]+$', 'm'),
+          (_all, indent: string) => indent + prefix + '_' + part + '=x',
+        );
+        expect([input, part, spoiled === validateScript]).toEqual([input, part, false]);
+        const run = runValidateScript(spoiled, {}, {});
+        expect([input, part, run.status]).toEqual([input, part, 1]);
+        expect(run.stderr).toContain('refused the ' + input + ' input');
+      }
+    }
+  });
+
+  it('lets the shape check answer first for a value that is not a version', () => {
+    const run = runValidate({ DEP_GUARD_VERSION: 'latest' }, {});
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/must be an exact version/);
+    expect(run.stderr).not.toContain('on any event');
+  });
+
+  it('runs on every event, after the pull-request rule, through the shared comparison', () => {
+    // As text, with comment lines stripped, for what behaviour cannot show:
+    // the calls sit outside the pull-request block and after it, and the
+    // floor has no comparison of its own to drift into a weaker shape.
+    const code = validateScript
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    const pullRequestExitAt = code.indexOf('"$pin_status" -ne 0');
+    const functionAt = code.indexOf('check_floor() {');
+    const firstCallAt = code.indexOf('check_floor conductor-version');
+    const exitAt = code.indexOf('"$floor_status" -ne 0');
+    expect([pullRequestExitAt, functionAt, firstCallAt, exitAt].every((at) => at !== -1)).toBe(true);
+    expect(functionAt).toBeGreaterThan(pullRequestExitAt);
+    expect(firstCallAt).toBeGreaterThan(functionAt);
+    expect(exitAt).toBeGreaterThan(firstCallAt);
+    const body = code.slice(functionAt, firstCallAt);
+    expect(body).toContain('if pin_not_backward "$2" "$3" "$4" "$5"; then');
+    expect(body).not.toMatch(/\[ /);
+    // Four calls, one per input, each with its own three constants, at the
+    // indentation of the step itself and so inside no if block.
+    const stepIndent = /^( *)floor_status=0$/m.exec(code)?.[1];
+    expect(stepIndent).toBeDefined();
+    for (const input of FLOORED_INPUTS) {
+      const prefix = FLOOR_CONSTANTS[input];
+      const variable = VERSION_VARS[input];
+      const call =
+        stepIndent + 'check_floor ' + input + ' "$' + variable + '" "$' + prefix + '_MAJOR" "$' + prefix + '_MINOR" "$' + prefix + '_PATCH"';
+      expect([input, code.split('\n').filter((line) => line === call).length]).toEqual([input, 1]);
+    }
+    expect(code.match(/^\s*check_floor [a-z]/gm)?.length).toBe(4);
   });
 });
 
@@ -2934,6 +3396,8 @@ describe('action.yml: the verdict token from the gates step', () => {
      * (while printing the flag, so only the exit status can give it away).
      */
     help?: 'format-only' | 'exits-1';
+    /** A conductor that cannot be started: not there, or there and not executable. */
+    unstartable?: 'missing' | 'not-executable';
     /** What the run writes to the report path; undefined means it writes nothing. */
     body?: string;
     /** What the run writes to the --output (SARIF) path; undefined means it writes nothing. */
@@ -3007,7 +3471,7 @@ describe('action.yml: the verdict token from the gates step', () => {
         '',
       ].join('\n')
     );
-    chmodSync(shim, 0o755);
+    chmodSync(shim, options.unstartable === 'not-executable' ? 0o644 : 0o755);
     const githubOutput = path.join(dir, 'github-output.txt');
     writeFileSync(githubOutput, '');
     const summary = path.join(dir, 'summary.md');
@@ -3015,7 +3479,7 @@ describe('action.yml: the verdict token from the gates step', () => {
 
     const env: Record<string, string> = {
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
-      CONDUCTOR_BIN: shim,
+      CONDUCTOR_BIN: options.unstartable === 'missing' ? path.join(dir, 'no-such-conductor') : shim,
       GITHUB_OUTPUT: githubOutput,
       GITHUB_EVENT_PATH: '',
       GITHUB_BASE_REF: '',
@@ -4406,8 +4870,47 @@ describe('action.yml: the verdict token from the gates step', () => {
           expect(run.argv).not.toContain('--text-report');
           expect(run.runs).toBe(1);
           expect(outputLines(run)).toContain('report-fallback=true');
-          expect(outputLines(run).some((line) => line.startsWith('verdict='))).toBe(false);
+          // A failed help and a run that exits 2 is could-not-run, below.
+          const verdicts = help === 'exits-1' && exit === 2 ? ['verdict=could-not-run'] : [];
+          expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(verdicts);
         }
+      }
+    });
+
+    const CANNOT_START_LINE =
+      'conductor verdict: could-not-run (the "Run the gates" step failed: conductor failed its help request, and its run then ended with an exit status other than 0 or 1; the job log has its output)\n\n';
+
+    it.each([2, 126, 127])('a help that fails and a run that exits %i: could-not-run, one summary line, and the status kept', (exit) => {
+      const run = runGatesForVerdict({ help: 'exits-1', exit });
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(['verdict=could-not-run']);
+      expect(run.summary).toBe(CANNOT_START_LINE);
+      expect(steps.find((step) => step.id === 'gates')?.name).toBe('Run the gates');
+    });
+
+    it.each([
+      ['missing', 127],
+      ['not-executable', 126],
+    ] as const)('a conductor that cannot be started (%s) says could-not-run, and the step exits %i', (unstartable, exit) => {
+      const run = runGatesForVerdict({ unstartable, exit: 0 });
+      expect(run.runs).toBe(0);
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual(['verdict=could-not-run']);
+      expect(run.summary).toBe(CANNOT_START_LINE);
+    });
+
+    it.each([0, 1])('a help that fails and a run that exits %i: an empty verdict, no summary line, and the status kept', (exit) => {
+      const run = runGatesForVerdict({ help: 'exits-1', exit });
+      expect(run.status).toBe(exit);
+      expect(outputLines(run).filter((line) => line.startsWith('verdict='))).toEqual([]);
+      expect(run.summary).toBe('');
+    });
+
+    it('a conductor that cannot be started keeps its status when the summary is unset or cannot be written', () => {
+      for (const summaryPath of ['none', tempDir()]) {
+        const run = runGatesForVerdict({ help: 'exits-1', exit: 127, summaryPath });
+        expect(run.status).toBe(127);
+        expect(outputLines(run)).toContain('verdict=could-not-run');
       }
     });
 

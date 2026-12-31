@@ -972,9 +972,12 @@ Five properties, each load-bearing:
   build below it is could-not-run there. The TAG constants are the tested
   versions this TAG ships. One constant serving both is how raising one
   silently raises the other. On `main` the two differ for dep-guard (TAG
-  constant 0.23.1, floor 0.10.1), vault-guard (TAG constant 1.15.5, floor
-  1.9.1) and intent-guard (TAG constant 1.13.1, floor 1.8.1); a tag that ships
-  a newer gate raises the TAG constants and need not raise the floor.
+  constant 0.24.0, floor 0.10.1), vault-guard (TAG constant 1.16.0, floor
+  1.9.1) and intent-guard (TAG constant 1.14.0, floor 1.8.1); a tag that ships
+  a newer gate raises the TAG constants and need not raise the floor. The
+  `FLOOR_<GATE>` and `FLOOR_CONDUCTOR` constants of the every-event floor,
+  in the section after this one, are a third set and are not merged with
+  either.
 - The comparison is against those hardcoded constants, never against anything
   derived from an input. An input looks identical whether a consumer pinned the
   current version or the default supplied it, so the step cannot tell a pin from
@@ -1030,8 +1033,9 @@ else.
   `.github/workflows`. Nothing in `action.yml` can substitute for it, and this
   entry claims no more than the rest of this file does about that boundary.
 - Not push events. The rule fires exactly where `GITHUB_BASE_REF` is set, which
-  is `pull_request` and `pull_request_target`; push runs are out of scope and
-  the shape check remains their only version gate. Read that as SCOPE, not as
+  is `pull_request` and `pull_request_target`; push runs are out of scope of
+  THIS rule. All four inputs also meet the every-event floor in the next
+  section, which is a fixed number and not what the tag ships. Read that as SCOPE, not as
   safety: a push to an UNPROTECTED branch runs that branch's own workflow file,
   written by the same author, with `GITHUB_BASE_REF` empty, so it is as
   author-controlled as a pull request and the rule does not cover it.
@@ -1049,14 +1053,17 @@ else.
 below its constant, so the UNMODIFIED step refuses real pins today and the cases
 say so with real numbers: `conductor-version: 0.3.0`, `dep-guard-version: 0.5.0`,
 `vault-guard-version: 1.6.0` and `intent-guard-version: 1.4.0` are each driven
-through the shipped step text and refused on a pull-request run, and accepted
-with `GITHUB_BASE_REF` unset. There are 68 such pins: the registry count of
+through the shipped step text and refused on a pull-request run. With
+`GITHUB_BASE_REF` unset, since 1.5.0 all four pins are refused there by the
+floor in the next section, in its words and not this rule's. There were 68 such pins at v0.8.1: the registry count of
 2026-10-04 (13 conductor versions below 0.8.0, 12 dep-guard below 0.10.0, 27
 vault-guard below 1.9.0 and 10 intent-guard below 1.8.0) plus the versions each
 constant has since passed (0.8.0; 0.10.0, 0.10.1 and the withdrawn 0.11.0;
-1.9.0; 1.8.0), giving 14, 15, 28 and 11. Because every constant ends in patch 1,
-the same-minor lower-patch arm of the comparison is driven on the unmodified
-step by each gate's patch-0 release.
+1.9.0; 1.8.0), giving 14, 15, 28 and 11. Counted again on 2026-12-27 against
+the 1.5.0 constants, every published version of each is below its constant: 39
+conductor, 35 dep-guard, 47 vault-guard and 24 intent-guard, 145 pins. Since
+1.5.0 every constant ends in patch 0, so the same-minor lower-patch arm of the
+comparison is driven on a copy of the step with one patch advanced.
 
 A second set of cases drives a COPY of the step with one constant advanced a
 minor version, which is the action as it will be the day a newer gate ships.
@@ -1069,6 +1076,46 @@ input's default, a `1.10.0` case on the accepted side that a lexicographic
 comparison would refuse, a case asserting the step declares
 `GITHUB_BASE_REF: ${{ github.base_ref }}` in its `env:` mapping, and a text case
 pinning the accept-only-if shape and the event gate in order.
+
+## On every event, no version input may name a version below its floor
+
+New in 1.5.0. The backward-pin rule above holds on a pull request only, so on
+a push, a schedule or a merge queue a version input could still install any
+published version. The validate step now also refuses a `conductor-version`
+below 1.5.0, a `dep-guard-version` below 0.24.0, a `vault-guard-version`
+below 1.16.0 and an `intent-guard-version` below 1.14.0 on EVERY event,
+before anything is installed. Each of the three gate versions is the first
+release of its gate with the checks this tag relies on; an older gate chosen
+through an input would run without them. The umbrella has a floor for the
+same reason: an older umbrella chosen through the input would run without
+them too. Its message calls it the umbrella, since it is not a gate.
+
+Four properties:
+
+- `FLOOR_<GATE>_MAJOR/MINOR/PATCH` and `FLOOR_CONDUCTOR_MAJOR/MINOR/PATCH`
+  in `action.yml` are their own constants. They are not the TAG constants,
+  though at 1.5.0 each pair holds the same number, and they are not
+  `TRUST_BASE_MIN_VERSION`. A tag that ships a newer gate or umbrella raises
+  its TAG constant and leaves the floor, unless that release too is one an
+  older version must not stand in for.
+- Each floor is at or below its TAG constant, so the default clears it and
+  nothing the pull-request rule accepts is below it. A test holds that.
+- The check runs after the pull-request rule, so a backward pin on a pull
+  request gets that rule's message, and it reports every input below its floor
+  before exiting 1.
+- It calls the same comparison function as the pull-request rule, written
+  accept-only-if: a comparison that errors leaves the input refused.
+
+**What this does NOT cover.** A gate the repository installs itself, or a
+`conductor run` outside the Action: the floor is in `action.yml`, and `conductor run` runs the gate it finds (on a run with a
+trust base, down to `TRUST_BASE_MIN_VERSION`). A workflow on an older action
+tag, whose `action.yml` has no floor. And, as for every check in this file, a
+change that edits the workflow or the action reference itself.
+
+**Enforced by:** tests/action.test.ts ("action.yml refuses a version input below its floor on every event"),
+which drives the unmodified step with real published versions below each
+floor, with and without `GITHUB_BASE_REF`, and a copy of the step with one
+floor raised.
 
 ## The pull-request trust boundary: the rules come from the base ref
 
@@ -2086,7 +2133,8 @@ N3)") and tests/output-sarif.test.ts ("escapes head-chosen non-ASCII text in
 a preview note (audit 2026-10-27, N3)"). The PR comment is
 cut to `COMMENT_LIMIT` (60000, scripts/lib/pr-comment.mjs) before fencing,
 cutting the preview block first, at the last preview header, and the primary
-report only if it alone is over the limit. Only the fixed-shape
+report only if it alone is over the limit; the `what to do:` lines that end
+the report of an exit 2 run are kept either way. Only the fixed-shape
 `preview: N gate(s), M finding(s), K could-not-run` line reaches the step
 summary. Pinned by tests/output-text.test.ts ("a preview log line carrying
 ::error:: is neutralised"), tests/output-text.test.ts ("cleans every preview
@@ -3624,7 +3672,7 @@ worktree; one with a `core.hooksPath` inside it is written to as usual. The hook
 installed", is the one this run would write. An installed hook that is
 this version's text for the values on its own recorded lines
 (src/init.ts#isCurrentConductorHook), or byte for byte a released body
-(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's, 1.2.0's, 1.2.1's and 1.2.2's) once the values on
+(src/init.ts#PREVIOUS_HOOK_SHA256, 1.0.0's, 1.1.0's, 1.2.0's, 1.2.1's, 1.2.2's, the one 1.2.3 through 1.4.0 shipped and 1.5.0's) once the values on
 its recorded lines are emptied (src/init.ts#previousConductorHookSha256),
 is updated even with no manifest, so a moved node after a `git clean` is not an edit. Pinned by
 tests/init.test.ts (describe block "the hook runs the node and conductor init recorded (issue 215)"),
@@ -3634,8 +3682,46 @@ tests/init.test.ts (describe block "re-init over the hook body 1.1.0 actually sh
 tests/init.test.ts (describe block "re-init over the hook body 1.2.0 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.2.1 actually shipped"),
 tests/init.test.ts (describe block "re-init over the hook body 1.2.2 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.4.0 actually shipped"),
+tests/init.test.ts (describe block "re-init over the hook body 1.5.0 actually shipped"),
 tests/init.test.ts (describe block "init --hook from a linked worktree")
 and tests/init.test.ts ("treats a core.hooksPath of ..hooks as inside the repository and writes there").
+
+THE EXIT 2 LINE NEVER SAYS NOTHING WAS CHECKED. Unreleased (first-hour dry
+run, 2026-12-25). On exit 2, and on any other non-zero status that is not 1,
+126 or 127, the hook's last line used to read "a gate could not run, so
+NOTHING was checked and this commit was not verified by any gate", also
+directly under another gate's `ok, exit 0` line, on a run where that gate
+had run. It now reads: a gate could not run, so this commit was NOT
+verified; what any other gate reported above stands, but is not a clean
+result; if there is a report above, it says why; fix that before committing.
+It does not promise the name of a gate, because a refusal or a policy error
+is exit 2 with no broken gate. As strong as before about the
+commit, and no claim about gates that ran. The 126 and 127 line keeps
+"NOTHING was checked": there conductor did not start, so it is true. The
+exit status is passed through as before. Changing the line changed the hook
+body, so the two bodies that had the old line with today's five recorded
+lines, the one 1.2.3 through 1.4.0 shipped and 1.5.0's, are released bodies in
+`PREVIOUS_HOOK_SHA256` (above), kept byte for byte as
+tests/fixtures/hooks/conductor-1.4.0-pre-commit.sh and
+tests/fixtures/hooks/conductor-1.5.0-pre-commit.sh: with no manifest an
+unedited one is updated in place, an edited one is still refused, and one
+the manifest records is updated or reverted as before, since the manifest
+holds the digest of the file as it was written. The marker line is
+unchanged, so the inactive-hook check and `init --revert` recognise old and
+new hooks alike. Pinned by tests/init.test.ts
+("says the commit was not verified on exit 2, rather than calling it a blocked commit",
+"never says nothing was checked on exit 2 under a gate that ran, and never calls what ran clean",
+"is the previous body, not the current one, and carries the marker and the old exit 2 line",
+"updates a 1.4.0 hook with %s and no manifest in place, rather than refusing it as edited",
+"updates a 1.4.0 hook the manifest records, and a revert then removes the new one",
+"reverts a 1.4.0 hook the manifest records without re-running init first",
+"still refuses a 1.4.0 hook somebody edited with %s, with no manifest",
+"updates a 1.5.0 hook with %s and no manifest in place, rather than refusing it as edited",
+"updates a 1.5.0 hook the manifest records, and a revert then removes the new one",
+"reverts a 1.5.0 hook the manifest records without re-running init first" and
+"still refuses a 1.5.0 hook somebody edited with %s, with no manifest, and leaves it as it was").
+Not pinned: no test runs the 1.4.0 or the 1.5.0 body itself as a hook.
 
 A `core.hooksPath` naming a directory that does not exist is said out loud
 by init: in the hooks-path-outside-repository guidance, and in the write
@@ -3833,10 +3919,51 @@ with `--hook` a hook too, and the manifest is what makes `--revert` honest;
 an edit merged into somebody's package.json has no revert story that is not
 a guess about which of their later edits were theirs. The guidance says a
 later release
-may offer to, and says to put the umbrella LAST and as its own command
-rather than chained behind `&&`: a chain stops at the first failure, so an
-umbrella in front hides the other command's verdict and one behind an `&&`
-never runs once anything ahead of it fails.
+may offer to, and says to keep what is in the entry and join the umbrella on
+the end with `&&`, so that the commit stops when either fails.
+
+NO ADVICE FOR A SH HOOK OR A ONE-LINE MANAGER ENTRY MAY WEAKEN THE HOOK IT IS
+ADDED TO, OR PUT THE UMBRELLA WHERE IT MISSES WHAT THE HOOK STAGES. This
+covers those two forms only, not the stanzas for lefthook and the pre-commit
+framework. A hook's exit status is its last command's,
+so an umbrella added after a semicolon or on a last line of its own makes a
+failing check above it pass; the guidance once said that, and a commit with a
+type error went through. An umbrella above the hook's first command judges
+the index before a formatter or a code generator stages into it, so what that
+step stages is committed unchecked; and above the line that sources
+`husky.sh` it runs twice, first without the PATH husky's startup file sets.
+So the umbrella is last in both forms:
+
+- A one-line entry (src/init-hook-detect.ts#managedHooksGuidance) is joined
+  with `&&`. When the project's own check fails first, the umbrella has not
+  run. An entry that uses `exec` or `exit` never gets to it, and `&&` after a
+  block switches off a `set -e` in the entry, so one with any of those goes
+  in parentheses with `; [ $? -eq 0 ] &&` before the umbrella. One that ends
+  in a comment never gets to it either, so the guidance says to take the
+  comment out, and to look for a conductor line in a commit's output.
+- A sh hook of somebody's own (src/init-hook-detect.ts#foreignGuidance) keeps
+  its lines unchanged between a `(` and a `)`, and gets
+  `[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?` below
+  them. The advice never says to edit those lines. It once said to put
+  `|| exit $?` after each command and to take off a final `exec` or `exit`:
+  after a `fi`, a `done` or a function call that switches `set -e` off
+  inside, and a hook that ended in `exit $status` lost its check, so commits
+  the hook had refused went through. `) || exit $?` has the first fault too.
+  The `(` goes below the `#!` line: above it, git runs the hook with `sh`
+  whatever that line names, and a bash check can stop checking.
+  A `PATH` set between the parentheses does not reach the umbrella, so the
+  guidance keeps such a line above them. Missed, the umbrella may not be
+  found, which refuses the commit; where another install of it is on the
+  outer `PATH`, that one runs. Pinned by tests/init.test.ts ("finds conductor through a PATH the hook sets, when that line is above the parentheses").
+
+The sh form is applied to a plain hook, a list, a block, a loop, a function
+call, a sourced file, a case, an EXIT trap, and hooks that end in `exec`,
+`exit 0`, `exit $?` and `exit $status`, with and without `set -e`, and to
+husky 8 and husky 9 hooks. Real commits are made under each hook before and
+after, by tests/init.test.ts ("gives %s lines that stop the commit on either failure and see what the hook stages").
+An early `exit 0` guard skips the hook's own lines and not the umbrella: tests/init.test.ts ("runs conductor when an early exit 0 in the hook skips the lines of its own").
+That the guidance says to check that conductor ran is tests/init.test.ts ("tells the owner of a sh hook to leave its lines alone, and to check that conductor ran").
+The entry form is run under sh by tests/init.test.ts ("joins the umbrella to an existing entry so that either failure stops the commit").
 
 Pinned by tests/init.test.ts ("refuses on a bare clone that only DECLARES %s, with no hook file yet") (the bare clone: the key alone, with no
 hook file, for both managers), tests/init.test.ts ("does not let --force override the %s refusal") (`--force` and `--adopt` together do
@@ -3985,6 +4112,13 @@ tests/hook-inactive.test.ts ("prints the plain form for a core.hooksPath from th
 tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config includes the value from another file"),
 tests/hook-inactive.test.ts (describe block "the hook is where git looks and git skips it, because it is not executable (issue 203)")
 and tests/hook-inactive.test.ts ("but a husky whose generated directory is gone is not working, and the fix is its install").
+Husky's install is the fix only for a husky that runs `.husky/pre-commit`,
+which is 5 or later, so the range in package.json words it
+(src/init-hook-detect.ts#inactiveHuskyFix):
+tests/hook-inactive.test.ts ("but a husky declared as %s that has set nothing up is not working, and the fix is true of that version").
+The refusal of a foreign `.husky/pre-commit` follows the same rule
+(src/init-hook-detect.ts#foreignHuskyNote):
+tests/init-phase3.test.ts ("does not tell the owner of a foreign .husky/pre-commit that the install runs it when husky is older than 5").
 Also pinned by
 tests/hook-inactive.test.ts ("names the file and prints no git config command when the repository config sets the value twice, which git config refuses to change"),
 tests/hook-inactive.test.ts ("says the value comes from the environment and prints no git config command, with %s"),
@@ -6298,6 +6432,66 @@ no-op and keeping the original after a `#` on the same line: with the
 whole-line-only filter that left the entire suite green, and with the
 current filter it goes red.
 
+**A step that stops the run before the gates says could-not-run.** The
+validate, install and fetch steps (action.yml#runs.steps.validate,
+action.yml#runs.steps.install, action.yml#runs.steps.fetch-base) each set an
+EXIT trap right after their `set` line. A script that did not reach its last
+line, which is the only place `conductor_finished` becomes 1, writes
+`verdict=could-not-run` to the step's outputs once and one line to the job
+summary, `conductor verdict: could-not-run (the "<step>" step failed:
+<reason>)`, and exits non-zero: with the status it had, or 1 when the trap
+saw 0, which bash 3.2 can hand it after an unbound variable. A script that
+finished writes neither. The `verdict` output (action.yml#outputs.verdict)
+reads the gates step first and then these three, and since the gates step
+does not run after one of them fails, nothing later replaces the
+could-not-run. The reason is fixed words, at most with input names from the
+closed set of four: never an input's value, a branch name or npm's output,
+except on a failed signature audit, whose line keeps npm's flattened reason,
+with no length bound, as it was. Unset or unwritable runner files lose their
+own line only; the step still fails and its reason is still in the log. With
+the install verified, a fetch step outcome of `failure`, and no other
+outcome, makes the pull request comment say "Conductor could not run." too,
+and run nothing. The gates step (action.yml#runs.steps.gates) has no such
+trap. It writes the same verdict and the same shape of line for one more
+stop: the help request it sends the installed conductor failed, and the run
+that followed exited with a status other than 0 or 1 (126 or 127 for a
+program that cannot be started). It is a label only: the step's exit status
+is still conductor's own. Not covered: a step the runner could not start
+(a `working-directory` that does not exist) or that was killed outright
+writes nothing, and the output is then empty on a job that is not green. A
+conductor whose help request failed and whose run exited 0 or 1 leaves the
+output empty too, so a program that fails to start with status 1 is not told
+apart from an old one that blocked; its job is red. With `pr-comment: true`
+the comment for a conductor that cannot start does not say could-not-run:
+the failed help request marks the render step for its fallback run, that
+run fails too and leaves the report file empty, and scripts/pr-comment.mjs
+posts "the gate could not produce a report for this pull request, so
+nothing here is a verdict. The reason is in the job log." The gates step's own
+`exit 2` for a missing base commit writes no verdict, and is not reached
+after the fetch step succeeds, which publishes a checked commit id.
+Pinned by tests/action-could-not-run.test.ts ("an input that is not an exact version: names every such input and never its value",
+"a backward pin on a pull request: names every such input",
+"an input below its floor off a pull request: names every such input and never its value",
+"a trust-base input on a pull request: names the input and never its value",
+"a stop no message covers (an unbound variable): still could-not-run, and still a failure",
+"a failed npm install: its exit status is kept and its output never reaches the summary or the outputs",
+"a failed signature audit: the line it always wrote, once, and one verdict",
+"a step that finishes writes no verdict and no summary line",
+"is one text in all three but for the step name, which is the name the step has",
+"is set before the first command that can fail, and disarmed only by the last line" and
+"feeds the verdict output, after the gates step"), under the bash on PATH and
+the system bash; by tests/action.test.ts
+("a base branch that cannot be fetched: the branch name never reaches the summary",
+"makes no git call in a directory that holds HEAD and %s",
+"publishes nothing when the checkout does not contain the pull request",
+"gives fail a message and a summary reason of fixed words at every call",
+"a repoint that %s says could-not-run",
+"a help that fails and a run that exits %i: could-not-run, one summary line, and the status kept",
+"a conductor that cannot be started (%s) says could-not-run, and the step exits %i" and
+"a help that fails and a run that exits %i: an empty verdict, no summary line, and the status kept"); and by tests/action-pr-comment.test.ts
+("a trust-base fetch failure says could not run, runs nothing, and does not blame the registry" and
+"only a failed fetch says so: with the fetch outcome %s the comment is the report").
+
 **Conductor invokes itself by absolute path.** `CONDUCTOR_BIN` is declared
 in the gates step and in the pull-request comment step, and both invoke
 `"$CONDUCTOR_BIN"` rather than a bare name. PATH still carries the prefix,
@@ -6331,12 +6525,14 @@ written carries the reason, and a control run with `verification-ok`
 asserts the marker appears. The case with no verification reason and an
 install-step failure is tests/action-pr-comment.test.ts ("an install-step failure before the audit (npm floor, npm install) makes no outage claim either").
 
-The redundant backstop is deliberate. scripts/pr-comment.mjs replaces an
+The backstop is deliberate. scripts/pr-comment.mjs replaces an
 empty or whitespace-only report with a note saying the gate could not
-produce one. The action now branches before that point, so it should be
-unreachable -- and the incident this section exists for was three
-individually correct mechanisms composing into silence, which is why
-"unreachable by design" is not treated as load-bearing here.
+produce one. The action branches before that point for every failure but
+one, and there the backstop is what the reader gets: a fallback render run
+whose conductor cannot start, or dies before writing, leaves the file
+empty. The incident this section exists for was three individually correct
+mechanisms composing into silence, which is why "unreachable by design" is
+not treated as load-bearing here.
 
 Not covered by any of the above, and named so a later reader does not
 mistake it for solved: the run-level conclusion stays green while the
@@ -6537,7 +6733,10 @@ shows an ordinary pull request's change twice under an Actions-style merge,
 so `normalizeGitleaks` (src/normalize.ts) collapses entries sharing rule,
 file, line and column to the earliest-dated one and lists the other commits
 in `details.alsoIn`. Both are pinned against the real binary in
-tests/external-gates.real.e2e.test.ts.
+tests/external-gates.real.e2e.test.ts. The text report prints those ids whole
+(src/output-text.ts#gitleaksLines), because `.gitleaksignore` ignores a short
+one: tests/readable-reports.test.ts ("prints every also-in commit id whole"),
+and against the real binary tests/external-gates.real.e2e.test.ts ("accepts a finding in .gitleaksignore by a full commit id, one line per commit, and never by a short one").
 
 GITLEAKS LOGS AT INFO, ALWAYS. The ERR-line check above depends on gitleaks
 printing its errors, so the umbrella passes `--log-level info` and reserves
@@ -6654,6 +6853,34 @@ nothing-to-scan paths are unchanged: both return before
 `normalizeOsvScanner` is ever called, so neither prints a lockfile fact at
 all, and a reader tells "scanned one lockfile, clean" from "scanned
 nothing" by whether the fact is there.
+
+ONE ADVISORY UNDER TWO IDS STAYS TWO FINDINGS, AND THE RUN SAYS HOW MANY
+FINDINGS ARE LEFT WITH ALIASES MERGED. Unreleased (first-hour dry run,
+2026-12-25). osv-scanner lists one advisory under each database's id (GHSA
+and GO, GHSA and RUSTSEC), ids that name each other as aliases, and each id
+is a finding: 52 findings came to 40 on one Go project. The findings are NOT
+folded. A finding's rule id and fingerprint are per id
+(src/normalize.ts#normalizeOsvScanner), and code scanning alerts and the
+comparison with the base match on them, so one finding for two ids would
+close the alert of an advisory that is still present and could hide a
+finding the comparison would have called new. Instead the gate's facts line
+carries `findings-alias-merged N`, between `lockfiles` and
+`sources-with-findings`, only on a run where N is below the number of
+findings: ids that name each other as aliases, or share one, counted once
+per package, version and lockfile. N is not the number of distinct
+advisories, nor of osv-scanner.toml entries a backlog needs: one advisory at
+two versions, or in two lockfiles, counts two. A count only: no finding,
+severity, blocking mark, fingerprint, exit code or other count changes. The
+summary reader knows the fact (scripts/lib/summary.mjs#FACT_ORDER). Pinned by
+tests/osv-output.test.ts ("keeps one finding per id, each with the rule id, fingerprint, severity and blocking mark it had",
+"says how many findings are left with aliases merged, counted per package, version and lockfile",
+"merges ids that only share an alias, and never across versions or packages",
+"counts one id at two versions as two, and two aliased ids at one version as one",
+"prints no such fact when no two findings are one advisory" and
+"prints the fact in the gate section, carries it in SARIF, and the summary still builds").
+Not pinned: no test runs the real osv-scanner for this, and the count is
+taken before the comparison with the base, so it covers findings already on
+the base too.
 
 DEP-GUARD'S OWN CLAIM ABOUT WHETHER IT RAN ONLINE WINS OVER THE UMBRELLA'S
 FLAG, BECAUSE THE FLAG IS NOT THE ONLY WAY ONLINE CHECKS TURN ON (issue #72,
@@ -7222,7 +7449,10 @@ establish, not that it re-proves `repoRootOf` itself.
 
 New with the verdict token (issue #85). The pull request comment, the
 verdict token printed under it, the job summary line, the `verdict` output
-and the job's exit code are all ONE run's answer. Until this change the
+and the job's exit code are all ONE run's answer. (When a step before the
+gates failed there was no run, and that step writes the could-not-run
+itself: "A step that stops the run before the gates says could-not-run",
+above.) Until this change the
 comment step re-ran conductor purely to render text, because a run has one
 format, so the job's exit code came from the first run and the comment's
 verdict from the second, and the two could disagree whenever a gate's answer
@@ -7438,8 +7668,12 @@ the installed binary (`run --help` contains `--text-report`) rather than
 comparing version numbers: the backward-pin rule in the validate step only
 guards `pull_request` events and compares against `TAG_CONDUCTOR_*`
 constants that move with a release, so it does not by itself guarantee the
-flag. An older binary gets no token and the comment step's old render run,
-marked by the `report-fallback` step output. That path has no token, so the
+flag. The every-event floor (`FLOOR_CONDUCTOR_*`) is set for another reason
+and is not tied to the release that added the flag, so it does not
+guarantee it either. An older binary gets no token and the comment step's old render run,
+marked by the `report-fallback` step output. That path reads no token (its
+one verdict is the could-not-run for a conductor that failed its help
+request and then exited neither 0 nor 1), so the
 comment/verdict agreement claimed above holds for every installed conductor
 that has the flag and, by construction, says nothing for one that does not.
 
@@ -7715,10 +7949,13 @@ closes the case the audit ran:
   src/output-text.ts#controlChangesPointer). It is a closed shape, fixed
   words and line numbers. The numbers are computed in `renderText` from the
   finished list of lines, the same list `finishReport` joins, so entry N is
-  line N whatever the text is. The preview block is printed directly under
-  the verdict sentence (a blank line, the header, its count line), which is
+  line N whatever the text is. The preview block comes directly after
+  the verdict sentence (a blank line, the header, its count line) and
+  nothing is ever printed between the two, which is
   why the line names the verdict and not the preview: every line above the
-  preview is then the same with a preview and without one.
+  preview is then the same with a preview and without one. The one thing
+  printed after the preview is the `what to do:` lines of an exit 2 run
+  (below).
 - the gates step reads those lines and no others. It accepts the pointer
   line only as the line after the per-gate lines and the findings block
   (followed by nothing but the next-step lines and the nothing-scanned
@@ -7784,7 +8021,9 @@ comment still carry them). On a pull request the validate step refuses a
 As of v1.0.0 those constants and the input's default were 1.0.0, the first
 conductor that writes the pointer (they have only risen since), so a pull-request run can no longer
 pair the Action with a conductor older than the pointer, and only an
-explicit trust-base input off a pull request can. Between the fix and
+explicit trust-base input off a pull request could. Since v1.5.0 that is
+refused too: the every-event floor in the same step (`FLOOR_CONDUCTOR_*`)
+refuses a `conductor-version` below 1.5.0 on any event. Between the fix and
 v1.0.0 those constants were still 0.19.2, which writes no pointer, so a
 trust-base run of the Action at a commit in that range shows the
 could-not-be-read line rather than the control changes.
@@ -7883,12 +8122,53 @@ the gates that ran (`findings: T (B blocking)`), the lines under it are the
 first ten entries that carry the gate's own blocking mark, whatever
 --advisory or `enforce: false` then does with the exit code, and `and M more
 blocking` counts the rest of those. When none blocks the count line stands
-alone, without its colon, and ends the block. T and B count findings; the
-lines shown and M count entries, the same unit as each other (one osv
-advisory on one package is one entry however many lockfiles carry it):
-tests/summary-line.test.ts ("counts the lines shown and the lines left in
-the same unit when an advisory spans lockfiles", "is the count line alone,
-with no colon and no list, when nothing blocks"). The two
+alone, without its colon, and ends the block. T, B, THE K OF `the first K`
+AND M ALL COUNT FINDINGS, SO K AND M ADD UP TO B (Unreleased; first-hour dry
+run, 2026-12-25). A line is an entry, and one osv advisory on one package is
+one entry however many lockfiles carry it, saying `N lockfiles`: K is the
+blocking findings the lines shown stand for, not how many lines there are,
+and M is B less K. Before this K and M counted lines while B counted
+findings, and a report read `536 blocking, the first 10` and `520 more`
+with six findings unaccounted for. Both lines keep the shapes the Action and
+the comment poster read; K has at most three digits there, so lines that
+would stand for more than 999 findings name fewer entries, never fewer than
+one. When that one entry alone stands for more (an advisory in 1,000 or more
+lockfiles) K is 999 and M is B less 999, so the shape holds and K and M
+still add up to B; the line itself says how many lockfiles, so there K is
+less than the line stands for. With no entry left out there is no K at all.
+The summary (scripts/lib/summary.mjs) says "the first K" with the report's
+own K.
+Pinned by tests/summary-line.test.ts ("counts the findings the lines shown stand for, so the first K and M more add up to the blocking count",
+"adds up on the shape the dry run met: 536 blocking in 530 lines, one of the ten shown in two lockfiles",
+"never prints a first K of more than three digits, the shape the Action reads: it names fewer lines",
+"prints a first K of 999 and the rest as N when one advisory alone is in 1,000 or more lockfiles" and
+"is the count line alone, with no colon and no list, when nothing blocks").
+The summary's sentence is pinned by scripts/tests/summary.test.mjs
+("says the first K with the K of the count line, not the number of lines it read, so K and the rest add up").
+The summary's table cell for a blocked gate counts the same way: the findings
+its named lines stand for, plus "and M more", are the gate line's blocking
+count, and when a named line does not show how many it stands for the cell
+says "see the full report" instead of a number. Pinned by
+scripts/tests/summary.test.mjs
+("the findings named in a cell plus those left are the blocking count: %s" and
+"a named line that does not say how many findings it stands for: no number for what is left").
+The summary checks the sum and shows nothing when it is wrong
+(scripts/lib/summary.mjs#namedAddUp): either K is what the named lines stand
+for (or 999, for a line that stands for more) and K and M add up to B, or, in
+the form conductors through 1.5.0 print, K is the number of lines and what
+the lines stand for plus M is B at most; with no K there is no M and the
+lines stand for all of B. Nor may the lines named for one gate stand for more
+than its gate line counts. What it cannot tell: when every named line stands
+for one finding the two forms print the same K, so an M that is too small
+passes as the older form. The older form is also accepted with any M from 1
+up to what B leaves after the lines, whatever the lines stand for, because a
+correct report in that form can have a small M; and when a named line does
+not show how many findings it stands for, any K and M that add up to B pass.
+In each case B, the verdict and the gate line counts are still the report's
+own. Pinned by scripts/tests/summary.test.mjs
+("no summary when the named findings do not add up: %s",
+"takes the K of 999 a line in more lockfiles than that is given" and
+"cannot tell a too small M from an older conductor's when every named line is one finding"). The two
 consumers do not take that on trust: each copies a finding line only into a
 code fence, only inside the block the count line opens, at most 25 of them,
 and replaces a line that holds a backtick or anything outside printable
@@ -8029,6 +8309,70 @@ released copies keep printing; a comment above it says so.
   named findings, and only one: the test named "reads the pointer line only
   as the last line of the head block, and only one" above predates these
   lines and still holds for what it checks.
+
+WHAT A RUN THAT COULD NOT RUN SAYS TO DO. Unreleased (first-hour dry run,
+2026-12-25). The rule above stands: a run that could not run has no
+next-step line, and its head block is what it was, which the gates step and
+scripts/lib/summary.mjs both hold it to. But such a run used to give no next
+step at all, though the findings of the gates that did run still stand. On a
+run whose composed exit code is 2, and that was not refused, the text report
+now ends with these lines
+(src/output-text.ts#couldNotRunStepLines, from src/output-text.ts#renderText):
+one line per enforced gate that could not run,
+`what to do: first, <role> (<product>) could not run, and its section above the verdict says why. Fix that and run the same command again: until it runs, nothing here is a clean result.`
+(when more than one could not run, each after the first starts `what to do: next, `
+and only the last says to run the command again),
+then one per enforced gate that blocked beside it,
+`what to do: then, <role> (<product>) reported N blocking finding(s), and that stands whatever the gate that could not run says once it runs. Full report: add --gate <role> --verbose to the same command. Where to record a reviewed finding: <address>`
+(for a gate that blocked by its exit status alone, `exited non-zero with no
+finding marked blocking` in place of the count).
+
+- THE GATE THAT COULD NOT RUN COMES FIRST, AND NO LINE CALLS THE REST CLEAN.
+  The second kind of line says findings were reported and stand; none says
+  the run is otherwise anything.
+- LAST IN THE REPORT, THE ONE PLACE NO READER TAKES A LINE BY POSITION. The
+  head block of such a run has no next-step line. Every line between the
+  count line and the verdict sentence is a closed grammar to the summary
+  reader, released ones included. And the gates step, this one and the
+  released ones, reads the preview header at exactly two lines under the
+  verdict sentence the pointer names. So the order is: the verdict sentence,
+  then the preview when there is one (a blank line, its header, its count
+  line, its sections), then a blank line and these lines; with no preview
+  they are directly under the verdict sentence. The preview runs whatever
+  the exit code is, so both can be in one report. The line says "its section
+  above the verdict" because the preview can hold a section for the same gate.
+- A COMMENT OVER ITS LIMIT KEEPS THEM. The comment poster cuts from the
+  preview header on, or cuts the report itself, so it sets the lines that end
+  the report aside first and puts them back under what is left, inside the
+  same limit (scripts/lib/pr-comment.mjs#truncateReport). A released poster,
+  1.5.0 and earlier, does not: over its limit it drops them with the preview
+  or with the end of the report.
+- WORDS ONLY, AND A CLOSED SHAPE: a role, a product, a count, two flags
+  `run` has and the one address. The exit code, the token, the findings and
+  the verdict sentence are what they were.
+
+Pinned by tests/next-step.test.ts
+("names the gate that could not run first, then the gate that blocked, under the verdict sentence",
+"never words the rest of the run as clean, passed or otherwise fine",
+"says first once when more than one gate could not run, and to run again only after the last",
+"names only the gate that could not run when nothing else blocked",
+"prints none on a clean run or on a blocked run, whose next-step lines are in the head block",
+"leaves the exit code, the token and the head block as they were, and the summary still builds",
+"copies the preview count line of a report conductor rendered on a run that could not run: %s", which
+runs the gates step of this Action, of 1.1.0 and of 1.2.3 on a real report, and
+"shows the what to do lines of such a run in the comment, inside the full report, also when the preview is cut"),
+scripts/tests/pr-comment.test.mjs ("keeps the what to do lines that close the report when it cuts the preview above them",
+"keeps them when the primary report itself is cut, inside the same limit, with a preview or without one" and
+"keeps no line of that shape from anywhere but the end of the report, and none that is not the shape whole")
+and tests/output-text.test.ts ("names only the enforced gate as the reason for exit 2").
+WHERE A READER SEES THEM: wherever the text report goes. That is standard
+output (a terminal, a hook, or the log of a job that runs the CLI with the
+text format), a file written with `--output` in that format or with
+`--text-report`, and, with the Action's `pr-comment: true`, the folded full
+report in the pull request comment. NOT the Action's step summary, which has
+no full report, NOT the Action's job log, whose lines are per gate, and NOT
+the SARIF log. Not changed: the existing-findings section still prints on
+exit 1 only (above).
 
 THE SCAN IS BOUNDED: no further than line 100 of the report, never past a
 line over 600 characters, at most 25 finding lines. tests/action.test.ts and
@@ -8308,16 +8652,47 @@ not consulted are shown above the table. Notes are read only between the
 count line and the verdict sentence, never from the preview block. Over
 LIMITS_MAX lines, every source (the run as a whole, then each gate) keeps
 one line before any keeps a second, and the line about the rest says how
-many are left and whose they are. The lists are held to the gates this
+many are left and whose they are. A note id that one gate gives more than
+once is one of those lines, where the first of them was
+(scripts/lib/summary.mjs#foldNotes): the gate, the id, how many notes, and
+the first one's message, escaped and cut as on a line of its own. When the
+messages, compared whole before they are escaped or cut, are not all the
+same, the line reads "N times, the first:". Notes of two gates never share a
+line. Ids are compared exactly, case included; a note that came once prints
+as it always did; and the line about the rest counts notes, not lines. Only
+the summary folds: the report under it, the SARIF log and every count are
+what they were, since nothing under src/ reads this module. The notes behind
+a folded line are shown one by one only where that report is, in the pull
+request comment: the job summary does not carry the report and the job log
+does not print it. The SARIF log has conductor's own notes and
+intent-guard's warning, not the other gate notes. The lists are held to the gates this
 repository pins: scripts/tests/summary-codes.test.mjs reads the installed
 dep-guard (every code literal in its compiled sources) and vault-guard
 (its DiagnosticCode type), at the versions action.yml installs, and
 conductor's own diagnostics (src/rule-ids.ts#RULE_IDS), and fails when a
-code is in neither list or a list entry is no code the gate has.
+code is in neither list or a list entry is no code the gate has. Two
+exceptions are named in that test file, each with its reason: dep-guard's
+`manifest-parse` is the code of its could-not-run reason and never of a
+note, so it is not counted as a code and may not be listed; and a code
+listed for a gate version newer than the installed one
+(`base-same-as-head`, `baseline.entry_not_applied`) is excused only while
+the installed gate is older than the version that adds it.
 Pinned by scripts/tests/summary-codes.test.mjs ("every dep-guard code is in a list, under dependencies, and every dependencies entry is a dep-guard code",
 "every vault-guard code is in a list, under secrets, and every secrets entry is a vault-guard code" and
 "every diagnostic conductor writes is in a list, and every conductor entry is a rule id conductor has"),
 by scripts/tests/summary.test.mjs ("every gate with a lifted note keeps one line before any gate gets a second, and the rest are named by gate",
+"a singular note is what it always was, byte for byte",
+"two ids interleaved: one line each, in the order each first appears, with its count and its first message",
+"the same id with the same message is counted too, never dropped",
+"two notes about two packages say that the message shown is the first",
+"one later message that differs is enough to say the first, wherever it comes",
+"messages that differ only past the length bound are still different messages",
+"one id under two gates is two lines, each with its own gate, count and first message",
+"more than ten groups: ten lines, and the last line counts the notes left out, not the groups",
+"an id two gates give takes a line under each, and the notes left out are counted under their own gate",
+"a first message over the length bound is cut as a singular one is, and hostile text stays inert",
+"ids that differ only by case are different ids",
+"the comment and the step summary show the same lines, and the comment keeps every note in its full report",
 "suppression.inline under secrets is lifted",
 "a weak spec match is lifted",
 "a base comparison that was unavailable is lifted",
@@ -8487,10 +8862,11 @@ configuration file, so of two entries for one key git takes the later, and
 this one wins over a caller's earlier core.useReplaceRefs=true in that
 channel and over the same key in a configuration file. It also sets
 GIT_CONFIG_PARAMETERS to the caller's value, one space, then
-core.useReplaceRefs=false and core.commitGraph=false. git reads that
-channel after the numbered entries, so those two pins win over a caller's
-true for either key in either channel, and over a file. When the caller's
-value is unset or the empty string, the two pins are the whole value and
+core.useReplaceRefs=false, core.commitGraph=false and
+safe.bareRepository=explicit. git reads that
+channel after the numbered entries, so those pins win over a caller's
+other value for the same key in either channel, and over a file. When the caller's
+value is unset or the empty string, the pins are the whole value and
 there is no leading space. The caller's value is not trimmed, parsed or
 repaired. Unset or empty counts as zero. A count git refuses is left
 exactly as it is and nothing is appended to the numbered entries; the
@@ -8520,8 +8896,8 @@ useReplaceRefs=true", "keeps an ordinary run blocked when
 GIT_CONFIG_PARAMETERS quotes the useReplaceRefs key and the value
 separately", "keeps an ordinary run blocked when a commit-graph record
 names the base tree for the middle commit", "with GIT_CONFIG_PARAMETERS
-unset, the value is the two pins and git reads both keys false", "with
-GIT_CONFIG_PARAMETERS empty, the value is the two pins and git reads both
+unset, the value is the pins and git reads both keys false", "with
+GIT_CONFIG_PARAMETERS empty, the value is the pins and git reads both
 keys false", "keeps a caller entry for user.name readable beside the
 pins", "reads %s as false when the caller set it true via %s", "appends
 the pins to %s GIT_CONFIG_PARAMETERS and git still refuses it", "is exit
@@ -8566,7 +8942,7 @@ GIT_CONFIG_COUNT, which the allowlist lets through", "reads the real base
 with the key in the repository own configuration", "reads the real base
 with the key in a global configuration found through HOME", "reads the real
 base policy on an ordinary run, when a replace ref swaps it for a weaker
-one") and in tests/action.test.ts ("gives every git call in the step both
+one") and in tests/action.test.ts ("gives every git call in the step the
 pins on its command line"). Mutation-checked: without the replace pin the
 first three go from exit 1 `blocked (1)` to exit 0 `proposal (1)` and the
 fourth from `blocked (1)` to `pass`; without it in the fetch step the step
@@ -8825,7 +9201,8 @@ else is. What was looked at, and where each stands:
    match that would not otherwise, which is the refusing direction.
    NOT tested.
  - `conductor init` and the repository's own lint script start git without
-   src/git.ts. Neither is a run and neither reads a trust base.
+   src/git.ts. Neither is a run and neither reads a trust base. init's own
+   calls carry one of the pins, safe.bareRepository=explicit.
 
 The common precondition of everything not closed above is write access to
 the git directory, to `HOME`, or to the job's environment before conductor
@@ -8838,3 +9215,45 @@ empty default name fails the equality too. That a proposal's findings are
 complete: a gate's own control files in the pull request are not applied,
 so a gate may report more or fewer findings once those land. That anything
 here reaches a caller who does not pass the flag.
+
+## The repository is the one a `.git` entry names
+
+**The rule.** git also accepts a directory that holds `HEAD`, `objects` and
+`refs`, or `HEAD` and a `commondir` file, as a repository, and reads the
+`config` beside them. Those can be ordinary committed files. `conductor run`
+and `conductor init` do not use one. Before the first git call that finds the
+root, every directory from the working directory or `--project` up to the
+nearest `.git` is checked, and one that holds `HEAD` with `refs` or
+`commondir` is exit 2 with its path (src/git.ts#repositoryInFiles). The
+Action's fetch step makes the same check on `working-directory` before its
+first git call (action.yml#runs.steps.fetch-base). A run from the root of a
+checkout, a linked worktree or a submodule meets a `.git` first and is not
+affected.
+
+**The pull request is what is checked out.** On a pull request the same step
+then requires the event's head commit to be HEAD, a parent HEAD records, or an
+ancestor of HEAD, and fails before it fetches anything otherwise. The value from
+the event can only stop the step, never choose a commit. Pinned by
+tests/action.test.ts ("publishes nothing when the checkout does not contain the
+pull request", "takes a checkout of the head, of a commit on top of it, and a
+shallow one of the merge").
+
+**The second layer.** Every git call conductor makes, and the environment of
+every gate it starts, carries `safe.bareRepository=explicit`
+(src/git.ts#PINNED_GIT_CONFIG, src/git.ts#gateChildEnv). git reads it from
+2.38; the check above does not depend on the version.
+
+**Accepted cost.** A bare repository, and a directory that has a `HEAD` and a
+`refs` entry for another reason, cannot be the place conductor is run from.
+
+Pinned by tests/repository-in-files.test.ts ("stops every command (%s), names
+the directory, and runs nothing it configures", "is not read by a git call
+conductor or a gate makes, by the setting git has for it",
+"finds none in an ordinary subdirectory, a linked worktree or a submodule", "counts dangling links, and
+HEAD alone when GIT_COMMON_DIR is set") and tests/action.test.ts ("makes no git
+call in a directory that holds HEAD and %s").
+
+NOT claimed: a gate started without conductor, which has its own check or none
+depending on its version; an environment that sets `GIT_DIR`, which names the
+repository outright; the Action's gates step on a git older than 2.38 when the
+installed conductor is older than this check.
