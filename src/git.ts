@@ -30,6 +30,7 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -115,12 +116,19 @@ export function pinnedGitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proce
  *  - core.commitGraph=false. A commit-graph file in the git directory holds
  *    each commit's parents and root tree, and no commit records it, so every
  *    read takes both from the commit object itself.
+ *  - safe.bareRepository=explicit. git takes a directory of ordinary files
+ *    for a repository when they have the right names, configuration
+ *    included, and ordinary files can be committed. With this value only a
+ *    `.git` entry (or GIT_DIR) names one. git reads it from 2.38, so
+ *    `repositoryInFiles` below checks the same thing without git.
  */
 export const PINNED_GIT_CONFIG: readonly string[] = [
   '-c',
   'core.useReplaceRefs=false',
   '-c',
   'core.commitGraph=false',
+  '-c',
+  'safe.bareRepository=explicit',
 ];
 
 /**
@@ -164,10 +172,10 @@ function configCountAsGitReadsIt(raw: string | undefined): number | null {
  * The numbered entry is APPENDED, at the index the caller's own count ends
  * on, never written at index 0: the caller's entries are kept (an Action's
  * authentication header is one), and of two entries for one key git takes
- * the later. It is core.useReplaceRefs=false only. The same value, and
- * core.commitGraph=false, are appended to GIT_CONFIG_PARAMETERS after
- * exactly one space. When the caller's value is unset or the empty string
- * the two pins are the whole value, with no leading space. The caller's
+ * the later. It is core.useReplaceRefs=false only. The same value,
+ * core.commitGraph=false and safe.bareRepository=explicit are appended to
+ * GIT_CONFIG_PARAMETERS after exactly one space. When the caller's value is
+ * unset or the empty string the three pins are the whole value, with no leading space. The caller's
  * value is not trimmed, parsed or repaired.
  *
  * A count git refuses is left exactly as it is and nothing is appended to
@@ -179,7 +187,7 @@ function configCountAsGitReadsIt(raw: string | undefined): number | null {
  */
 export function gateChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const source = withoutCommitGraphTestVariable(env);
-  const pins = "'core.useReplaceRefs=false' 'core.commitGraph=false'";
+  const pins = "'core.useReplaceRefs=false' 'core.commitGraph=false' 'safe.bareRepository=explicit'";
   const caller = source.GIT_CONFIG_PARAMETERS;
   const parameters = caller === undefined || caller === '' ? pins : `${caller} ${pins}`;
   const count = configCountAsGitReadsIt(source.GIT_CONFIG_COUNT);
@@ -193,6 +201,62 @@ export function gateChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proce
     [`GIT_CONFIG_VALUE_${count}`]: 'false',
     GIT_CONFIG_PARAMETERS: parameters,
   };
+}
+
+/**
+ * The nearest directory, from `dir` upwards, that git could take for a
+ * repository because of the files IN it, or null when a `.git` entry comes
+ * first (or nothing does). git accepts a `HEAD` with `objects` and `refs`
+ * beside it, or where a `commondir` file says. A `.git` cannot be committed;
+ * those can. Wider than git's own test on purpose, and links count whether or
+ * not they lead anywhere. GIT_DIR names a repository outright and git looks
+ * at it first, so an environment that has it is left alone.
+ */
+export function repositoryInFiles(dir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env.GIT_DIR !== undefined) {
+    return null;
+  }
+  let at: string;
+  try {
+    at = realpathSync.native(dir);
+  } catch {
+    return null;
+  }
+  const has = (name: string): boolean => {
+    try {
+      lstatSync(path.join(at, name));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (;;) {
+    if (has('.git')) {
+      return null;
+    }
+    if (has('HEAD') && (has('refs') || has('commondir') || Boolean(env.GIT_COMMON_DIR))) {
+      return at;
+    }
+    const parent = path.dirname(at);
+    if (parent === at) {
+      return null;
+    }
+    at = parent;
+  }
+}
+
+/** Whether a directory lies in a `.git` directory, which no commit can hold. */
+export function insideDotGit(dir: string): boolean {
+  return dir.split(path.sep).some((part) => part.toLowerCase() === '.git');
+}
+
+/** What a command says when it stops on `repositoryInFiles`. */
+export function repositoryInFilesMessage(at: string): string {
+  return (
+    `${at} holds HEAD and refs (or commondir), so git can read it as a repository of its own. A ` +
+    'repository made of ordinary files can be part of the change being judged, so conductor does not ' +
+    'use it. Remove those files, or run conductor from the root of the checkout. Nothing was checked.'
+  );
 }
 
 /** Runs one git command in `cwd`, reading stdout as UTF-8. Never throws. */

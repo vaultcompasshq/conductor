@@ -6,7 +6,7 @@
 // the versions action.yml installs) and conductor's own rule ids:
 // - dep-guard: every `code: '...'` literal, and every `code: NAME` whose NAME is
 //   a string constant, in the compiled sources of @vaultcompass/dep-guard and
-//   @vaultcompass/dep-guard-core;
+//   @vaultcompass/dep-guard-core, less the codes in DEP_GUARD_NEVER_A_NOTE;
 // - vault-guard: the DiagnosticCode union in @vaultcompass/vault-guard-core;
 // - conductor: every diagnostic in src/rule-ids.ts (as built in dist/).
 // intent-guard's own warnings reach the report as intent-guard/warning, the
@@ -81,12 +81,42 @@ const depGuard = packageDir('dep-guard', MODULES);
 const depGuardCore = packageDir('dep-guard-core', depGuard);
 const vaultGuardCore = packageDir('vault-guard-core', MODULES);
 
-const DEP_GUARD = new Set([...depGuardCodes(depGuard), ...depGuardCodes(depGuardCore)]);
+// A code the reader finds that is never a note. `manifest-parse` is the code
+// of dep-guard's run.couldNotRun when a manifest does not parse. dep-guard
+// 0.24.0 writes it as `code: MANIFEST_PARSE` in that object, which the reader
+// matches, and never puts it in run.diagnostics, the only place conductor
+// reads a dep-guard note from (src/normalize.ts). So it belongs in neither
+// list, and listing it fails the second half of the dep-guard case below.
+const DEP_GUARD_NEVER_A_NOTE = ['manifest-parse'];
+
+const DEP_GUARD = new Set(
+  [...depGuardCodes(depGuard), ...depGuardCodes(depGuardCore)].filter((code) => !DEP_GUARD_NEVER_A_NOTE.includes(code))
+);
 const VAULT_GUARD = new Set(
   [...readFileSync(path.join(vaultGuardCore, 'dist', 'diagnostics.d.ts'), 'utf8').matchAll(/type DiagnosticCode =([^;]+);/g)]
     .flatMap((m) => [...m[1].matchAll(/'([^']+)'/g)].map((each) => each[1]))
 );
 const { RULE_IDS } = await import(new URL('../../dist/rule-ids.js', import.meta.url).href);
+
+/**
+ * Codes listed ahead of the installed gates. action.yml installs dep-guard
+ * 0.24.0 and vault-guard 1.16.0, each of which adds one note code, and the
+ * devDependencies stay on 0.23.1 and 1.15.5 until those are on npm. A listed
+ * code the installed gate does not have is otherwise a failure, so each of
+ * these is excused by name, and only while the installed gate is older than
+ * the version that adds it: from that version on the gate has to have it like
+ * every other entry. Nothing here excuses a code that is in neither list.
+ */
+const AHEAD_OF_INSTALLED = {
+  dependencies: { from: '0.24.0', codes: ['base-same-as-head'] },
+  secrets: { from: '1.16.0', codes: ['baseline.entry_not_applied'] },
+};
+const older = (a, b) => {
+  const [x, y] = [a, b].map((each) => each.split('.').map(Number));
+  const at = x.findIndex((part, index) => part !== y[index]);
+  return at !== -1 && x[at] < y[at];
+};
+const ahead = (gate, installed) => (older(installed, AHEAD_OF_INSTALLED[gate].from) ? AHEAD_OF_INSTALLED[gate].codes : []);
 
 const listed = [...LIFTED_NOTES, ...NOT_LIFTED_NOTES];
 // A gate's own codes: the conductor/ ids conductor writes under some gates are checked with conductor's.
@@ -109,12 +139,29 @@ describe('the note lists hold every code the pinned gates can emit', () => {
 
   it('every dep-guard code is in a list, under dependencies, and every dependencies entry is a dep-guard code', () => {
     expect([...DEP_GUARD].filter((code) => !ofGate('dependencies').includes(code)).sort()).toEqual([]);
-    expect(ofGate('dependencies').filter((code) => !DEP_GUARD.has(code))).toEqual([]);
+    const excused = ahead('dependencies', version(depGuardCore));
+    expect(ofGate('dependencies').filter((code) => !DEP_GUARD.has(code) && !excused.includes(code))).toEqual([]);
+    expect(DEP_GUARD_NEVER_A_NOTE.filter((code) => ofGate('dependencies').includes(code))).toEqual([]);
   });
 
   it('every vault-guard code is in a list, under secrets, and every secrets entry is a vault-guard code', () => {
     expect([...VAULT_GUARD].filter((code) => !ofGate('secrets').includes(code)).sort()).toEqual([]);
-    expect(ofGate('secrets').filter((code) => !VAULT_GUARD.has(code))).toEqual([]);
+    const excused = ahead('secrets', version(vaultGuardCore));
+    expect(ofGate('secrets').filter((code) => !VAULT_GUARD.has(code) && !excused.includes(code))).toEqual([]);
+  });
+
+  it('a code listed ahead of the installed gate is excused only below the version that adds it, and is in a list', () => {
+    expect(ahead('dependencies', '0.23.1')).toEqual(['base-same-as-head']);
+    expect(ahead('dependencies', '0.24.0')).toEqual([]);
+    expect(ahead('dependencies', '0.24.1')).toEqual([]);
+    expect(ahead('dependencies', '1.0.0')).toEqual([]);
+    expect(ahead('secrets', '1.15.5')).toEqual(['baseline.entry_not_applied']);
+    expect(ahead('secrets', '1.16.0')).toEqual([]);
+    expect(ahead('secrets', '1.9.9')).toEqual(['baseline.entry_not_applied']);
+    expect(ahead('secrets', '2.0.0')).toEqual([]);
+    for (const [gate, { codes }] of Object.entries(AHEAD_OF_INSTALLED)) {
+      expect(codes.filter((code) => !ofGate(gate).includes(code))).toEqual([]);
+    }
   });
 
   it('every diagnostic conductor writes is in a list, and every conductor entry is a rule id conductor has', () => {

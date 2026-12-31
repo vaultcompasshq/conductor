@@ -155,7 +155,10 @@ rule has a price, and it is paid in blocked pull requests:
   requires one, because a gate with nothing to check against has not
   passed.
 - **The Action refuses a pull request that pins a gate below the version
-  the action tag ships.** Remove the pin or move it forward.
+  the action tag ships.** Remove the pin or move it forward. Since v1.5.0
+  it also refuses, on every event, any of the four version inputs below
+  the floor of the tag (conductor 1.5.0, dep-guard 0.24.0, vault-guard
+  1.16.0, intent-guard 1.14.0 at that tag), with the same two remedies.
 - **The first pull request that adds `.guardrails.yaml`** has no base policy
   to read, so it is reported as a proposal rather than judged.
 
