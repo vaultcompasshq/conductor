@@ -21,6 +21,12 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 - Documentation only: docs/upgrading.md covers lightweight as well as annotated release tags, the README and the reusable workflow no longer call the comment the only place an advisory finding shows, and three entries in docs/INVARIANTS.md name the release that shipped them instead of "Unreleased".
 - The README recipes, docs/adopter-runbook.md and the reusable workflow `.github/workflows/gates.yml` now name the Action of v1.6.0 by commit id (from v1.5.0).
 - Documentation only: the README's caller example for the reusable workflow now names a commit, the one on `main` where the workflow first names the Action of v1.6.0, where it showed a placeholder. The workflow has been run on a GitHub-hosted runner from a calling repository, on a same-repository pull request: with no findings the verdict was `pass`; with four blocking findings and `advisory: true` it was `advisory-blocked (4)`, the job stayed green, the comment was updated in place, and a later job of the caller read the `verdict` output. Not yet run: a pull request from a fork, a gate that could not run, a runner other than Linux X64, and `install-external-gates: false`. The README says so in place of "has not yet been run".
+- Documentation only: the README sample of a blocked `conductor run` is the output of conductor 1.6.0 with dep-guard 0.24.0, vault-guard 1.17.0 and intent-guard 1.15.0, captured on a scratch repository with one fake secret and lodash pinned at 4.17.20.
+
+### Fixed
+
+- The pull request comment, when the Fetch the trust base step stops, now names that step's summary reason, including a checkout that does not contain the pull request and a working directory git can read as a repository of its own, rather than saying the base branch could not be prepared. The second sentence no longer names contents: read as a cause of every such stop.
+- The job log and the step summary, when a SARIF log was written, say that a job calling the reusable workflow cannot add an upload-sarif step, because that workflow uploads no SARIF log.
 
 ## [1.6.0] - 2026-12-30
 

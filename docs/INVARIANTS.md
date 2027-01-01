@@ -6457,7 +6457,10 @@ with no length bound, as it was. Unset or unwritable runner files lose their
 own line only; the step still fails and its reason is still in the log. With
 the install verified, a fetch step outcome of `failure`, and no other
 outcome, makes the pull request comment say "Conductor could not run." too,
-and run nothing. The gates step (action.yml#runs.steps.gates) has no such
+and run nothing. The fetch step's `fail` also writes that same fixed reason
+as the `stop-reason` output; a stop that does not go through `fail` writes
+no reason, and the comment then uses its generic sentence. The three
+handlers stay one text apart from the step name. The gates step (action.yml#runs.steps.gates) has no such
 trap. It writes the same verdict and the same shape of line for one more
 stop: the help request it sends the installed conductor failed, and the run
 that followed exited with a status other than 0 or 1 (126 or 127 for a
