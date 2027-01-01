@@ -506,32 +506,95 @@ required.
    nothing the summary does not; to see only the summary, redirect stderr
    (`conductor run --staged --stage commit 2>/dev/null` in the hook).
 
-   A commit with a staged credential in it prints the full report and exits 1:
+   A local `conductor run` on a scratch repository with one fake secret and
+   lodash pinned at 4.17.20 prints the full report and exits 1:
 
    ```
    conductor 1.6.0
-   verdict-token: blocked (1)
+   verdict-token: blocked (6)
    gate dependencies (dep-guard 0.24.0): ran, exit 0, 0 blocking
    gate secrets (vault-guard 1.17.0): ran, exit 1, 1 blocking
-   gate intent (intent-guard): skipped (deferred to stage ci)
-   findings: 1 (1 blocking):
-   finding: BLOCKING vault-guard vault-guard/anthropic jest.config.mjs:14: Possible secret of type 'anthropic'
+   gate intent (intent-guard 1.15.0): ran, exit 0, 0 blocking, checked nothing, not enforced
+   gate secrets-history (gitleaks 8.30.1): ran, exit 3, 1 blocking
+   gate vulnerabilities (osv-scanner 2.4.0): ran, exit 1, 4 blocking
+   findings: 6 (6 blocking):
+   finding: BLOCKING vault-guard vault-guard/github-token src/config.js:1: Possible secret of type 'github-token'
+   finding: BLOCKING gitleaks gitleaks/github-pat src/config.js:1: Uncovered a GitHub Personal Access Token, potentially leading to unauthorized repository access and sensitive content exposure.
+   finding: BLOCKING osv-scanner osv-scanner/GHSA-35jh-r3h4-6jhm lodash@4.17.20 (package-lock.json) fix 4.17.21: Command Injection in lodash
+   finding: BLOCKING osv-scanner osv-scanner/GHSA-r5fr-rjxr-66jc lodash@4.17.20 (package-lock.json) fix 4.18.0: lodash vulnerable to Code Injection via '_.template' imports key names
+   finding: BLOCKING osv-scanner osv-scanner/GHSA-29mw-wpgm-hmr9 lodash@4.17.20 (package-lock.json) fix 4.17.21: Regular Expression Denial of Service (ReDoS) in lodash
+   finding: BLOCKING osv-scanner osv-scanner/GHSA-xxjr-mmjv-4gpg lodash@4.17.20 (package-lock.json) fix 4.17.23: Lodash has Prototype Pollution Vulnerability in '_.unset', '_.omit', and '_.pullAt' functions
    next-step: secrets (vault-guard) blocked. Full report: add --gate secrets --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
-   conductor run: 2 gate(s), 1 finding(s)
+   next-step: secrets-history (gitleaks) blocked. Full report: add --gate secrets-history --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+   next-step: vulnerabilities (osv-scanner) blocked. Full report: add --gate vulnerabilities --verbose to the same command. Where to record a reviewed finding: https://github.com/vaultcompasshq/conductor/blob/main/docs/adopter-runbook.md#record-reviewed-findings
+   conductor run: 5 gate(s), 6 finding(s)
 
-   dependencies  dep-guard 0.24.0  exit 0  153ms  via dep-guard on path
+   dependencies  dep-guard 0.24.0  exit 0  881ms  via dep-guard on node_modules
      threshold medium   suppressed 0   ignored 0
-     mode staged   corpusBuiltAt 2026-09-20T06:16:40.340Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
+     mode audit   corpusBuiltAt 2026-12-31T01:23:50.973Z   lockfileFormat npm   online false   lookups 0   skipped-by-deadline 0
+     note audit-no-tamper-comparison: package-lock.json: this scan has no earlier revision to compare against, so the lockfile-tamper signals that work by comparison (integrity-removed, integrity-changed, integrity-downgraded, tarball-repointed, tarball-repointed-unverified, host-changed, scheme-downgrade, local-source-changed, resolution-unreadable) could not be evaluated for any entry in this lockfile; only the specifier-based git-source and url-source signals ran
 
-   secrets  vault-guard 1.17.0  exit 1  105ms  via vault-guard on path
-     BLOCKING  critical  vault-guard/anthropic  jest.config.mjs:14:12
-         Possible secret of type 'anthropic'
+   secrets  vault-guard 1.17.0  exit 1  505ms  via vault-guard on node_modules
+     BLOCKING  critical  vault-guard/github-token  src/config.js:1:16
+         Possible secret of type 'github-token'
      threshold medium   suppressed 0   ignored not reported
-     filesScanned 1   patternsActive 59
+     filesScanned 4   patternsActive 59   placeholderSkips 0
 
-     deferred  intent  intent-guard  did not run here; it runs from stage ci onwards
+   intent  intent-guard 1.15.0  exit 0  297ms  via intent-guard on node_modules  [not enforced]
+     threshold not reported   suppressed 0   ignored 0
+     contractFound false   contractFrozen false
+     no contract: No .intent-guard/intent-contract.yaml (or legacy .conductor/intent-contract.yaml) found and require-frozen is off, so there was no contract to check against and nothing was checked.
+     not enforced: enforce is false for this gate in .guardrails.yaml, and it checked nothing here: intent ran but found no contract to check against. This is not a clean result.
 
-   verdict: exit 1, 1 blocking finding(s) in 1 of 2 enforced gate(s).
+   secrets-history  gitleaks 8.30.1  exit 3  121ms  via gitleaks on path
+     BLOCKING  high*     gitleaks/github-pat  src/config.js:1:16
+         Uncovered a GitHub Personal Access Token, potentially leading to unauthorized repository access and sensitive content exposure.
+         commit 3f2b88b  fingerprint 3f2b88b06bde024d3367fcc04063fe57b90ecbe9:src/config.js:github-pat:1
+     threshold any   suppressed 0   ignored 0
+     entries-raw 1   entries-distinct 1
+
+   vulnerabilities  osv-scanner 2.4.0  exit 1  699ms  via osv-scanner on path
+     BLOCKING  high*     osv-scanner/GHSA-35jh-r3h4-6jhm  lodash@4.17.20 (package-lock.json)  fix 4.17.21
+         Command Injection in lodash
+     BLOCKING  high*     osv-scanner/GHSA-r5fr-rjxr-66jc  lodash@4.17.20 (package-lock.json)  fix 4.18.0
+         lodash vulnerable to Code Injection via `_.template` imports key names
+     BLOCKING  medium*   osv-scanner/GHSA-29mw-wpgm-hmr9  lodash@4.17.20 (package-lock.json)  fix 4.17.21
+         Regular Expression Denial of Service (ReDoS) in lodash
+     BLOCKING  medium*   osv-scanner/GHSA-xxjr-mmjv-4gpg  lodash@4.17.20 (package-lock.json)  fix 4.17.23
+         Lodash has Prototype Pollution Vulnerability in `_.unset`, `_.omit`, and `_.pullAt` functions
+     to clear a blocking advisory that lists a fix: move the package to its "fix" version or later.
+       osv-scanner names the package and the lockfile. It does not say whether your own manifest names the
+       package or which dependency brings it in, so this report cannot either; "npm explain <package>" shows it.
+       - your manifest names it: raise the version there and update the lockfile.
+       - another package brings it in (a transitive dependency): upgrade that package to a release that takes
+         the fixed version, or pin the fixed version yourself with "overrides" in package.json (npm).
+       - neither can be done yet: an [[IgnoredVulns]] entry in osv-scanner.toml with a reason and an ignoreUntil
+         date. The cost: the advisory stops blocking while the vulnerable version stays installed, and a pull
+         request is judged by the base branch's osv-scanner.toml, so the entry counts once it is merged there.
+     threshold any   suppressed 0   ignored 0
+     lockfiles 1 (package-lock.json)   sources-with-findings 1
+
+   * severity assigned by the umbrella; that gate reports no per-finding severity.
+
+   existing findings: 1 blocking finding(s) in secrets-history and 4 in vulnerabilities.
+     This run has no base, so it judged all of git history and every tracked lockfile, including what was here before conductor.
+     On a pull request the history gate reads the commits it adds, present-on-base: report lets old advisories pass, and the secrets gate (vault-guard) reads the whole tree.
+     0 of the 1 in secrets-history are only in commits made before .guardrails.yaml was first committed.
+     By file: 0 gone at HEAD, 1 still at HEAD (the line may have moved).
+     first: read them. A key that was ever live must be rotated; deleting the file does not remove it from history.
+     then:  run history and advisories on a schedule, not on every push: the Action's stage: push on push runs
+            (README, What a history scan costs).
+            accept a reviewed old history finding in .gitleaksignore: its fingerprint (commit:file:rule:line), and per
+            "also in" commit the same line with that full commit id in front. gitleaks then drops those records and
+            this report does not count them. One line silences every secret on that line in that commit that the
+            same rule matches, not only the one you reviewed.
+            accept a reviewed advisory in osv-scanner.toml under [[IgnoredVulns]] with a reason; osv-scanner counts
+            those, and they show as suppressed here.
+            dependencies and secrets keep their own baselines: vault-guard baseline, and .dep-guard.baseline.json
+            for dep-guard. Those cover the dependencies and secrets gates, not the history or vulnerability
+            findings this section is about.
+
+   verdict: exit 1, 6 blocking finding(s) in 3 of 4 enforced gate(s).
    ```
 
    The lines under the verdict token are the report's head: one line per
@@ -549,9 +612,11 @@ required.
    full report so a reader can see what a gate actually scanned and with
    what, not only its verdict.
 
-   Both gates there are the ones you installed a moment ago, running with
-   their own thresholds and their own baselines. The umbrella found nothing
-   of its own, because it looks for nothing of its own.
+   The gates there are the ones that policy enabled, running with their own
+   thresholds and their own baselines. The umbrella found nothing of its
+   own, because it looks for nothing of its own. Init enabled the history
+   and vulnerabilities gates because gitleaks and osv-scanner were on PATH
+   on the machine that captured this sample.
 
    Before opening anything, run `conductor run --verbose` on this same
    checkout. That is the full report your policy will produce for the

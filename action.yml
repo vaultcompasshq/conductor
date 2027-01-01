@@ -1088,6 +1088,11 @@ runs:
           set +eu
           if [ -n "${GITHUB_OUTPUT:-}" ]; then
             printf 'verdict=could-not-run\n' >> "$GITHUB_OUTPUT"
+            # The same fixed words the summary already carries, so the
+            # pull-request comment can name the actual stop rather than
+            # calling every fetch failure a base branch that could not be
+            # prepared. fail() only ever sets this to those fixed words.
+            printf 'stop-reason=%s\n' "$conductor_stop_reason" >> "$GITHUB_OUTPUT"
           fi
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             printf 'conductor verdict: could-not-run (%s%s)\n\n' "$conductor_stop_step" "$conductor_stop_reason" >> "$GITHUB_STEP_SUMMARY"
@@ -2385,7 +2390,7 @@ runs:
             sarif_log="$SARIF_PATH"
             sarif_summary="\`$SARIF_PATH\`"
           fi
-          sarif_upload_hint='To read it in code scanning, add a github/codeql-action/upload-sarif step with if: always() after this one, as in the Quick start section of the conductor README.'
+          sarif_upload_hint='To read it in code scanning, a job that calls this action can add a github/codeql-action/upload-sarif step with if: always() after this one, as in the Quick start section of the conductor README. A job that calls the reusable workflow cannot add that step: that workflow uploads no SARIF log.'
           printf 'conductor: SARIF written to %s, not uploaded by this action. %s\n' "$sarif_log" "$sarif_upload_hint"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             printf 'SARIF written to %s, not uploaded by this action. %s\n\n' "$sarif_summary" "$sarif_upload_hint" >> "$GITHUB_STEP_SUMMARY"
@@ -2449,8 +2454,10 @@ runs:
         TRUST_BASE_SHA: ${{ steps.fetch-base.outputs.sha }}
         VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
         INSTALL_OUTCOME: ${{ steps.install.outcome }}
-        # A failed fetch stops the run before the gates step.
+        # A failed fetch stops the run before the gates step. The reason is
+        # the same fixed words the fetch step already writes on the summary.
         FETCH_OUTCOME: ${{ steps.fetch-base.outcome }}
+        FETCH_STOP_REASON: ${{ steps.fetch-base.outputs.stop-reason }}
         # From the gates step: the text report its own run wrote (empty when
         # the step never got that far), and report-fallback when the installed
         # conductor is too old to write one. See the note in the script.
@@ -2592,7 +2599,13 @@ runs:
           } > "$REPORT_FILE"
         elif [ "${FETCH_OUTCOME:-}" = "failure" ]; then
           {
-            printf '%s\n\n' 'Conductor could not run. The base branch the rules are read from could not be prepared, so no gate ran and nothing was checked on this pull request. This is not a finding about this repository.'
+            fetch_reason="${FETCH_STOP_REASON:-}"
+            fetch_reason_shape='^[ -~]+$'
+            if [ -n "$fetch_reason" ] && [ "${#fetch_reason}" -le 200 ] && [[ "$fetch_reason" =~ $fetch_reason_shape ]] && [[ "$fetch_reason" != *'`'* ]]; then
+              printf 'Conductor could not run. The "Fetch the trust base" step failed: %s, so no gate ran and nothing was checked on this pull request. This is not a finding about this repository.\n\n' "$fetch_reason"
+            else
+              printf '%s\n\n' 'Conductor could not run. The "Fetch the trust base" step failed, so no gate ran and nothing was checked on this pull request. This is not a finding about this repository.'
+            fi
             printf '%s\n' 'The output of the "Fetch the trust base" step in the job log says why. A job without permissions: contents: read is one cause.'
           } > "$REPORT_FILE"
         elif [ -n "${TEXT_REPORT:-}" ] && [ -s "$TEXT_REPORT" ]; then

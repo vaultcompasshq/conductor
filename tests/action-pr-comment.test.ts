@@ -509,6 +509,27 @@ describe('action.yml: the pr-comment step', () => {
       expect(steps.find((step) => step.id === 'pr-render')?.env?.['FETCH_OUTCOME']).toBe('${{ steps.fetch-base.outcome }}');
     });
 
+    it.each([
+      'the checked-out commit does not contain this pull request',
+      'working-directory, or a directory above it, holds files git can read as a repository of its own',
+    ])('a fetch stop whose summary reason is %s puts that reason in the comment', (reason) => {
+      const run = runPrCommentScript({
+        VALIDATE_OUTCOME: 'success',
+        INSTALL_OUTCOME: 'success',
+        VERIFICATION_OK: 'true',
+        FETCH_OUTCOME: 'failure',
+        FETCH_STOP_REASON: reason,
+      });
+      expect(run.status).toBe(0);
+      expect(run.conductorRan).toBe(false);
+      expect(run.reportBody).toContain(reason);
+      expect(run.reportBody).not.toContain('could not be prepared');
+      expect(run.reportBody).toContain('no gate ran and nothing was checked on this pull request');
+      expect(steps.find((step) => step.id === 'pr-render')?.env?.['FETCH_STOP_REASON']).toBe(
+        '${{ steps.fetch-base.outputs.stop-reason }}'
+      );
+    });
+
     const notFailed: Array<[string, string | undefined]> = [
       ['success', 'success'],
       ['skipped', 'skipped'],

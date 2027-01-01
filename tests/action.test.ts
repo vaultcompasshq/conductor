@@ -570,6 +570,8 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     sha: string | null;
     /** The fetched tip, published only when the run moved past it. */
     baseTip: string | null;
+    /** The summary reason, published only when the step stopped the run. */
+    stopReason: string | null;
     /** Every verdict= line the step published. */
     verdicts: string[];
     /** What the step appended to the job summary. */
@@ -637,6 +639,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
 
     const shaLine = fileLines(githubOutput).find((line) => line.startsWith('sha='));
     const baseTipLine = fileLines(githubOutput).find((line) => line.startsWith('base-tip='));
+    const stopReasonLine = fileLines(githubOutput).find((line) => line.startsWith('stop-reason='));
     return {
       status: result.status ?? -1,
       output: `${result.stdout ?? ''}${result.stderr ?? ''}`,
@@ -646,6 +649,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
       pinLog: fileLines(pinLogPath),
       sha: shaLine === undefined ? null : shaLine.slice('sha='.length),
       baseTip: baseTipLine === undefined ? null : baseTipLine.slice('base-tip='.length),
+      stopReason: stopReasonLine === undefined ? null : stopReasonLine.slice('stop-reason='.length),
       verdicts: fileLines(githubOutput).filter((line) => line.startsWith('verdict=')),
       summary: readFileSync(githubSummary, 'utf8'),
     };
@@ -656,6 +660,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     expect(run.status).toBeGreaterThan(0);
     expect(run.sha).toBeNull();
     expect(run.verdicts).toEqual(['verdict=could-not-run']);
+    expect(run.stopReason).toBe(reason);
     expect(run.summary).toBe(`conductor verdict: could-not-run (the "Fetch the trust base" step failed: ${reason})\n\n`);
   }
 
@@ -1013,7 +1018,9 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
         env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, TRUST_BASE_TOKEN: TOKEN },
       });
       expect(result.status).toBeGreaterThan(0);
-      expect(readFileSync(output, 'utf8')).toBe('verdict=could-not-run\n');
+      expect(readFileSync(output, 'utf8')).toBe(
+        'verdict=could-not-run\nstop-reason=it stopped before it finished, and the job log has the reason\n'
+      );
       expect(readFileSync(summary, 'utf8')).toBe(
         'conductor verdict: could-not-run (the "Fetch the trust base" step failed: it stopped before it finished, and the job log has the reason)\n\n'
       );
@@ -3681,8 +3688,8 @@ describe('action.yml: the verdict token from the gates step', () => {
 
   describe('SARIF written, not uploaded (issue 104)', () => {
     const HINT =
-      'To read it in code scanning, add a github/codeql-action/upload-sarif step with if: always() ' +
-      'after this one, as in the Quick start section of the conductor README.';
+      'To read it in code scanning, a job that calls this action can add a github/codeql-action/upload-sarif step with if: always() ' +
+      'after this one, as in the Quick start section of the conductor README. A job that calls the reusable workflow cannot add that step: that workflow uploads no SARIF log.';
 
     it('says in the summary and the log that the SARIF was written and not uploaded', () => {
       const run = runGatesForVerdict({
@@ -3695,6 +3702,8 @@ describe('action.yml: the verdict token from the gates step', () => {
         `conductor verdict: pass\n\nSARIF written to \`conductor.sarif\`, not uploaded by this action. ${HINT}\n\n`
       );
       expect(run.stdout).toContain(`conductor: SARIF written to conductor.sarif, not uploaded by this action. ${HINT}`);
+      expect(HINT).toContain('reusable workflow');
+      expect(HINT).not.toMatch(/^To read it in code scanning, add a github\/codeql-action\/upload-sarif step/);
     });
 
     it('says it on a failed run too, and keeps the exit status', () => {
