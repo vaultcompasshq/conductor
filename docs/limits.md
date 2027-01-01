@@ -28,6 +28,8 @@ user data to a new domain, adds an unauthenticated route, builds a SQL
 query from input, or weakens an authorization check passes all five. Run a
 code scanner (CodeQL, Semgrep) for that, and review the change.
 
+Repository: [vaultcompasshq/conductor-assess](https://github.com/vaultcompasshq/conductor-assess).
+
 ## dep-guard: what comes in
 
 Reads npm and Python manifests and lockfiles. Full detail:

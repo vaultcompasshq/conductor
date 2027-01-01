@@ -576,11 +576,19 @@ describe('comparing an installed version', () => {
 describe('the command suggested', () => {
   it('is the README form for each package, with the exact version added, in a pnpm project too', async () => {
     const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    const sectionStart = readme.indexOf('\n## After the gates: a dated list of what to fix\n');
+    expect(sectionStart).toBeGreaterThan(-1);
+    const sectionEnd = readme.indexOf('\n## ', sectionStart + 1);
+    const section = readme.slice(sectionStart, sectionEnd);
+    const rest = readme.slice(0, sectionStart) + readme.slice(sectionEnd);
     // The commands in the README's code blocks: a line that is the command and package names only.
-    const commands = [...readme.matchAll(/^[ \t]*(npm install -g(?: @vaultcompass\/[a-z-]+)+)[ \t]*$/gm)].map((match) => match[1] as string);
+    const commands = [...rest.matchAll(/^[ \t]*(npm install -g(?: @vaultcompass\/[a-z-]+)+)[ \t]*$/gm)].map((match) => match[1] as string);
     // Every global install line in the README that names one of these packages is of that form.
-    const naming = readme.split('\n').filter((each) => /^\s*\S+ .*(?:-g|--global)\b.*@vaultcompass\//.test(each));
+    const naming = rest.split('\n').filter((each) => /^\s*\S+ .*(?:-g|--global)\b.*@vaultcompass\//.test(each));
     expect(naming.map((each) => each.trim())).toEqual(commands);
+    const assessInstalls = section.split('\n').filter((each) => each.includes('npm install -g'));
+    expect(assessInstalls).toHaveLength(1);
+    expect(assessInstalls[0]).toContain('@vaultcompass/conductor-assess');
     const forms = new Set(
       commands.flatMap((command) =>
         command
