@@ -275,7 +275,7 @@ npm install -g @vaultcompass/conductor @vaultcompass/dep-guard @vaultcompass/vau
 
 conductor init             # writes .guardrails.yaml, conductor's settings
 conductor-assess assess    # writes .conductor-assess/ASSESSMENT.md and baseline.json
-git add .guardrails.yaml .conductor-assess && git commit -m "Security baseline"
+git add .guardrails.yaml .gitignore .conductor-assess && git commit -m "Security baseline"
 ```
 
 Repository: [vaultcompasshq/conductor-assess](https://github.com/vaultcompasshq/conductor-assess).

@@ -576,14 +576,19 @@ describe('comparing an installed version', () => {
 describe('the command suggested', () => {
   it('is the README form for each package, with the exact version added, in a pnpm project too', async () => {
     const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-    const start = readme.indexOf('\n## Quick start\n');
-    expect(start).toBeGreaterThan(-1);
-    const quickStart = readme.slice(start, readme.indexOf('\n## ', start + 1));
-    // The commands in the Quick start code blocks: a line that is the command and package names only.
-    const commands = [...quickStart.matchAll(/^[ \t]*(npm install -g(?: @vaultcompass\/[a-z-]+)+)[ \t]*$/gm)].map((match) => match[1] as string);
-    // Every global install line in Quick start that names one of these packages is of that form.
-    const naming = quickStart.split('\n').filter((each) => /^\s*\S+ .*(?:-g|--global)\b.*@vaultcompass\//.test(each));
+    const sectionStart = readme.indexOf('\n## After the gates: a dated list of what to fix\n');
+    expect(sectionStart).toBeGreaterThan(-1);
+    const sectionEnd = readme.indexOf('\n## ', sectionStart + 1);
+    const section = readme.slice(sectionStart, sectionEnd);
+    const rest = readme.slice(0, sectionStart) + readme.slice(sectionEnd);
+    // The commands in the README's code blocks: a line that is the command and package names only.
+    const commands = [...rest.matchAll(/^[ \t]*(npm install -g(?: @vaultcompass\/[a-z-]+)+)[ \t]*$/gm)].map((match) => match[1] as string);
+    // Every global install line in the README that names one of these packages is of that form.
+    const naming = rest.split('\n').filter((each) => /^\s*\S+ .*(?:-g|--global)\b.*@vaultcompass\//.test(each));
     expect(naming.map((each) => each.trim())).toEqual(commands);
+    const assessInstalls = section.split('\n').filter((each) => each.includes('npm install -g'));
+    expect(assessInstalls).toHaveLength(1);
+    expect(assessInstalls[0]).toContain('@vaultcompass/conductor-assess');
     const forms = new Set(
       commands.flatMap((command) =>
         command
