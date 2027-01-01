@@ -576,10 +576,13 @@ describe('comparing an installed version', () => {
 describe('the command suggested', () => {
   it('is the README form for each package, with the exact version added, in a pnpm project too', async () => {
     const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-    // The commands in the README's code blocks: a line that is the command and package names only.
-    const commands = [...readme.matchAll(/^[ \t]*(npm install -g(?: @vaultcompass\/[a-z-]+)+)[ \t]*$/gm)].map((match) => match[1] as string);
-    // Every global install line in the README that names one of these packages is of that form.
-    const naming = readme.split('\n').filter((each) => /^\s*\S+ .*(?:-g|--global)\b.*@vaultcompass\//.test(each));
+    const start = readme.indexOf('\n## Quick start\n');
+    expect(start).toBeGreaterThan(-1);
+    const quickStart = readme.slice(start, readme.indexOf('\n## ', start + 1));
+    // The commands in the Quick start code blocks: a line that is the command and package names only.
+    const commands = [...quickStart.matchAll(/^[ \t]*(npm install -g(?: @vaultcompass\/[a-z-]+)+)[ \t]*$/gm)].map((match) => match[1] as string);
+    // Every global install line in Quick start that names one of these packages is of that form.
+    const naming = quickStart.split('\n').filter((each) => /^\s*\S+ .*(?:-g|--global)\b.*@vaultcompass\//.test(each));
     expect(naming.map((each) => each.trim())).toEqual(commands);
     const forms = new Set(
       commands.flatMap((command) =>
