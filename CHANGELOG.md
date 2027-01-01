@@ -16,6 +16,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Changed
 
+- Documentation only: the README now has a section after Quick start that points to conductor-assess, with the published setup block copied from that package.
 - `conductor doctor` says `this command, not installed in this project` where it said `a global install`, which was not true of an `npx` run.
 - The `pr-comment-marker` examples are HTML comments, and the input descriptions of the Action and the reusable workflow say the marker is the comment's first line, matched as a substring.
 - Documentation only: docs/upgrading.md covers lightweight as well as annotated release tags, the README and the reusable workflow no longer call the comment the only place an advisory finding shows, and three entries in docs/INVARIANTS.md name the release that shipped them instead of "Unreleased".

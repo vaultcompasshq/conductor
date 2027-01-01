@@ -45,6 +45,7 @@ depend on the language. Node 22 or later. The detail is under
 ## Contents
 
 - [Quick start](#quick-start)
+- [After the gates: a dated list of what to fix](#after-the-gates-a-dated-list-of-what-to-fix)
 - [Requirements and supported platforms](#requirements-and-supported-platforms)
 - [Part of the Vault & Compass guardrails](#part-of-the-vault--compass-guardrails)
 - [Adopting conductor: the careful path](#adopting-conductor-the-careful-path)
@@ -256,6 +257,28 @@ The expression that picks the stage (`github.event_name == 'push' && 'push' ||
 this recipe. Check that the first push run's report lists secrets-history and
 vulnerabilities as deferred, and that the first scheduled run does not, before
 you rely on it.
+
+## After the gates: a dated list of what to fix
+
+`conductor-assess` turns a security scan of a repository you already have into
+a dated list of findings, and checks that list again as you work through it.
+
+It is a separate package. It reads conductor's report, and it changes nothing
+about what `conductor run` reports or exits with.
+
+You need Node.js 22.18 or later, git, and a full clone of a repository you
+trust. Run the last three commands at the top of that repository.
+
+```sh
+brew install gitleaks osv-scanner    # or install both from their own releases
+npm install -g @vaultcompass/conductor @vaultcompass/dep-guard @vaultcompass/vault-guard @vaultcompass/intent-guard @vaultcompass/conductor-assess
+
+conductor init             # writes .guardrails.yaml, conductor's settings
+conductor-assess assess    # writes .conductor-assess/ASSESSMENT.md and baseline.json
+git add .guardrails.yaml .conductor-assess && git commit -m "Security baseline"
+```
+
+Repository: [vaultcompasshq/conductor-assess](https://github.com/vaultcompasshq/conductor-assess).
 
 ## Requirements and supported platforms
 
