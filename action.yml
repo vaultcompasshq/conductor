@@ -1088,11 +1088,6 @@ runs:
           set +eu
           if [ -n "${GITHUB_OUTPUT:-}" ]; then
             printf 'verdict=could-not-run\n' >> "$GITHUB_OUTPUT"
-            # The same fixed words the summary already carries, so the
-            # pull-request comment can name the actual stop rather than
-            # calling every fetch failure a base branch that could not be
-            # prepared. fail() only ever sets this to those fixed words.
-            printf 'stop-reason=%s\n' "$conductor_stop_reason" >> "$GITHUB_OUTPUT"
           fi
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             printf 'conductor verdict: could-not-run (%s%s)\n\n' "$conductor_stop_step" "$conductor_stop_reason" >> "$GITHUB_STEP_SUMMARY"
@@ -1125,6 +1120,16 @@ runs:
         # fixed words, since $1 can hold a branch name or a ref's value.
         fail() {
           conductor_stop_reason="$2"
+          # Publish the same fixed words the summary carries, so the pull
+          # request comment can name this stop. Only fail() reasons are
+          # published: the two default reasons stay unpublished, and the
+          # comment then uses its generic sentence. An unset or unwritable
+          # output file must not end the step before the error line.
+          set +e
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf 'stop-reason=%s\n' "$2" >> "$GITHUB_OUTPUT"
+          fi
+          set -e
           printf '::error::conductor: %s\n' "$1"
           exit 1
         }
@@ -2601,12 +2606,15 @@ runs:
           {
             fetch_reason="${FETCH_STOP_REASON:-}"
             fetch_reason_shape='^[ -~]+$'
+            # C locale: [ -~] is printable ASCII on every runner, and ${#}
+            # counts bytes.
+            LC_ALL=C
             if [ -n "$fetch_reason" ] && [ "${#fetch_reason}" -le 200 ] && [[ "$fetch_reason" =~ $fetch_reason_shape ]] && [[ "$fetch_reason" != *'`'* ]]; then
               printf 'Conductor could not run. The "Fetch the trust base" step failed: %s, so no gate ran and nothing was checked on this pull request. This is not a finding about this repository.\n\n' "$fetch_reason"
             else
               printf '%s\n\n' 'Conductor could not run. The "Fetch the trust base" step failed, so no gate ran and nothing was checked on this pull request. This is not a finding about this repository.'
             fi
-            printf '%s\n' 'The output of the "Fetch the trust base" step in the job log says why. A job without permissions: contents: read is one cause.'
+            printf '%s\n' 'The output of the "Fetch the trust base" step in the job log says why.'
           } > "$REPORT_FILE"
         elif [ -n "${TEXT_REPORT:-}" ] && [ -s "$TEXT_REPORT" ]; then
           # The mktemp file above is unused on this branch: delete it.

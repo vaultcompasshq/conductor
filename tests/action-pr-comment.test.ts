@@ -502,9 +502,12 @@ describe('action.yml: the pr-comment step', () => {
       expect(run.status).toBe(0);
       expect(run.conductorRan).toBe(false);
       expect(run.reportBody).toContain('Conductor could not run.');
-      expect(run.reportBody).toContain('no gate ran and nothing was checked on this pull request');
+      expect(run.reportBody).toContain(
+        'The "Fetch the trust base" step failed, so no gate ran and nothing was checked on this pull request.'
+      );
       expect(run.reportBody).toContain('This is not a finding about this repository.');
-      expect(run.reportBody).toContain('"Fetch the trust base"');
+      expect(run.reportBody).toContain('The output of the "Fetch the trust base" step in the job log says why.');
+      expect(run.reportBody).not.toContain('contents: read');
       expect(run.reportBody).not.toMatch(outage);
       expect(steps.find((step) => step.id === 'pr-render')?.env?.['FETCH_OUTCOME']).toBe('${{ steps.fetch-base.outcome }}');
     });
@@ -525,9 +528,32 @@ describe('action.yml: the pr-comment step', () => {
       expect(run.reportBody).toContain(reason);
       expect(run.reportBody).not.toContain('could not be prepared');
       expect(run.reportBody).toContain('no gate ran and nothing was checked on this pull request');
+      expect(run.reportBody).toContain('The output of the "Fetch the trust base" step in the job log says why.');
+      expect(run.reportBody).not.toContain('contents: read');
       expect(steps.find((step) => step.id === 'pr-render')?.env?.['FETCH_STOP_REASON']).toBe(
         '${{ steps.fetch-base.outputs.stop-reason }}'
       );
+    });
+
+    it.each([
+      ['a backtick', 'the checked-out commit does not contain `this` pull request'],
+      ['a newline', 'the checked-out commit does not contain this pull request\nand more'],
+      ['a non-ASCII character', 'the checked-out commit does not contain this pull request\u00e9'],
+      ['more than 200 characters', `the checked-out commit does not contain this pull request ${'x'.repeat(200)}`],
+    ])('a fetch stop reason with %s is dropped and the comment uses the generic sentence', (_kind, reason) => {
+      const run = runPrCommentScript({
+        VALIDATE_OUTCOME: 'success',
+        INSTALL_OUTCOME: 'success',
+        VERIFICATION_OK: 'true',
+        FETCH_OUTCOME: 'failure',
+        FETCH_STOP_REASON: reason,
+      });
+      expect(run.status).toBe(0);
+      expect(run.conductorRan).toBe(false);
+      expect(run.reportBody).toContain(
+        'The "Fetch the trust base" step failed, so no gate ran and nothing was checked on this pull request.'
+      );
+      expect(run.reportBody).not.toContain(reason);
     });
 
     const notFailed: Array<[string, string | undefined]> = [

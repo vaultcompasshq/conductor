@@ -25,7 +25,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ### Fixed
 
-- The pull request comment, when the Fetch the trust base step stops, now names that step's summary reason, including a checkout that does not contain the pull request and a working directory git can read as a repository of its own, rather than saying the base branch could not be prepared.
+- The pull request comment, when the Fetch the trust base step stops, now names that step's summary reason, including a checkout that does not contain the pull request and a working directory git can read as a repository of its own, rather than saying the base branch could not be prepared. The second sentence no longer names contents: read as a cause of every such stop.
 - The job log and the step summary, when a SARIF log was written, say that a job calling the reusable workflow cannot add an upload-sarif step, because that workflow uploads no SARIF log.
 
 ## [1.6.0] - 2026-12-30

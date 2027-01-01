@@ -625,8 +625,12 @@ required.
    reads the policy you just wrote. **It is not the full preview for the
    intent gate.** Locally, with no `--base`, the intent gate runs the way it
    runs at a commit: intent-guard's own native flow, which wants an approved
-   contract and reports `BLOCKING critical intent-guard/gate-blocked` when
-   there is none. On a pull request a base ref resolves (conductor reads
+   contract. A policy without `require-frozen: false` reports
+   `BLOCKING critical intent-guard/gate-blocked` when there is none. The
+   sample above is the other case: `conductor init` wrote
+   `require-frozen: false`, so the same local run reports the intent gate as
+   having checked nothing and not enforced. On a pull request a base ref
+   resolves (conductor reads
    `GITHUB_BASE_REF`, which GitHub sets for the whole job on a
    `pull_request` event), and the umbrella instead prepares a contract for the
    intent gate itself; with no contract to import, that path reports the

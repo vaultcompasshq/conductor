@@ -1018,9 +1018,8 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
         env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, TRUST_BASE_TOKEN: TOKEN },
       });
       expect(result.status).toBeGreaterThan(0);
-      expect(readFileSync(output, 'utf8')).toBe(
-        'verdict=could-not-run\nstop-reason=it stopped before it finished, and the job log has the reason\n'
-      );
+      // This stop does not go through fail(), so it publishes no reason.
+      expect(readFileSync(output, 'utf8')).toBe('verdict=could-not-run\n');
       expect(readFileSync(summary, 'utf8')).toBe(
         'conductor verdict: could-not-run (the "Fetch the trust base" step failed: it stopped before it finished, and the job log has the reason)\n\n'
       );
@@ -1049,7 +1048,7 @@ describe('action.yml shallow-fetches the trust base for a pull-request run', () 
     it('a fetch that finishes writes no verdict and no summary line', () => {
       const { workdir } = makeShallowCheckout();
       const run = runFetchScript(workdir);
-      expect([run.status, run.verdicts, run.summary]).toEqual([0, [], '']);
+      expect([run.status, run.verdicts, run.summary, run.stopReason]).toEqual([0, [], '', null]);
     });
   });
 
