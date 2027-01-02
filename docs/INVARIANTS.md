@@ -1066,7 +1066,11 @@ again on 2026-12-30 against the 1.6.0 constants: 40 conductor (every one
 published), 35 dep-guard, 48 vault-guard and 25 intent-guard, 148 pins. Three
 of those, conductor 1.5.0, vault-guard 1.16.0 and intent-guard 1.14.0, are at
 their every-event floor, so they are refused on a pull request and accepted
-off one, which the unmodified step is driven to show. Since
+off one, which the unmodified step is driven to show. Counted again on
+2027-01-02 against the 1.7.0 constants: 41 conductor (every one published),
+35 dep-guard, 48 vault-guard and 25 intent-guard, 149 pins. Conductor 1.6.0
+is above its every-event floor and below its constant, so it too is refused
+on a pull request and accepted off one, and is driven the same way. Since
 1.5.0 every constant ends in patch 0, so the same-minor lower-patch arm of the
 comparison is driven on a copy of the step with one patch advanced.
 
@@ -1101,7 +1105,8 @@ Four properties:
   in `action.yml` are their own constants. They are not the TAG constants,
   though at 1.5.0 each pair held the same number, and they are not
   `TRUST_BASE_MIN_VERSION`. At 1.6.0 the TAG constants of the umbrella,
-  vault-guard and intent-guard moved on and no floor did. A tag that ships a
+  vault-guard and intent-guard moved on and no floor did, and at 1.7.0 the
+  umbrella's moved again with no floor. A tag that ships a
   newer gate or umbrella raises its TAG constant and leaves the floor, unless
   that release too is one an older version must not stand in for.
 - Each floor is at or below its TAG constant, so the default clears it and

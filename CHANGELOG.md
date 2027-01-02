@@ -14,6 +14,11 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+## [1.7.0] - 2027-01-02
+
+**This is a minor release, not a patch, because `conductor init --hook` and
+`--adopt` inputs that were accepted are now refused.**
+
 ### Security
 
 - `conductor init --hook` no longer installs a hook that checks nothing. When no gate would run at commit under `.guardrails.yaml` (none found on the machine, all switched off, or all at a later stage), the hook is refused with the new reason `no-commit-stage-gate` and the command exits 2; the policy file is still written. Before, the hook was installed, every commit went through with no gate run, and init exited 0. On Windows, where no gate is found, that was every `init --hook` with no policy file yet. It is also asked on a re-run over conductor's own hook: that hook is left in place and init says that it runs no gate.
