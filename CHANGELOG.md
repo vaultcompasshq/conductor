@@ -16,6 +16,11 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 - Documentation only: the README Quick start now names gitleaks and osv-scanner beside the npm install, says how to switch those gates on later, says what a clean line examined, names `.github/workflows/guardrails.yml`, and lists commit, first pull request, merge and second pull request. The hook step is no longer headed optional. The advisory recipe says to add the install step when those two gates are enabled. A short glossary sits near the top, and a report-only start is named where CI adoption is described.
 
+## [1.7.0] - 2027-01-02
+
+**This is a minor release, not a patch, because `conductor init --hook` and
+`--adopt` inputs that were accepted are now refused.**
+
 ### Security
 
 - `conductor init --hook` no longer installs a hook that checks nothing. When no gate would run at commit under `.guardrails.yaml` (none found on the machine, all switched off, or all at a later stage), the hook is refused with the new reason `no-commit-stage-gate` and the command exits 2; the policy file is still written. Before, the hook was installed, every commit went through with no gate run, and init exited 0. On Windows, where no gate is found, that was every `init --hook` with no policy file yet. It is also asked on a re-run over conductor's own hook: that hook is left in place and init says that it runs no gate.
