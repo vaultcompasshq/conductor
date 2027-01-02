@@ -42,6 +42,14 @@ reads the lockfiles of many ecosystems; the secrets and intent gates do not
 depend on the language. Node 22 or later. The detail is under
 [Requirements and supported platforms](#requirements-and-supported-platforms).
 
+**Words used below.** A **gate** is one scanner conductor runs. A **stage**
+is when that gate runs: `commit`, `push`, or `ci`. An **intent contract** is
+the approved scope the intent gate checks; init writes that gate unenforced
+until a contract is frozen, so it can be left for later. A **baseline** is a
+finding recorded as accepted in a gate's own file. The **base branch** is
+the branch a pull request merges into; on a pull request the rules are read
+from it.
+
 ## Contents
 
 - [Quick start](#quick-start)
@@ -78,13 +86,33 @@ conductor init             # writes .guardrails.yaml and .guardrails/manifest.js
 conductor run              # runs every enabled gate and prints one report
 ```
 
+The install line is the four npm packages. gitleaks and osv-scanner are
+not among them: conductor never downloads either one. Install them before
+init if you want those two gates on, from their own releases as
+[the careful path](#adopting-conductor-the-careful-path) describes. If they
+are not on `PATH`, init writes `secrets-history` and `vulnerabilities` as
+`enabled: false`. To switch one on later, install the program, then set
+`enabled: true` for that gate in `.guardrails.yaml`. A run with either
+gate enabled and the program missing exits 2.
+
 **Read the result.** A clean run prints one line that starts `conductor:
-clean, nothing blocked` and exits 0. Otherwise read the `verdict-token:` line
+clean, nothing blocked` and exits 0. That line names the gates that ran.
+At commit those are the gates whose `stage` is `commit`: in the policy
+init writes, dependencies and secrets. Re-run with `--verbose` to see what
+each gate scanned: vault-guard prints `filesScanned`, dep-guard prints the
+lockfile it read. Otherwise read the `verdict-token:` line
 at the top of the report: `blocked (N)` is exit 1, N findings to look at, and
 `could-not-run` is exit 2, a gate that could not check, with the reason
 beside its name. Exit 0 is `pass`, or `nothing-checked` or
 `unenforced-findings (N)`, which are not a pass
 ([every token](docs/commands.md#the-verdict-token)).
+
+`nothing-checked` means exit 0, but nothing was checked. A commit-stage
+run with nothing staged prints
+`conductor: nothing staged, so nothing was scanned.` and, with
+`--verbose`, `verdict-token: nothing-checked`. A gate that ran and
+examined nothing is also named on its own line as `nothing scanned`.
+Neither line is a pass.
 
 **Your first run is red? Do this.** If gitleaks and osv-scanner were on
 `PATH` when you ran init, a local run judges all of git history and every
@@ -109,7 +137,7 @@ on, and you can go on without clearing it:
    [the commands and the file formats](docs/adopter-runbook.md#record-reviewed-findings).
    Advisories are recorded by hand, one entry each.
 
-**Check every commit too (optional).** `conductor init --hook` adds one
+**Check every commit.** `conductor init --hook` adds one
 pre-commit hook; put `--dry-run` after it to look first. Without the
 hook, conductor checks no commit: init on its own writes nothing that runs
 at commit.
@@ -151,7 +179,8 @@ summary line, plus one status line per gate on stderr.
 Each gate can also be installed and run on its own.
 
 Then the same gates on every pull request, a lighter run on each push to
-main, and a full scan every day, as one pinned workflow:
+main, and a full scan every day, as one pinned workflow. Save it as
+`.github/workflows/guardrails.yml`:
 
 ```yaml
 name: guardrails
@@ -236,6 +265,20 @@ exists to catch it. The first pull request under a new policy cannot be judged
 by that policy: into the default branch it is reported as a proposal, exit 0
 with nothing enforced, so read the careful path below before you make the
 check required.
+
+The local path, then CI, in order:
+
+1. Commit `.guardrails.yaml` and `.gitignore`.
+2. Open a branch and a first pull request into the default branch. That
+   pull request is a proposal: it enforces nothing.
+3. Merge it.
+4. Open a second pull request. That is the first run the merged policy
+   judges.
+
+A report-only start exists before the check is required: `enforce: false`
+on a gate in `.guardrails.yaml`, `advisory: true` on the Action step, and
+the `--advisory` flag on a run. A blocking finding then prints and does
+not fail the run. A gate that could not run still exits 2.
 
 The first pull request that adds this workflow also gets one comment per tool
 in the SARIF log from GitHub's `github-advanced-security` bot, each saying
@@ -704,7 +747,8 @@ required.
 2. **Open the first pull request in advisory mode.** Add `.guardrails.yaml`
    and the workflow together, with `advisory: true` and `pr-comment: true`
    on the conductor step (the recipe under "Running the gates as an
-   advisory check" below is a complete copy-paste job), and leave the check
+   advisory check" below is the copy-paste job; add the gitleaks and
+   osv-scanner install step when those gates are enabled), and leave the check
    out of branch protection for this one pull request. Into the default
    branch, this pull request is reported as a **proposal**: the base branch
    has no policy yet, so nothing can be enforced, and conductor runs the
@@ -1427,7 +1471,12 @@ the step: the check is red, with no report and no verdict. Check
 out with `persist-credentials: false` so the gates never run with a token
 left in the checkout's git config.
 
-A complete copy-paste job, rather than the one step above in isolation:
+A complete copy-paste job, rather than the one step above in isolation.
+The job below does not install gitleaks or osv-scanner. If the policy
+enables `secrets-history` or `vulnerabilities`, add the install step from
+Quick start before the conductor step: with either gate enabled and the
+program missing, the run exits 2, including under `advisory: true` and
+under `--advisory`.
 
 ```yaml
 name: guardrails-advisory

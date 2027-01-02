@@ -14,6 +14,8 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+- Documentation only: the README Quick start now names gitleaks and osv-scanner beside the npm install, says how to switch those gates on later, says what a clean line examined, names `.github/workflows/guardrails.yml`, and lists commit, first pull request, merge and second pull request. The hook step is no longer headed optional. The advisory recipe says to add the install step when those two gates are enabled. A short glossary sits near the top, and a report-only start is named where CI adoption is described.
+
 ## [1.7.0] - 2027-01-02
 
 **This is a minor release, not a patch, because `conductor init --hook` and
