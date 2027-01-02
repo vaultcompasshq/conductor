@@ -129,12 +129,23 @@ conductor init: wrote everything except the pre-commit hook, which was refused.
     .git/hooks/pre-commit already exists and was not written by conductor init. Merge "conductor run --staged --stage commit" into it yourself, or move it aside and re-run init. In a sh hook, leave your own lines as they are: put "(" on a line of its own above them, below the #! line, and ")" on a line of its own below them, with any line that sources husky.sh or sets PATH above the "(". Then add this as the last line, directly below the ")": "[ $? -eq 0 ] && conductor run --staged --stage commit || exit $?". Last, so it sees what your lines stage. Then make a commit and check that its output shows a conductor line. docs/commands.md in conductor's repository has an example. Init never replaces a hook it does not recognise, because that hook is somebody's working setup.
 ```
 
-Those are three of its lines; the last one says `.guardrails.yaml is in
+Those are four of its lines; the last one says `.guardrails.yaml is in
 place and "conductor run" reads it`, so carry on to step 2. Every other hook
 refusal behaves the same way, with its own reason: `gate-hook` (a gate's own
 hook, which `--adopt` replaces), `generated-hook` and `managed-hooks` (a
-hook manager's), `hooks-path-outside-repository` and `changed-since-init`.
-More under [Commands](commands.md).
+hook manager's), `hooks-path-outside-repository`, `linked-worktree` and
+`changed-since-init`. More under [Commands](commands.md).
+
+Two refusals are about the policy file, so fix that file before you carry on:
+`no-commit-stage-gate` (no gate would run at commit, or the file does not
+parse) and `adopt-would-drop-gate` (`--adopt` would replace a gate's own hook
+while the policy does not run every gate in it at commit and enforce it). The first
+is what you get when no gate was installed before init ran: install
+dep-guard or vault-guard, delete `.guardrails.yaml`, and run
+`conductor init --hook` again. On Windows, which is not supported yet, init
+finds no gate, so with no policy file yet it refuses the hook; beside a file
+that enables and enforces a gate at commit it installs one that blocks every
+commit.
 
 Check three things in the file before you commit it. All three are covered
 in [The policy file](policy-file.md).
@@ -775,7 +786,8 @@ Earlier leaves a stretch with nothing enforced. Later leaves two required
 checks failing for one finding. For a gate's own pre-commit hook,
 `conductor init --hook` refuses with `gate-hook` so the gate does not run
 twice, and `conductor init --hook --adopt` replaces it with the umbrella
-hook.
+hook, once the policy has every gate in it enabled, enforced and at stage
+`commit`. It does not compare the old hook's settings with the policy's.
 
 **What conductor does not replace.** Check what the old workflow did
 besides scan.

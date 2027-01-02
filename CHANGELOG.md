@@ -14,7 +14,27 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Security
+
+- `conductor init --hook` no longer installs a hook that checks nothing. When no gate would run at commit under `.guardrails.yaml` (none found on the machine, all switched off, or all at a later stage), the hook is refused with the new reason `no-commit-stage-gate` and the command exits 2; the policy file is still written. Before, the hook was installed, every commit went through with no gate run, and init exited 0. On Windows, where no gate is found, that was every `init --hook` with no policy file yet. It is also asked on a re-run over conductor's own hook: that hook is left in place and init says that it runs no gate.
+- The same refusal covers a policy file that does not parse, in its own words: a hook there blocks every commit.
+- `conductor init --hook --adopt` is refused (`adopt-would-drop-gate`) unless the policy has every gate the replaced hook runs enabled, enforced and at stage `commit`; one hook can run two, as `intent-guard hook install --with-vault-guard` writes it. Before, a working vault-guard hook could be replaced by one that did not run vault-guard. An intent-guard hook is refused under the policy init writes, where that gate runs at `ci`. The gates' settings are not compared: an adopt prints a warning with the `command` and `options` that replace the old hook's command line.
+
+**What this does not reach.** One hook serves every linked work tree, and each commit reads that work tree's own policy file, so a work tree whose copy switches every gate off still commits unchecked and init cannot see it. A repository where conductor 1.6.0 or earlier installed the hook over such a policy keeps it: run `conductor init --hook` again to be told, which also puts back a lost manifest record of an unedited hook, then fix the policy file or run `conductor init --revert`.
+
+### Added
+
+- `conductor init` says what will not be checked, with no change to its exit code: no gate found at all, `dependencies` or `secrets` off, at a later stage or at `enforce: false`, a gate the existing file switches off that is installed now, and, with `--hook`, an enabled commit-stage gate that is not found.
+- For a new policy file, `conductor init` prints one line per gate with where it was found or looked for, and says when the vulnerabilities gate is on and git tracks no lockfile.
+- `conductor init` on Windows says that Windows is not supported yet.
+- `conductor run --stage commit` prints one more line on stderr when no gate is enabled at commit: this commit was checked by no gate, and why. The report and the exit code are unchanged.
+- `conductor init --json` carries `hookRefusal` (`hookInPlace`, `policyParses`) when the hook was refused.
+
 ### Changed
+
+- The last line of a refused `init --hook` no longer says that no gate runs at commit when a hook is already there, or that `conductor run` reads a policy file that does not parse.
+- The `gate-hook` refusal sends nobody to `--adopt` when that would be refused too; it says what the policy file needs first.
+- `conductor init` says `create` for a `.gitignore` that is not there yet, and prints the note about judging all of git history first.
 
 - Documentation only: the README now has a section after Quick start that points to conductor-assess, with the setup block copied from that package, including the gitignore line that is one line ahead of the README shipped in 1.0.0.
 - Documentation only: the doctor test that reads global install forms from the README leaves out the conductor-assess setup section, so that block is not treated as a doctor upgrade command.

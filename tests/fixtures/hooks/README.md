@@ -97,6 +97,11 @@ file from its tag. It is compared the same way as 1.4.0's, its five
 recorded lines emptied. It is the last body whose exit 2 line said nothing
 was checked, also when another gate had run.
 
+**One file is a gate's.** `intent-guard-1.15.0-with-vault-guard-pre-commit.sh`
+is the hook intent-guard 1.15.0 wrote for `intent-guard hook install
+--project . --with-vault-guard` in a scratch repository, byte for byte. It is
+the real case of one hook running two gates, which `--adopt` has to see.
+
 ## lefthook 2.1.12 and 1.7.18
 
     pnpm add -D lefthook@<version>

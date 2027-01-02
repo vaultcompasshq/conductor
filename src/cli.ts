@@ -49,6 +49,7 @@ import {
   renderRevertHuman,
   revertInit,
 } from './init.js';
+import { uncheckedCommitNotice } from './init-commit-check.js';
 import { renderSarif } from './output-sarif.js';
 import {
   findingLogLines,
@@ -1293,6 +1294,15 @@ export function buildProgram(): Command {
         // hook is nobody's concern and the manifest may be the pull request's.
         const inactiveHook =
           stage === 'ci' || options.trustBase !== undefined ? null : inactiveHookNotice(root);
+        // Beside it, and also the log alone: a commit no gate was enabled
+        // for. Not when --gate chose the gates, which is the caller's answer.
+        const uncheckedCommit =
+          stage !== 'commit' ||
+          options.trustBase !== undefined ||
+          options.gate !== undefined ||
+          source.kind === 'refused'
+            ? null
+            : uncheckedCommitNotice(source.policy);
         const logLines = [
           ...gateLogLines(result, process.stderr.isTTY === true ? { terminal: true } : {}),
           // The findings by name, only when the report went to a file: then
@@ -1304,6 +1314,7 @@ export function buildProgram(): Command {
           ...versionSkewWarnings(result),
           ...pathFallbackLogLines(result),
           ...(inactiveHook === null ? [] : [`conductor: ${inactiveHook}`]),
+          ...(uncheckedCommit === null ? [] : [`conductor: ${uncheckedCommit}`]),
         ];
         if (logLines.length > 0) {
           process.stderr.write(`${logLines.join('\n')}\n`);

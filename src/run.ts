@@ -28,7 +28,7 @@ import {
   prepareIntent,
 } from './intent-prepare.js';
 import type { GatePolicy, GateRole, GateStage, Policy, Product } from './policy.js';
-import { GATE_ROLES, enabledGates, renderOptionFlags, runsAtStage } from './policy.js';
+import { GATE_ROLES, enabledGates, gatesAtStage, renderOptionFlags, runsAtStage } from './policy.js';
 import { profileFor } from './products.js';
 import { ResolveError, resolveGateBinary } from './resolve.js';
 import { POLICY_PROPOSAL_LINE } from './trust-base.js';
@@ -442,8 +442,7 @@ function partitionGates(
   // looked for: a gate that will not run at this stage must not be able to
   // fail the run by being uninstalled here. An intent gate that lives only
   // on the CI image is the ordinary case, not an error.
-  const gates =
-    requested === undefined ? enabled : enabled.filter((gate) => runsAtStage(gate.stage, requested));
+  const gates = gatesAtStage(policy, requested);
   const deferred: DeferredGate[] =
     requested === undefined
       ? []

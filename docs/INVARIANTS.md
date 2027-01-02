@@ -3412,9 +3412,10 @@ tests/output-text.test.ts ("names the excluded gates in the full report"), tests
 
 `conductor init` writes no pre-commit hook by default (issue #48, spec
 decision 6). `--hook` opts in, and everything below this paragraph is
-about what happens once it is given. Without `--hook`, planInit skips hook
-detection and hook writing entirely (src/init.ts, the `wantsHook` branch in
-`planInit`) and writes only the policy file and the manifest; `--adopt` and
+about what happens once it is given. Without `--hook`, planInit plans no
+hook and refuses none (src/init.ts, the `wantsHook` branch in `planInit`; it
+looks at one on disk only to word its warnings) and writes only the policy
+file and the manifest; `--adopt` and
 `--force` on an init with no `--hook` are refused with `flag-requires-hook`
 rather than silently ignored, because both flags are about the hook alone.
 `--revert` is unaffected by this flag: it still removes a hook a previous
@@ -3779,16 +3780,69 @@ and tests/init.test.ts ("advertises no bypass, in any branch of the hook it writ
 
 ## What init refuses to touch
 
-Six rules. Five of them are refusals of the HOOK (foreign-hook, gate-hook,
+Eight rules. Seven of them are refusals of the HOOK (foreign-hook, gate-hook,
 generated-hook, managed-hooks, hooks-path-outside-repository, the five below
-that mention a hook or `core.hooksPath`), and so is the edited managed hook
-(changed-since-init, under "Re-running init over a hook conductor itself
-wrote"). They live inside the `--hook` branch of `planInit` and cannot
-fire at all without `--hook`: `finishPlanWithoutHook` (src/init.ts) skips
-hook detection entirely when `--hook` is not given, so a plain
-`conductor init` refuses none of them. Only the sixth, the existing-policy-
-file rule below, is unconditional: the policy file is checked in
-`finishPlan`, which every init reaches whether or not `--hook` was given.
+that mention a hook or `core.hooksPath`, and no-commit-stage-gate and
+adopt-would-drop-gate, the two about the policy file), and so is the edited
+managed hook (changed-since-init, under "Re-running init over a hook
+conductor itself wrote"). They live inside the `--hook` branch of `planInit`
+and cannot fire at all without `--hook`: a plain `conductor init` returns
+through `finishPlanWithoutHook` (src/init.ts#finishPlanWithoutHook) first,
+having looked at a hook on disk only to word its warnings
+(src/init.ts#hooksOnDisk), and refuses none of them. Only the last, the
+existing-policy-file rule below, is unconditional: `finishPlan`, which every
+init reaches whether or not `--hook` was given, never rewrites that file.
+
+NO HOOK THAT CHECKS NOTHING (no-commit-stage-gate). A hook beside a policy
+under which a commit runs no gate lets every commit through and looks
+installed, so `planInit` refuses it. The policy asked is the one this run
+leaves on disk, the existing file or the text about to be written, parsed
+(src/init-commit-check.ts#policyInEffect), and the question is the run's own:
+`gatesAtStage` (src/policy.ts#gatesAtStage) is what `partitionGates`
+(src/run.ts#partitionGates) starts gates from, so the two cannot disagree. It
+is asked before any branch about the hook file, so a foreign hook in the way
+is reported in the same run, and a re-run over conductor's own hook answers
+for a policy changed since; that hook is never removed. A branch that plans a
+hook write is caught by one check before `planInit` returns, which drops the
+write. It keeps, or adds, the manifest record of an unedited conductor hook
+the manifest had lost: without one `--revert`, the way out the refusal
+leaves, would refuse too. A file that does not parse is refused under the same
+reason with its own sentence (src/init-commit-check.ts#hookRefusalFor),
+because a hook there blocks every commit, the opposite fault. Pinned by
+tests/init-commit-check.test.ts (describe block "init --hook under a policy that runs no gate at commit"),
+tests/init-commit-check.test.ts (describe block "init --hook over a policy file that does not parse")
+and, with real commits, by tests/init.test.ts ("runs the pair the real CLI recorded, with the real node and dist/cli.js, from a shell with no node on PATH").
+
+What it cannot see: the policy file of another linked work tree, which the
+one hook also serves; a policy edited after init; a hook an earlier
+conductor installed, until init is run again. For those `conductor run
+--stage commit` prints one line on stderr that the commit was checked by no
+gate (src/init-commit-check.ts#uncheckedCommitNotice), beside the inactive-hook
+line and under the same rule: the report and the exit code do not change.
+Pinned by tests/init-commit-check.test.ts (describe block "conductor run --stage commit with no gate at commit").
+
+ADOPTING A HOOK KEEPS EVERY GATE IT NAMES ENABLED, ENFORCED AND AT COMMIT
+(adopt-would-drop-gate). The hook `--adopt` replaces stops a commit today, so
+it is replaced only when the policy has each gate the hook runs, and not its
+owner alone, enabled, enforced and at stage commit
+(src/init-commit-check.ts#adoptRefusalFor). The gates are found by the name
+of their command on a line that is not a comment
+(src/init-hook-detect.ts#gatesInHook). NOT guaranteed: that each gate is as
+strict as it was. The policy's `options` and `command` replace the hook's
+command line, and a laxer one is adopted; every adopt prints them in a
+warning (src/init-commit-check.ts#adoptNotes) and claims nothing about which
+is stricter. Nor is a gate seen that is started from a script the hook calls,
+or under another name or path, and any
+other command in the hook is replaced with it.
+Pinned by tests/init-commit-check.test.ts (describe block "init --hook --adopt under a policy that would not keep the gate").
+
+What init warns about and does not refuse is in
+src/init-commit-check.ts#commitWarnings, pinned by
+tests/init-commit-check.test.ts (describe block "warnings that do not change the exit code").
+A plain `conductor init` exits as it did whatever it warns about, and reads
+the hook on disk, for that wording, only when it is a regular file
+(src/init.ts#hookText): opening a FIFO there would never return. Pinned by
+tests/init-commit-check.test.ts (describe block "plain init over something at the hook path that is not a file").
 
 A REFUSED HOOK REFUSES ONLY THE HOOK (issue 206). Each of those refusals
 returns through `refuseHook` (src/init.ts#refuseHook), which plans the policy
@@ -3796,7 +3850,8 @@ file, the manifest and the `.gitignore` line exactly as a run without
 `--hook` does, and returns the conflict with `ok: false` and
 `hookRefused: true`. `applyInit` writes that plan (src/init.ts#applyInit),
 and the hook file is in none of its writes: `refuseHook` is reached only
-before a hook write or record is planned. The result stays not ok, so the
+before a hook write is planned, or after the one planned was dropped
+(no-commit-stage-gate, above). The result stays not ok, so the
 CLI still exits 2 and prints to stderr: the hook the command was asked for
 is not there. `renderInitHuman` (src/init.ts#renderInitHuman) says what was
 written and then what was refused, and never "nothing was written", which is
@@ -3809,7 +3864,7 @@ refused hook wrote nothing at all, so a machine with a global
 tests/init.test.ts (describe block "a refused hook refuses only the hook (issue 206)")
 and, for the exit code, by tests/cli.test.ts ("exits 2 and still writes the policy file when only the hook is refused (issue 206)").
 
-There is a seventh refusal outside this list, and it is the one that fires
+There is one more refusal outside this list, and it is the one that fires
 on exactly the runs that do NOT have `--hook`: `flag-requires-hook`.
 `--adopt` or `--force` given WITHOUT `--hook` errors rather than being
 silently ignored, since both flags are entirely about the hook and there is
@@ -4050,7 +4105,7 @@ AN INSTALLED HOOK GIT DOES NOT RUN IS SAID, AND ONLY SAID (issue 203).
 `core.hooksPath` set after init, often globally by another tool, leaves
 init's hook on disk and unrun, and git says nothing.
 `inactiveHookNotice` (src/init.ts#inactiveHookNotice) words it once:
-`conductor run` prints it as the last job log line on stderr
+`conductor run` prints it on stderr after the lines about the gates
 (src/cli.ts#buildProgram), and init adds it to its notes
 (src/init.ts#withInactiveHookNote). It is about the clone's setup and not
 about a gate, so it is not a finding, a note code or a line of the report:

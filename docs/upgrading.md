@@ -89,6 +89,25 @@ tag with no row here has an entry that does not state its defaults; read
 | v0.4.4 | action-only | 0.4.0 | dep-guard 0.7.0 (from 0.6.0), vault-guard 1.8.0 (from 1.7.0) |
 | v0.4.3 | action-only | 0.4.0 | intent-guard 1.5.2 (from 1.4.0) |
 
+## Upgrading from v1.6.0 or earlier: a hook that checks nothing
+
+Up to 1.6.0, `conductor init --hook` installed the pre-commit hook even when
+`.guardrails.yaml` ran no gate at commit, for example because no gate was
+installed yet. Such a hook lets every commit through, and upgrading does not
+remove it. Run `conductor init --hook` again in each repository that has a
+hook: when no gate runs at commit it now exits 2 and says so. Then install
+the gates and set `enabled: true` for them in `.guardrails.yaml`, or run
+`conductor init --revert` to remove the hook. Do them in that order: when
+`.guardrails/manifest.json` is gone, `--revert` alone refuses, and the
+`--hook` run puts back the record it needs, for a hook nobody edited. Look at
+the file in each linked work tree yourself: the hook serves them all, and init
+reads only the one it runs in.
+
+A script that runs `conductor init --hook` on a machine with no gate
+installed exited 0 and now exits 2. Install the gates first, or drop
+`--hook`. `conductor init --hook --adopt` also exits 2 now when the policy
+does not have every gate in that hook enabled, enforced and at stage `commit`.
+
 ## Upgrading to v1.6.0
 
 Four things can need action. CHANGELOG.md, section 1.6.0, has the detail.

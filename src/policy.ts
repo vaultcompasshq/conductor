@@ -619,6 +619,15 @@ export function enabledGates(policy: Policy): GatePolicy[] {
 }
 
 /**
+ * The gates a run starts at `requested`, in role order; every enabled gate
+ * when no stage is asked for. The one answer for the run and for `conductor
+ * init --hook`, which refuses a hook that would start none at commit.
+ */
+export function gatesAtStage(policy: Policy, requested: GateStage | undefined): GatePolicy[] {
+  return enabledGates(policy).filter((gate) => requested === undefined || runsAtStage(gate.stage, requested));
+}
+
+/**
  * Flags that take NO value, per product, read from each gate's own `--help`
  * (osv-scanner 2.4.0 `scan source`, gitleaks 8.30.1 `git`, dep-guard 0.17.0
  * and vault-guard 1.12.1 `scan`, intent-guard 1.10.2 `check`, and 1.10.3
