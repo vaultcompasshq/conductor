@@ -17,6 +17,7 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 ### Changed
 
 - The README recipes, docs/adopter-runbook.md and the reusable workflow `.github/workflows/gates.yml` now name the Action of v1.7.0 by commit id (from v1.6.0).
+- The README's caller example for the reusable workflow names the commit on `main` where the workflow first names the Action of v1.7.0, and says the hosted run it reports was made at the commit that named v1.6.0.
 
 ## [1.7.0] - 2027-01-02
 

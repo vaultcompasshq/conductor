@@ -1607,14 +1607,14 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: vaultcompasshq/conductor/.github/workflows/gates.yml@ac2da86b850d03ea8def165434009ee71f3f16e9 # v1.6.0
+    uses: vaultcompasshq/conductor/.github/workflows/gates.yml@5ceaa1fe3cb6561a066005072ba17266b6c88f64 # v1.7.0
     with:
       advisory: true
 ```
 
-**The commit id above is not the v1.6.0 tag.** It is the commit on this
+**The commit id above is not the v1.7.0 tag.** It is the commit on this
 repository's `main` branch where the workflow first names the Action of
-v1.6.0. The workflow names the
+v1.7.0. The workflow names the
 Action by the commit id of the last released tag, with the version in a
 comment, so the workflow at a release's own tag commit still runs the
 Action of the release before it. The commit to call is one where that line
@@ -1628,7 +1628,8 @@ follow the Action it names (see [Upgrading](docs/upgrading.md)).
 
 This workflow has been run on a GitHub-hosted runner from a calling
 repository, on a pull request from a branch of that repository, at the
-commit named above: once with no findings (verdict `pass`) and once with
+commit that named v1.6.0 (`ac2da86b850d03ea8def165434009ee71f3f16e9`), not
+at the commit named above: once with no findings (verdict `pass`) and once with
 four blocking findings (verdict `advisory-blocked (4)`, the job green, the
 same comment updated in place, and a later job of the caller reading the
 `verdict` output). It has not been run on a pull request from a fork, with
