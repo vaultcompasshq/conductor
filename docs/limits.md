@@ -130,6 +130,11 @@ the gates: which ran, which could not, and what each said.
 - **The pre-commit hook is per clone.** A teammate who never ran
   `conductor init --hook`, or whose `core.hooksPath` points elsewhere, has
   no local check; the CI check is the one that holds for everybody.
+- **The hook checks what the policy file in that work tree says.** One hook
+  serves every linked work tree, and a work tree whose own `.guardrails.yaml`
+  runs no gate at commit commits unchecked, with a line saying so. `conductor
+  init --hook` refuses to install over such a file; it cannot see one in
+  another work tree, or an edit made after it ran.
 - **On a pull request, the policy comes from the base branch.** A pull
   request cannot loosen the check it is judged by, which also means a new
   policy takes effect only after it is merged.

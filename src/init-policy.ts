@@ -10,27 +10,33 @@ import { CANDIDATES } from './resolve.js';
 
 export { POLICY_FILE_NAME };
 
-/** Names of the gates whose binary resolves right now. */
-export function detectGates(root: string, pathValue: string): Set<GateRole> {
-  const found = new Set<GateRole>();
+/**
+ * The gates whose binary resolves right now, in role order, each with the
+ * file found: this checkout's node_modules/.bin first, then PATH, the order
+ * resolve.ts looks in.
+ */
+export function detectGates(root: string, pathValue: string): Map<GateRole, string> {
+  const dirs = [
+    path.join(root, 'node_modules', '.bin'),
+    ...pathValue.split(path.delimiter).filter((dir) => dir.length > 0),
+  ];
+  const found = new Map<GateRole, string>();
   for (const role of GATE_ROLES) {
-    const product = PRODUCT_FOR_ROLE[role];
-    for (const candidate of CANDIDATES[product]) {
-      // Same order as resolve.ts, though only the answer matters here:
-      // detection asks whether a gate is installed at all, not which copy
-      // of it would run.
-      const local = isExecutable(path.join(root, 'node_modules', '.bin', candidate.name));
-      const onPath = pathValue
-        .split(path.delimiter)
-        .filter((dir) => dir.length > 0)
-        .some((dir) => isExecutable(path.join(dir, candidate.name)));
-      if (local || onPath) {
-        found.add(role);
+    for (const candidate of CANDIDATES[PRODUCT_FOR_ROLE[role]]) {
+      const file = dirs.map((dir) => path.join(dir, candidate.name)).find(isExecutable);
+      if (file !== undefined) {
+        found.set(role, file);
         break;
       }
     }
   }
   return found;
+}
+
+/** The Node install a command sits in, when its directory is the `bin` beside a node; or null. */
+export function nodePrefixOf(file: string): string | null {
+  const dir = path.dirname(file);
+  return path.basename(dir) === 'bin' && isExecutable(path.join(dir, 'node')) ? path.dirname(dir) : null;
 }
 
 function isExecutable(file: string): boolean {
@@ -77,7 +83,7 @@ const ROLE_DESCRIPTION: Record<GateRole, string> = {
  * lives at the legacy path.
  */
 export function renderPolicy(
-  detected: Set<GateRole>,
+  detected: { has(role: GateRole): boolean },
   frozenContractPath: string | null
 ): string {
   const lines: string[] = [

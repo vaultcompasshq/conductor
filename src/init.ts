@@ -107,6 +107,7 @@ import {
   foreignGuidance,
   foreignHuskyNote,
   gateHookGuidance,
+  gatesInHook,
   generatedHookGuidance,
   huskyDirectoryFor,
   huskyShimPresent,
@@ -125,9 +126,19 @@ import {
 } from './init-manifest.js';
 import type { Manifest, ManifestFile } from './init-manifest.js';
 
-import { POLICY_FILE_NAME, detectGates, renderPolicy } from './init-policy.js';
-import { frozenNativeContractPath } from './intent-prepare.js';
-import { GATE_ROLES, PRODUCT_FOR_ROLE, parsePolicy } from './policy.js';
+import {
+  adoptNotes,
+  adoptRefusalFor,
+  commitWarnings,
+  hookRefusalFor,
+  lockfileNotes,
+  lookupNotes,
+  policyInEffect,
+} from './init-commit-check.js';
+import type { HookSituation, PolicyInEffect } from './init-commit-check.js';
+import { POLICY_FILE_NAME, renderPolicy } from './init-policy.js';
+import { GATE_ROLES, PRODUCT_FOR_ROLE } from './policy.js';
+import type { Policy } from './policy.js';
 import { profileFor } from './products.js';
 
 export {
@@ -875,6 +886,17 @@ export type ConflictReason =
    */
   | 'linked-worktree'
   /**
+   * --hook under a policy file by which a commit would run no gate, or one
+   * that does not parse, so init cannot tell. Either way the hook is refused:
+   * the first would let every commit through with nothing checked.
+   */
+  | 'no-commit-stage-gate'
+  /**
+   * --adopt would replace a gate's own hook, which stops a commit, while the
+   * policy file does not run that gate at commit and enforce it.
+   */
+  | 'adopt-would-drop-gate'
+  /**
    * A path recorded in the manifest resolves outside the repository. The
    * manifest is a committed, untrusted file, so revert and apply refuse any
    * path in it that is not contained rather than writing or deleting where it
@@ -981,6 +1003,12 @@ export interface InitResult {
    */
   hookRefused?: boolean;
   /**
+   * Set with hookRefused, and what the closing lines say: whether a hook that
+   * is not blank is on disk already (it was not changed), and whether the
+   * policy file parses, so that a run can read it.
+   */
+  hookRefusal?: { hookInPlace: boolean; policyParses: boolean };
+  /**
    * Which hook manager owns this repository's pre-commit hook, as detected.
    * `husky` means hookPath is the TRACKED file rather than the generated
    * one git executes.
@@ -1047,10 +1075,13 @@ export interface InitOptions {
   cwd: string;
   /** PATH used for gate detection. Injected so tests never depend on the machine. */
   pathValue: string;
+  /** The platform the Windows warning is decided on; process.platform when absent. */
+  platform?: NodeJS.Platform;
   dryRun?: boolean;
   /**
    * Opt into the pre-commit hook. Without it, init writes only the policy
-   * file and the manifest: no hook is detected, written, or reported on.
+   * file and the manifest: no hook is written or refused, and one on disk
+   * only words the warnings.
    * Every CI-only adopter that does not want a local hook at all otherwise
    * gets one it never asked for, and a hook `.git/hooks` never carries to a
    * second clone anyway, so writing one by default is a promise init cannot
@@ -2316,6 +2347,52 @@ function recordRuntime(
   };
 }
 
+/** The policy file as this run leaves it, with what the sentences about it need to know of the hook. */
+interface PlannedPolicy extends PolicyInEffect, HookSituation {}
+
+/**
+ * The text of a hook file, or undefined. Only of a regular file: opening a
+ * FIFO blocks until something writes to it, and a run without --hook, which
+ * asks for the wording alone, must not hang on one.
+ */
+function hookText(file: string): string | undefined {
+  try {
+    return statSync(file).isFile() ? readIfExists(file) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const isHook = (file: string): boolean => (hookText(file) ?? '').trim().length > 0;
+
+/**
+ * Under an installed husky 9 the file git starts is husky's dispatcher, which
+ * is there whether or not the repository has a hook, so only the tracked file
+ * counts.
+ */
+function hookInPlaceAt(location: HookLocation): boolean {
+  return isHook(location.hookPath) || (location.huskyByShape === null && isHook(location.executedHookPath));
+}
+
+/** Conductor's own hook at the place init writes one, as a path to show; or null. */
+function conductorHookIn(location: HookLocation, root: string): string | null {
+  const file = location.hookPath;
+  if (hookText(file)?.includes(MANAGED_HOOK_MARKER) !== true) {
+    return null;
+  }
+  return isWithin(root, file) ? path.relative(root, file).split(path.sep).join('/') : file;
+}
+
+/** What is on disk already, for a run without --hook: words only, so nothing it meets may fail the run. */
+function hooksOnDisk(cwd: string, root: string): Pick<HookSituation, 'hookInPlace' | 'conductorHook'> {
+  try {
+    const location = hookLocationFor(cwd, root);
+    return { hookInPlace: hookInPlaceAt(location), conductorHook: conductorHookIn(location, root) };
+  } catch {
+    return { hookInPlace: false, conductorHook: null };
+  }
+}
+
 export function planInit(options: InitOptions): InitResult {
   const dryRun = Boolean(options.dryRun);
   const wantsHook = Boolean(options.hook);
@@ -2368,7 +2445,8 @@ export function planInit(options: InitOptions): InitResult {
     return base;
   }
 
-  const policyPath = path.join(root, POLICY_FILE_NAME);
+  const platform = options.platform ?? process.platform;
+  const effective = policyInEffect(root, options.pathValue);
 
   if (!wantsHook) {
     actions.push({
@@ -2376,10 +2454,32 @@ export function planInit(options: InitOptions): InitResult {
       path: 'pre-commit hook',
       detail: 'not written: pass --hook to add one',
     });
-    return finishPlanWithoutHook(options, root, policyPath, base, actions, writes, records);
+    return finishPlanWithoutHook(
+      options,
+      root,
+      { ...effective, platform, ...hooksOnDisk(options.cwd, root) },
+      base,
+      actions,
+      writes,
+      records
+    );
   }
 
   const location = hookLocationFor(options.cwd, root);
+  const policy: PlannedPolicy = {
+    ...effective,
+    platform,
+    hookInPlace: hookInPlaceAt(location),
+    conductorHook: conductorHookIn(location, root),
+  };
+  // Before any branch about the hook file, so that it also answers a re-run
+  // over conductor's own hook, and so that a hook in the way is reported in
+  // the same run. Every branch below that refuses adds its own conflict; the
+  // check before the last return refuses when none of them did.
+  const noGate = hookRefusalFor(policy, policy);
+  if (noGate !== null) {
+    conflicts.push({ path: 'pre-commit hook', reason: 'no-commit-stage-gate', guidance: noGate });
+  }
   const hooks = location.hooks;
   // A configured hooks directory that is not there (issue 215): git runs no
   // pre-commit hook from it, conductor's or anybody's, and says nothing.
@@ -2397,7 +2497,7 @@ export function planInit(options: InitOptions): InitResult {
           : '') +
         'Set a repository-local core.hooksPath (git config core.hooksPath .git/hooks) and re-run init.',
     });
-    return refuseHook(options, root, policyPath, base, actions, writes, records, {
+    return refuseHook(options, root, policy, base, actions, writes, records, {
       hookPath: '',
       hookManager: 'native',
     });
@@ -2416,7 +2516,7 @@ export function planInit(options: InitOptions): InitResult {
         `so run "conductor init --hook" from the main checkout${mainCheckout === null ? '' : ` (${mainCheckout})`} ` +
         'instead, where it installs the one hook every worktree runs.',
     });
-    return refuseHook(options, root, policyPath, base, actions, writes, records, {
+    return refuseHook(options, root, policy, base, actions, writes, records, {
       hookPath: '',
       hookManager: 'native',
     });
@@ -2438,7 +2538,7 @@ export function planInit(options: InitOptions): InitResult {
           reason: 'generated-hook',
           guidance: generatedHookGuidance(generatedBy, rel),
         });
-        return refuseHook(options, root, policyPath, base, actions, writes, records, {
+        return refuseHook(options, root, policy, base, actions, writes, records, {
           hookPath: executedHookPath,
           hookManager: generatedBy,
         });
@@ -2472,7 +2572,7 @@ export function planInit(options: InitOptions): InitResult {
         reason: 'managed-hooks',
         guidance: managedHooksGuidance(managedBy.manager, rel, managedBy.detectedIn),
       });
-      return refuseHook(options, root, policyPath, base, actions, writes, records, {
+      return refuseHook(options, root, policy, base, actions, writes, records, {
         hookPath: executedHookPath,
         hookManager: managedBy.manager,
       });
@@ -2556,6 +2656,11 @@ export function planInit(options: InitOptions): InitResult {
       // byte for byte a hook some conductor wrote: this version's text with
       // a different recorded node or conductor (issue 215), or a body a
       // released version shipped.
+      if (noGate !== null && installed !== recorded) {
+        // The write is dropped below, and with no record of this hook
+        // --revert, the way out the refusal leaves, would not touch it.
+        records.push({ path: hookPath, content: existingHook, kind: 'hook' });
+      }
       actions.push({
         kind: 'write',
         path: relHook,
@@ -2587,7 +2692,7 @@ export function planInit(options: InitOptions): InitResult {
         reason: 'changed-since-init',
         guidance: editedManagedGuidance(relHook),
       });
-      return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
+      return refuseHook(options, root, policy, base, actions, writes, records, { hookPath, hookManager });
     }
   } else if (existingHook !== undefined && existingHook.trim().length > 0) {
     const gateProduct = detectGateHook(existingHook);
@@ -2600,15 +2705,27 @@ export function planInit(options: InitOptions): InitResult {
           // On a fresh husky clone the tracked hook is not run by anything yet.
           (huskyDeclaredIn === null ? '' : foreignHuskyNote(declaredHuskyVersion(root))),
       });
-      return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
+      return refuseHook(options, root, policy, base, actions, writes, records, { hookPath, hookManager });
     }
+    const hookGates = gatesInHook(existingHook, gateProduct);
+    const wouldDrop = adoptRefusalFor(policy, hookGates);
     if (!options.adopt) {
+      const now =
+        policy.policy === null
+          ? `--adopt is refused until ${POLICY_FILE_NAME} parses.`
+          : wouldDrop === null
+            ? null
+            : `--adopt would be refused now: ${wouldDrop}`;
       conflicts.push({
         path: relHook,
         reason: 'gate-hook',
-        guidance: gateHookGuidance(gateProduct, relHook),
+        guidance: gateHookGuidance(gateProduct, relHook, now),
       });
-      return refuseHook(options, root, policyPath, base, actions, writes, records, { hookPath, hookManager });
+      return refuseHook(options, root, policy, base, actions, writes, records, { hookPath, hookManager });
+    }
+    if (wouldDrop !== null) {
+      conflicts.push({ path: relHook, reason: 'adopt-would-drop-gate', guidance: wouldDrop });
+      return refuseHook(options, root, policy, base, actions, writes, records, { hookPath, hookManager });
     }
     adoptedFrom = {
       product: gateProduct,
@@ -2650,7 +2767,23 @@ export function planInit(options: InitOptions): InitResult {
     writes.push({ path: hookPath, content: expectedHook, executable: true, kind: 'hook' });
   }
 
-  return finishPlan(options, root, policyPath, base, actions, writes, records, {
+  if (conflicts.length > 0) {
+    // No gate would run at commit, and nothing above refused: whatever was
+    // planned for the hook file is dropped, and a hook already there stays.
+    // A lost record of that hook is still put back, so --revert can take it.
+    actions.length = 0;
+    writes.length = 0;
+    if (records.length > 0) {
+      actions.push({
+        kind: 'skip',
+        path: relHook,
+        detail: 'left as it is, and recorded in the manifest, which had lost it',
+      });
+    }
+    return refuseHook(options, root, policy, base, actions, writes, records, { hookPath, hookManager });
+  }
+
+  return finishPlan(options, root, policy, base, actions, writes, records, {
     hookPath,
     hookManager,
     adoptedFrom,
@@ -2666,24 +2799,56 @@ export function planInit(options: InitOptions): InitResult {
 function finishPlan(
   options: InitOptions,
   root: string,
-  policyPath: string,
+  policy: PlannedPolicy,
   base: InitResult,
   actions: InitAction[],
   writes: InitResult['writes'],
   records: InitResult['records'],
   hook: { hookPath: string; hookManager: HookManager; adoptedFrom: AdoptedHook | null }
 ): InitResult {
-  const existingPolicy = readIfExists(policyPath);
   const notes: string[] = [];
-  if (existingPolicy === undefined) {
-    const detected = detectGates(root, options.pathValue);
+  // The directories the hook puts after the committing shell's PATH.
+  const runtime = base.hookRuntime?.recorded === true ? base.hookRuntime : null;
+  const hookDirs = runtime === null ? [] : [path.dirname(runtime.node), runtime.commandDir ?? ''];
+  const adopted = hook.adoptedFrom;
+  const warnings = [
+    ...commitWarnings(policy, {
+      ...policy,
+      root,
+      wantsHook: Boolean(options.hook),
+      refused: base.conflicts.length > 0,
+      adopting: adopted !== null,
+      hookPathValue: [options.pathValue, ...hookDirs].join(path.delimiter),
+    }),
+    ...(adopted === null ? [] : adoptNotes(policy, gatesInHook(adopted.content, adopted.product))),
+  ];
+  if (!policy.exists) {
+    const { detected } = policy;
     writes.push({
-      path: policyPath,
-      content: renderPolicy(detected, frozenNativeContractPath(root)),
+      path: policy.path,
+      content: policy.text,
       executable: false,
       kind: 'policy',
     });
     actions.push({ kind: 'write', path: POLICY_FILE_NAME, detail: 'create' });
+    // What the first run will show, said once at the point the history gate is
+    // switched on, and first among the notes: it is the one that surprises.
+    // Words only: it changes no policy key and no verdict.
+    if (detected.has('secrets-history')) {
+      notes.push(
+        `Note: a run with no base judges all of git history${
+          detected.has('vulnerabilities') ? ' and every lockfile' : ''
+        }; on a pull request the secrets gate (vault-guard), when enabled, reads the whole tree, ` +
+          `so a secret already there blocks until removed or accepted.`
+      );
+      if (gitOutput(root, ['rev-parse', '--is-shallow-repository']) === 'true') {
+        notes.push(
+          'Note: this checkout is shallow, so the history gate will not run here until it is unshallowed ' +
+            '(git fetch --unshallow), and CI needs fetch-depth: 0 on actions/checkout. The gate stays enabled.'
+        );
+      }
+    }
+    notes.push(...warnings);
     // An external gate is enabled because its tool is on THIS machine's PATH.
     // Nothing installs it anywhere else: the Action installs only the npm
     // packages, so a workflow that does not install it too reports the gate
@@ -2701,23 +2866,9 @@ function finishPlan(
           `false in ${POLICY_FILE_NAME} if that is not wanted.`
       );
     }
-    // What the first run will show, said once at the point the history gate is
-    // switched on. Words only: it changes no policy key and no verdict.
-    if (detected.has('secrets-history')) {
-      notes.push(
-        `Note: a run with no base judges all of git history${
-          detected.has('vulnerabilities') ? ' and every lockfile' : ''
-        }; on a pull request the secrets gate (vault-guard), when enabled, reads the whole tree, ` +
-          `so a secret already there blocks until removed or accepted.`
-      );
-      if (gitOutput(root, ['rev-parse', '--is-shallow-repository']) === 'true') {
-        notes.push(
-          'Note: this checkout is shallow, so the history gate will not run here until it is unshallowed ' +
-            '(git fetch --unshallow), and CI needs fetch-depth: 0 on actions/checkout. The gate stays enabled.'
-        );
-      }
-    }
+    notes.push(...lookupNotes(policy, root));
   } else {
+    notes.push(...warnings);
     // Never rewritten. The policy file is the one artifact a user edits by
     // hand, and re-running init must not have an opinion about their edits.
     actions.push({
@@ -2725,8 +2876,9 @@ function finishPlan(
       path: POLICY_FILE_NAME,
       detail: 'already present, left exactly as it is',
     });
-    notes.push(...missingRoleNotes(existingPolicy));
+    notes.push(...missingRoleNotes(policy.policy));
   }
+  notes.push(...lockfileNotes(policy, root));
 
   // A record with nothing to write is still work: the manifest has to be
   // rebuilt, so this is not an "already installed, nothing to do" run.
@@ -2743,7 +2895,9 @@ function finishPlan(
     actions.push({
       kind: 'write',
       path: '.gitignore',
-      detail: `append "${GITIGNORE_LINE}" (the per-machine manifest); no other line is changed, and --revert leaves it`,
+      detail: ignore.creates
+        ? `create with "${GITIGNORE_LINE}" (the per-machine manifest); --revert leaves it`
+        : `append "${GITIGNORE_LINE}" (the per-machine manifest); no other line is changed, and --revert leaves it`,
     });
   } else if (ignore !== null) {
     notes.push(
@@ -2771,7 +2925,8 @@ function finishPlan(
 /** The line init adds to .gitignore for the per-machine manifest. */
 export const GITIGNORE_LINE = '.guardrails/';
 
-type GitignorePlan = { kind: 'append'; path: string } | { kind: 'print'; why: string };
+/** `creates` when the append makes the file: there is no .gitignore yet. */
+type GitignorePlan = { kind: 'append'; path: string; creates: boolean } | { kind: 'print'; why: string };
 
 /**
  * Whether init can append GITIGNORE_LINE to .gitignore, or why not, or null
@@ -2801,7 +2956,7 @@ function planGitignore(root: string): GitignorePlan | null {
     info = lstatSync(target);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { kind: 'append', path: target };
+      return { kind: 'append', path: target, creates: true };
     }
     return { kind: 'print', why: '.gitignore could not be read' };
   }
@@ -2811,7 +2966,7 @@ function planGitignore(root: string): GitignorePlan | null {
   if (!info.isFile()) {
     return { kind: 'print', why: '.gitignore is not a regular file' };
   }
-  return { kind: 'append', path: target };
+  return { kind: 'append', path: target, creates: false };
 }
 
 /** Appends the line without following a link swapped in after planning. */
@@ -2832,11 +2987,8 @@ function appendGitignore(target: string): void {
  * lines that add each. The file itself is never touched; this only says what
  * a newer conductor knows about that an older init did not write.
  */
-function missingRoleNotes(text: string): string[] {
-  let policy;
-  try {
-    policy = parsePolicy(text, POLICY_FILE_NAME);
-  } catch {
+function missingRoleNotes(policy: Policy | null): string[] {
+  if (policy === null) {
     return [
       `Note: ${POLICY_FILE_NAME} does not parse, so init could not list the gate roles it lacks. ` +
         '"conductor run" says why.',
@@ -2855,9 +3007,9 @@ function missingRoleNotes(text: string): string[] {
 }
 
 /**
- * The whole plan when --hook was not given: no hook is detected, no hook
- * manager is consulted, and no hook conflict can block the policy file from
- * being written. A repository wired for husky, or already hooked by another
+ * The whole plan when --hook was not given: no hook is planned, a hook on
+ * disk only words the warnings, and no hook conflict can block the policy
+ * file from being written. A repository wired for husky, or already hooked by another
  * gate, gets its policy file exactly as readily as one with nothing wired at
  * all, because none of that is in this run's way when it never touches
  * .git/hooks.
@@ -2865,13 +3017,13 @@ function missingRoleNotes(text: string): string[] {
 function finishPlanWithoutHook(
   options: InitOptions,
   root: string,
-  policyPath: string,
+  policy: PlannedPolicy,
   base: InitResult,
   actions: InitAction[],
   writes: InitResult['writes'],
   records: InitResult['records']
 ): InitResult {
-  return finishPlan(options, root, policyPath, base, actions, writes, records, {
+  return finishPlan(options, root, policy, base, actions, writes, records, {
     hookPath: '',
     hookManager: 'native',
     adoptedFrom: null,
@@ -2887,13 +3039,13 @@ function finishPlanWithoutHook(
  * false: the hook the command was asked for is not there, and the exit code
  * says so.
  *
- * Called only before any hook write or record is planned, so the plan it
- * returns never touches the hook file.
+ * Called only with no hook write planned, or with it dropped first, so the
+ * plan it returns never touches the hook file.
  */
 function refuseHook(
   options: InitOptions,
   root: string,
-  policyPath: string,
+  policy: PlannedPolicy,
   base: InitResult,
   actions: InitAction[],
   writes: InitResult['writes'],
@@ -2901,9 +3053,10 @@ function refuseHook(
   hook: { hookPath: string; hookManager: HookManager }
 ): InitResult {
   return {
-    ...finishPlan(options, root, policyPath, base, actions, writes, records, { ...hook, adoptedFrom: null }),
+    ...finishPlan(options, root, policy, base, actions, writes, records, { ...hook, adoptedFrom: null }),
     ok: false,
     hookRefused: true,
+    hookRefusal: { hookInPlace: policy.hookInPlace, policyParses: policy.policy !== null },
   };
 }
 
@@ -4189,9 +4342,15 @@ function renderHookRefused(result: InitResult): string {
     result.dryRun
       ? 'No pre-commit hook was written, and nothing else: this was a dry run. Without --dry-run the hook ' +
           'is refused the same way and the command exits 2.'
-      : 'No pre-commit hook was written, so no gate runs at commit time yet; the refused entry above says ' +
-          `what to do about it. ${POLICY_FILE_NAME} is in place and "conductor run" reads it. This command ` +
-          'exits 2 because the hook it was asked for was refused.'
+      : `No pre-commit hook was written, ${
+          result.hookRefusal?.hookInPlace === true
+            ? 'and the one already there was not changed'
+            : 'so no gate runs at commit time yet'
+        }; each refused entry above says what to do about it. ${POLICY_FILE_NAME} ${
+          result.hookRefusal?.policyParses === false
+            ? 'does not parse, so "conductor run" exits 2 until it is fixed.'
+            : 'is in place and "conductor run" reads it.'
+        } This command exits 2 because the hook it was asked for was refused.`
   );
   return lines.join('\n');
 }

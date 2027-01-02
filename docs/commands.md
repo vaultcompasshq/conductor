@@ -15,10 +15,29 @@ gate (gitleaks, osv-scanner) is written enabled only when its binary is found
 on the machine running init, with a comment under it that CI must install it;
 a CI job without it gets `conductor/gate-missing` and exit 2.
 
+For a new policy file init prints one line per gate: where it was found, or
+that it was not and where it was looked for. It warns, without changing the
+exit code, when:
+
+- no gate was found, so every gate in the file is off and a run checks
+  nothing and exits 0. The file is never rewritten: after installing the
+  gates, delete it and run init again, or set `enabled: true` by hand;
+- `dependencies` or `secrets`, the two roles that run at commit by default,
+  is off, runs at a later stage, or has `enforce: false`, so that
+  conductor's hook prints what it finds and does not stop the commit;
+- the file that is already there switches off a gate that is installed;
+- with `--hook`, an enabled gate at stage `commit` is not found: the hook
+  blocks every commit until it is installed (an unenforced one is skipped
+  instead, which is said without `--hook` too for the two roles above);
+- `--adopt` replaces a hook, once for each gate in it, with the `command` and
+  `options` the policy file has for that gate;
+- it is running on Windows, which is not supported yet.
+
 - `--hook` also writes one pre-commit hook running every enabled gate whose
   stage is `commit`. Without it, init writes only the policy file and the
-  manifest: no hook, and none of the hook-manager detection below runs
-  either. `.git/hooks` is never part of a clone, so a hook one checkout has
+  manifest, conductor checks no commit (unless an earlier `--hook` run left
+  its hook there), and no hook or hook manager below can
+  refuse anything. `.git/hooks` is never part of a clone, so a hook one checkout has
   does not follow a teammate's clone, or a fresh clone of your own; each
   needs its own `conductor init --hook`. `--revert` still removes a hook a
   previous `--hook` run left behind, whether or not this invocation passes
@@ -124,7 +143,22 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   `GIT_INDEX_FILE`; `GIT_CONFIG_COUNT` and its keys still apply.
 - `--adopt` replaces one gate's own pre-commit hook with the umbrella hook.
   Without it, init reports the collision and stops rather than stacking a
-  second invocation of a gate that is already hooked. A hook the umbrella
+  second invocation of a gate that is already hooked. It is refused
+  (`adopt-would-drop-gate`) unless the policy file has every gate that hook
+  runs enabled, enforced and at stage `commit`: otherwise a commit one of
+  them stops today would go through. One hook can run two gates
+  (`intent-guard hook install --with-vault-guard`, or a line added by hand);
+  they are found by the name of the gate's command on a line of the hook that
+  is not a comment, so one started from a script the hook calls, or under
+  another name or path, is not seen.
+  An intent-guard hook is refused under the policy init writes, where the
+  intent gate runs at `ci`; that policy also has `require-frozen: false`,
+  which lets a commit with no contract through and has to go too. What
+  `--adopt` does not check is settings: the gate then runs with the `options`
+  and `command` of the policy file instead of the old hook's command line, so
+  a policy with, say, `fail-on: none` lets through what the old hook stopped.
+  Init prints them in a warning and does not compare them. Any other command
+  in the old hook is replaced with it; `--revert` restores the whole hook. A hook the umbrella
   does not recognise is never replaced, with or without `--adopt`. Only
   meaningful together with `--hook`; without it, init errors rather than
   silently ignoring the flag, because there is no hook for it to act on.
@@ -144,8 +178,14 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   human text, for a script. It applies to `--revert` as well. The exit code is
   the same as without it: 0 when the result is ok, 2 when it is not, and on a
   failed run the JSON is still written to stdout rather than the text to
-  stderr. With `--hook`, when a hook is written or planned, the result
-  carries `hookRuntime`: `recorded: true` with the `node`, `entry`, `bin`,
+  stderr. Each refusal is an entry in `conflicts` with a `reason`; the two
+  about the policy are `no-commit-stage-gate` (no gate would run at commit, or
+  the file does not parse) and `adopt-would-drop-gate`. When the hook was
+  refused, `hookRefused` is true and `hookRefusal` carries `hookInPlace` (a
+  hook that is not blank is on disk already, and was not changed) and
+  `policyParses`. With `--hook`, once init has settled where the hook goes, the
+  result carries `hookRuntime`, what the hook records or would have recorded:
+  `recorded: true` with the `node`, `entry`, `bin`,
   `commandDir` and `privateGid` the hook records (`privateGid` is the Linux
   private group init proved, or null; `bin` is null unless conductor is
   installed in a `node_modules`; `commandDir` is the directory of the
@@ -193,8 +233,11 @@ a CI job without it gets `conductor/gate-missing` and exit 2.
   (`dir` itself or an ancestor), or the nearest refused entry root owns if
   there is one; and `owner`, `you` or `root`, who owns `writable`. Only one
   entry is named, so after it is fixed a second run may name another. It is
-  absent otherwise. A refused hook
-  carries no `hookRuntime`.
+  absent otherwise. A hook refused
+  before its place is settled (`hooks-path-outside-repository`,
+  `linked-worktree`, `generated-hook`, `managed-hooks`) carries no
+  `hookRuntime`; every other refused hook does, though nothing was written,
+  so read `hookRefused` first.
 
 Examples, the same ones `conductor init --help` prints:
 
@@ -222,12 +265,25 @@ and none of it can block the policy file from being written, on a plain
 A refused hook refuses only the hook. When `--hook` is given and init will
 not write the hook (a `core.hooksPath` that points outside the repository, a
 hook it does not recognise, another gate's own hook without `--adopt`, a hook
-manager's generated hook, a managed hook somebody has edited, or a linked
-worktree), it still writes the policy file (when there is none yet) and the
+manager's generated hook, a managed hook somebody has edited, a linked
+worktree, a policy file under which no gate runs at commit or that does not
+parse, or an `--adopt` that would drop a gate), it still writes the policy file (when there is none yet) and the
 manifest, exactly as a run without `--hook` would, prints what it wrote and
 then what it refused and why, and exits 2:
 the hook the command was asked for is not there. Once the refusal is dealt
-with, `conductor init --hook` again adds only the hook. The refusals that
+with, `conductor init --hook` again adds only the hook.
+
+The refusal about the policy (`no-commit-stage-gate`) is asked of the file as
+init leaves it, before the hook file is looked at. So it is reported beside a
+foreign hook in the same run, and it also answers a re-run over conductor's
+own hook after the policy changed: that hook is left where it is, and init
+says that it is installed and that each commit runs no gate (or, under a file
+that does not parse, that it refuses every commit). When the manifest had
+lost that hook and the hook is unedited, the same run puts the record back,
+so `--revert` can remove it. Init cannot see the
+policy file of another linked work tree, which the one hook also serves.
+
+The refusals that
 are not about the hook write nothing: a directory that is not a git
 repository, `--adopt` or `--force` without `--hook`, and a manifest path that
 resolves outside the repository.
@@ -348,6 +404,11 @@ what to do. Neither changes git config or moves the hook. `conductor run`
 prints it on stderr, after the per-gate lines, and not at `--stage ci` or
 with `--trust-base`; the report and the exit code are the same with it as
 without it. `conductor init --json` carries it in `notes`.
+
+When no gate is enabled at commit, `conductor run --stage commit` adds a line
+on stderr that starts `conductor: this commit was checked by no gate` and
+says why, with the same report and exit code as before. It is not printed
+with `--trust-base`, or with `--gate`, which chose the gates.
 
 `conductor run` runs every enabled gate and prints one report.
 

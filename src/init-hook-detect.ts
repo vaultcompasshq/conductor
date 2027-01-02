@@ -1,8 +1,10 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
 
-import type { Product } from './policy.js';
 import { MANIFEST_RELATIVE_PATH, readIfExists } from './init-manifest.js';
+import { GATE_ROLES, PRODUCT_FOR_ROLE } from './policy.js';
+import type { Product } from './policy.js';
+import { CANDIDATES } from './resolve.js';
 
 /** The one string that says "conductor init wrote this". */
 export const MANAGED_HOOK_MARKER = 'guardrails-managed-hook: v1';
@@ -532,6 +534,27 @@ export function detectGateHook(content: string): Product | null {
 }
 
 /**
+ * Every gate a gate's own hook runs, `owner` (detectGateHook's answer) first.
+ * One hook can run two: intent-guard's installer adds vault-guard to its own
+ * with --with-vault-guard, and people add a line by hand. By the name of the
+ * gate's command anywhere on a line that is not a comment, which errs towards
+ * naming one too many: an extra one costs a refusal that says why, a missed
+ * one is a check dropped in silence. A gate started under another name, from
+ * a script the hook calls, is not seen.
+ */
+export function gatesInHook(content: string, owner: Product): Product[] {
+  const code = content
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
+  const named = GATE_ROLES.map((role) => PRODUCT_FOR_ROLE[role]).filter(
+    (product) =>
+      product !== owner && CANDIDATES[product].some(({ name }) => new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(code))
+  );
+  return [owner, ...named];
+}
+
+/**
  * Existence as a plain file, with no opinion about the executable bit.
  * husky's shim is copied out of the package with whatever mode the tarball
  * carried, and it is sourced rather than executed, so requiring +x here
@@ -577,11 +600,14 @@ export function editedManagedGuidance(relPath: string): string {
   );
 }
 
-export function gateHookGuidance(product: Product, relPath: string): string {
+/** `adoptRefusal` is why --adopt would be refused now, as full sentences, or null when it would not be. */
+export function gateHookGuidance(product: Product, relPath: string, adoptRefusal: string | null): string {
   return (
     `${relPath} is ${product}'s own pre-commit hook. Adding the umbrella hook alongside it would ` +
-    `run ${product} twice and report its findings twice. Re-run with --adopt to replace it with ` +
-    'the umbrella hook, which runs every enabled commit-stage gate including that one, or leave ' +
-    'that hook as it is.'
+    `run ${product} twice and report its findings twice. ` +
+    (adoptRefusal === null
+      ? 'Re-run with --adopt to replace it with the umbrella hook, which runs every enabled commit-stage ' +
+        'gate including that one, or leave that hook as it is.'
+      : `Leave that hook as it is. ${adoptRefusal}`)
   );
 }

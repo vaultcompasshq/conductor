@@ -697,8 +697,12 @@ describe('conductor init --project (issue #55)', () => {
     const withProject = gitRepo();
     const elsewhere = tempDir();
 
-    const first = runCli(withoutProject, ['init', '--hook'], tempDir());
-    const second = runCli(elsewhere, ['init', '--hook', '--project', withProject], tempDir());
+    // A gate to run at commit, or the hook is refused.
+    const bin = tempDir();
+    stubGate(bin, 'vault-guard', { stdout: CLEAN_VAULT_GUARD });
+
+    const first = runCli(withoutProject, ['init', '--hook'], bin);
+    const second = runCli(elsewhere, ['init', '--hook', '--project', withProject], bin);
 
     expect(first.status).toBe(0);
     expect(second.status).toBe(0);
@@ -711,8 +715,10 @@ describe('conductor init --project (issue #55)', () => {
     const repo = gitRepo();
     const shared = tempDir();
     spawnSync('git', ['config', 'core.hooksPath', shared], { cwd: repo });
+    const bin = tempDir();
+    stubGate(bin, 'vault-guard', { stdout: CLEAN_VAULT_GUARD });
 
-    const result = runCli(repo, ['init', '--hook'], tempDir());
+    const result = runCli(repo, ['init', '--hook'], bin);
 
     // The exit code stays a refusal: the hook the command was asked for is
     // not there. The policy file is, and the message says both.
@@ -720,6 +726,7 @@ describe('conductor init --project (issue #55)', () => {
     expect(result.stdout).toBe('');
     expect(result.stderr).toMatch(/^conductor init: wrote everything except the pre-commit hook, which was refused\.$/m);
     expect(result.stderr).toMatch(/hooks-path-outside-repository/);
+    expect(result.stderr).not.toMatch(/no-commit-stage-gate/);
     expect(existsSync(path.join(repo, '.guardrails.yaml'))).toBe(true);
     expect(existsSync(path.join(shared, 'pre-commit'))).toBe(false);
   });

@@ -62,8 +62,16 @@ function shim(dir: string, name: string): void {
   chmodSync(path.join(dir, name), 0o755);
 }
 
+/** A PATH with the two gates a fresh policy runs at commit: --hook is refused when a commit would run none. */
+function commitGates(): string {
+  const bin = tempDir();
+  shim(bin, 'dep-guard');
+  shim(bin, 'vault-guard');
+  return bin;
+}
+
 function init(cwd: string, options: Record<string, unknown> = {}) {
-  const opts = { cwd, pathValue: '', ...options } as Parameters<typeof planInit>[0];
+  const opts = { cwd, pathValue: commitGates(), ...options } as Parameters<typeof planInit>[0];
   return applyInit(planInit(opts), opts);
 }
 
@@ -179,7 +187,7 @@ describe('the manifest and .gitignore (3.4c)', () => {
     const repo = gitRepo();
     const result = init(repo);
     expect(readFileSync(path.join(repo, '.gitignore'), 'utf8')).toBe(`${GITIGNORE_LINE}\n`);
-    expect(renderInitHuman(result)).toMatch(/wrote \.gitignore \(append "\.guardrails\/"/);
+    expect(renderInitHuman(result)).toMatch(/wrote \.gitignore \(create with "\.guardrails\/"/);
     const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' });
     expect(status).not.toContain(MANIFEST_RELATIVE_PATH);
   });

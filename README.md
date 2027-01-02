@@ -110,7 +110,9 @@ on, and you can go on without clearing it:
    Advisories are recorded by hand, one entry each.
 
 **Check every commit too (optional).** `conductor init --hook` adds one
-pre-commit hook; put `--dry-run` after it to look first.
+pre-commit hook; put `--dry-run` after it to look first. Without the
+hook, conductor checks no commit: init on its own writes nothing that runs
+at commit.
 
 Init also adds a `.guardrails/` line to `.gitignore` when it is missing
 (the dry run lists it), and it turns on the gitleaks and osv-scanner gates
@@ -122,6 +124,24 @@ If init refuses the hook (a `core.hooksPath` that points outside the
 repository, or a hook another tool owns), it still writes `.guardrails.yaml`
 when there is none yet, says what it wrote and what it refused, and exits 2;
 the dry run shows the same refusal first.
+
+It refuses in the same way when the hook would check nothing: when no gate
+would run at commit under `.guardrails.yaml` (none found on the machine, all
+switched off, or all moved to a later stage). It also refuses when that file
+does not parse, since the hook would then block every commit, and when
+`--adopt` would replace a gate's own hook while the policy does not run every
+gate in that hook at commit and enforce it. Install dep-guard or vault-guard
+before you run init: a gate it does not find is switched off in the file,
+and init never rewrites the file. Two limits:
+
+- One hook serves every linked work tree, and each commit reads the policy
+  file of the work tree it is made in. A work tree whose own copy switches
+  every gate off commits unchecked, and init cannot see that from the main
+  checkout.
+- A hook that conductor 1.6.0 or earlier installed over such a policy stays.
+  Run init with `--hook` again, which says so, then fix the policy or run
+  init with `--revert`. Once the hook runs a later conductor, each
+  commit prints that no gate checked it.
 
 The hook runs the commit stage on each commit: the gates whose `stage` is
 `commit`, which in the policy init writes are the dependency and secrets
@@ -343,7 +363,13 @@ Action on a macOS or Windows runner is not verified.
   (group wheel or admin) and a Linux rule (your private group); a hook
   written after 1.2.2 tests the same group write again at commit. See the
   [adopter runbook](docs/adopter-runbook.md).
-- **Windows: not verified.** The pre-commit hook is a POSIX `sh` script
+- **Windows: not supported yet.** Gates are looked up by their POSIX names,
+  so `conductor init` finds none there and says so. With no policy file yet
+  it writes every gate off and refuses the pre-commit hook; beside one that
+  enables and enforces a gate at commit it installs a hook that blocks every
+  commit. Run the gates in CI instead, from a policy file with
+  `enabled: true` set by hand
+  ([the policy file](docs/policy-file.md)). The hook is a POSIX `sh` script
   (`#!/bin/sh`), the Action's steps are `bash`, and nothing in this
   repository's CI runs on Windows. The source has Windows branches (no
   private git directory is made for the gates; a command directory is not
@@ -472,8 +498,10 @@ required.
    ```
 
    adds one pre-commit hook on top of that, running every enabled gate whose
-   stage is `commit`. A CI-only adopter that never runs conductor locally can
-   stop at the first `conductor init`, with no hook at all.
+   stage is `commit`. Without it conductor checks no commit. With it, init refuses
+   the hook and exits 2 when no gate would run at commit, rather than install
+   one that checks nothing. A CI-only adopter that never runs conductor
+   locally can stop at the first `conductor init`, with no hook at all.
 
    The first run with no base (a local `conductor run`, a push, a scheduled
    run) judges all of git history and every tracked lockfile, so on a

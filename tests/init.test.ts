@@ -41,6 +41,7 @@ import {
 import { parsePolicy } from '../src/policy.js';
 import { childEnv } from './helpers/child-env.js';
 import { privateNode, removePrivateNode } from './helpers/private-node.js';
+import { CLEAN_DEP_GUARD, CLEAN_VAULT_GUARD, stubGate } from './helpers/stub-gate.js';
 
 /** Pre-commit hooks captured from real hook-manager installs. */
 const HOOK_FIXTURES = path.join(
@@ -235,8 +236,28 @@ const PRE_COMMIT_FRAMEWORK_GENERATED = [
 // hook behaviour and predates --hook being opt-in. The opt-in default itself
 // is covered by the "init without --hook" describe block below, which
 // overrides it explicitly.
+//
+// The default PATH has the two gates a fresh policy runs at commit, because
+// --hook is refused when a commit would run none (init-commit-check.test.ts).
+// Made once for the file, since afterEach empties `temps`.
+let commitGates = '';
+afterAll(() => {
+  if (commitGates !== '') {
+    rmSync(commitGates, { recursive: true, force: true });
+  }
+});
+
+function commitGatesDir(): string {
+  if (commitGates === '') {
+    commitGates = mkdtempSync(path.join(os.tmpdir(), 'conductor-init-gates-'));
+    shim(commitGates, 'dep-guard');
+    shim(commitGates, 'vault-guard');
+  }
+  return commitGates;
+}
+
 function init(cwd: string, options: Record<string, unknown> = {}) {
-  const opts = { cwd, pathValue: '', hook: true, ...options } as Parameters<typeof planInit>[0];
+  const opts = { cwd, pathValue: commitGatesDir(), hook: true, ...options } as Parameters<typeof planInit>[0];
   const plan = planInit(opts);
   return applyInit(plan, opts);
 }
@@ -1832,7 +1853,7 @@ describe('the hooks directory is the one git uses (issue 237)', () => {
     const run = spawnSync(process.execPath, [CLI, 'init', ...args, '--json'], {
       cwd,
       encoding: 'utf8',
-      env: { ...childEnv(pathValue), ...env },
+      env: { ...childEnv([commitGatesDir(), pathValue].join(path.delimiter)), ...env },
     });
     return { status: run.status, stderr: run.stderr, result: run.stdout === '' ? null : JSON.parse(run.stdout) };
   }
@@ -3556,7 +3577,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const run = spawnSync(node, [cli, 'init', '--hook'], {
       cwd: repo,
       encoding: 'utf8',
-      env: childEnv(pathLedBy(shimDirWithGit())),
+      env: childEnv([commitGatesDir(), pathLedBy(shimDirWithGit())].join(path.delimiter)),
     });
 
     expect(run.status).toBe(0);
@@ -4512,24 +4533,35 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     // not use a node under a world-writable directory without the sticky
     // bit (issue 242), which is where a hosted runner's tool cache keeps it.
     const node = privateNode();
-    const installed = spawnSync(node, [cli, 'init', '--hook'], {
-      cwd: repo,
-      encoding: 'utf8',
-      env: childEnv(pathLedBy(shimDirWithGit())),
-    });
+    const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
+    const initOn = (pathValue: string) =>
+      spawnSync(node, [cli, 'init', '--hook'], { cwd: repo, encoding: 'utf8', env: childEnv(pathValue) });
+
+    // No gate on that PATH: every gate would be enabled: false, and each
+    // commit would land with nothing checked, so there is no hook.
+    const refused = initOn(pathLedBy(shimDirWithGit()));
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain('(no-commit-stage-gate)');
+    expect(existsSync(hook)).toBe(false);
+
+    rmSync(path.join(repo, POLICY_FILE_NAME));
+    const bin = shimDirWithGit();
+    stubGate(bin, 'dep-guard', { stdout: CLEAN_DEP_GUARD });
+    stubGate(bin, 'vault-guard', { stdout: CLEAN_VAULT_GUARD });
+    const installed = initOn(pathLedBy(bin));
     expect(installed.status).toBe(0);
-    expect(readFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), 'utf8')).toContain(`conductor_node='${node}'`);
+    expect(readFileSync(hook, 'utf8')).toContain(`conductor_node='${node}'`);
     stage(repo);
 
-    const commit = commitWith(repo, pathLedBy(shimDirWithGit()));
+    const commit = commitWith(repo, pathLedBy(bin));
 
     const output = `${commit.stdout}${commit.stderr}`;
     expect(output).not.toMatch(/command not found|could not start/);
     expect(output).not.toMatch(/^conductor: the node recorded at init/m);
-    // init found no gate on that PATH, so it wrote every gate enabled: false,
-    // and the real conductor, run through the recorded pair, exits 0 saying
-    // nothing ran; the commit then lands.
-    expect(output).toMatch(/^verdict: exit 0, no gate ran because none is enabled\./m);
+    // The real conductor, run through the recorded pair, ran both gates.
+    expect(output).toMatch(/^conductor: .*dep-guard/m);
+    expect(output).toMatch(/^conductor: .*vault-guard/m);
+    expect(output).not.toMatch(/no gate ran|checked by no gate/);
     expect(commit.status).toBe(0);
     expect(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('issue 215');
   });
@@ -4548,7 +4580,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const run = spawnSync(privateNode(), [path.join(binDir, 'conductor'), 'init', '--hook', '--json'], {
       cwd: repo,
       encoding: 'utf8',
-      env: childEnv(pathLedBy(shimDirWithGit())),
+      env: childEnv([commitGatesDir(), pathLedBy(shimDirWithGit())].join(path.delimiter)),
     });
 
     expect(run.status).toBe(0);
@@ -4568,7 +4600,7 @@ describe('the hook runs the node and conductor init recorded (issue 215)', () =>
     const run = spawnSync(node, [cli, 'init', '--hook'], {
       cwd: repo,
       encoding: 'utf8',
-      env: childEnv(pathLedBy(shimDirWithGit())),
+      env: childEnv([commitGatesDir(), pathLedBy(shimDirWithGit())].join(path.delimiter)),
     });
 
     expect(run.status).toBe(0);
@@ -5232,7 +5264,7 @@ describe('a refused hook through the real CLI', () => {
     return spawnSync(process.execPath, [cli, 'init', '--hook'], {
       cwd: repo,
       encoding: 'utf8',
-      env: childEnv(pathLedBy(shimDirWithGit())),
+      env: childEnv([commitGatesDir(), pathLedBy(shimDirWithGit())].join(path.delimiter)),
     });
   }
 
@@ -5246,6 +5278,8 @@ describe('a refused hook through the real CLI', () => {
     expect(run.status).toBe(2);
     expect(existsSync(path.join(repo, POLICY_FILE_NAME))).toBe(true);
     expect(run.stderr).toMatch(/^conductor init: wrote everything except the pre-commit hook, which was refused\./m);
+    expect(run.stderr).toContain('(foreign-hook)');
+    expect(run.stderr).not.toContain('(no-commit-stage-gate)');
   });
 
   it('leaves a policy file that is already there alone, and still says the hook was refused', () => {
@@ -5259,6 +5293,7 @@ describe('a refused hook through the real CLI', () => {
     expect(run.status).toBe(2);
     expect(readFileSync(path.join(repo, POLICY_FILE_NAME), 'utf8')).toBe('version: 1\n');
     expect(`${run.stdout}${run.stderr}`).toMatch(/refused/);
+    expect(run.stderr).toContain('(foreign-hook)');
   });
 });
 
