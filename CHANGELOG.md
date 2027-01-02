@@ -14,6 +14,10 @@ likely to be a version bump someone forgot to commit than a deliberate one.
 
 ## [Unreleased]
 
+### Changed
+
+- The README recipes, docs/adopter-runbook.md and the reusable workflow `.github/workflows/gates.yml` now name the Action of v1.7.0 by commit id (from v1.6.0).
+
 ## [1.7.0] - 2027-01-02
 
 **This is a minor release, not a patch, because `conductor init --hook` and
