@@ -65,7 +65,7 @@ inputs:
       morning of the run. The pin is only as protected as the workflow file
       is; see the note above the install step. A value below 1.5.0 is
       refused on every event.
-    default: 1.6.0
+    default: 1.7.0
   dep-guard-version:
     description: >-
       The exact version of the dependency gate this action installs. Same
@@ -414,7 +414,7 @@ runs:
         # read-only token, no secrets), and a test holds it to being the only
         # one.
         TAG_CONDUCTOR_MAJOR=1
-        TAG_CONDUCTOR_MINOR=6
+        TAG_CONDUCTOR_MINOR=7
         TAG_CONDUCTOR_PATCH=0
         TAG_DEP_GUARD_MAJOR=0
         TAG_DEP_GUARD_MINOR=24
